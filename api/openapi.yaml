@@ -1,0 +1,4077 @@
+# Panama API description, draft 2. See docs/SPEC.md for behaviour.
+openapi: 3.1.0
+info:
+  title: Panama
+  version: 1.0.0-draft.2
+  summary: Bulk file delivery with a memory
+  description: |
+    The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
+
+    **URL layout**
+
+    - `/v1/{group}/{channel}/...` - a channel
+    - `/v1/~/...` - the calling account
+    - `/v1/{group}/-/...` - administration of a group
+    - `/v1/-/...` - administration of the server, and utilities under `/v1/-/util/`
+
+    Names cannot begin with `~` or `-`, so these never collide. A server must choose between them by the first and second segments before matching anything else.
+
+    **Formats:** transfer and utility operations answer in plain text unless asked for JSON with `Accept`. Management operations use JSON. File content is always a download.
+
+    **Extensions:** `x-panama-role` is the least role needed; administrators can do anything. `x-panama-stage` is the build stage from section 11.1 of the specification.
+servers:
+- url: http://panama.example:8480
+  description: Transfer port
+- url: http://localhost:8481
+  description: Management port, which offers every operation
+security:
+- basic: []
+- certificate: []
+- stated: []
+- session: []
+tags:
+- name: Staging
+- name: Collection
+- name: Public channels
+- name: Utilities
+- name: Yourself
+- name: Channels
+- name: Publishers
+- name: Subscriptions
+- name: Groups and accounts
+- name: Observation
+- name: Server
+paths:
+  /v1/~/staging:
+    get:
+      operationId: listStaging
+      summary: List your staged files
+      tags:
+      - Staging
+      x-panama-stage: 1
+      x-panama-role: publisher
+      responses:
+        '200':
+          description: Staged files, oldest first
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: '{fingerprint}\t{bytes held}\t{state}\t{time}\t{name}'
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                - next
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/StagedFile'
+                  next:
+                    type:
+                    - string
+                    - 'null'
+                    description: Pass as `after` to get the next page. Null on the last page.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /v1/~/staging/{fingerprint}:
+    parameters:
+    - $ref: '#/components/parameters/path_fingerprint'
+    get:
+      operationId: getUploadProgress
+      summary: Ask how much of a file is held
+      tags:
+      - Staging
+      x-panama-stage: 1
+      x-panama-role: publisher
+      description: '`0` means the upload must start from the beginning. Content held only outside the scope of `upload_shortcut`
+        is reported as `0`.'
+      responses:
+        '200':
+          description: Bytes held. Equal to the length in the fingerprint if nothing need be sent.
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: '161546240'
+            application/json:
+              schema:
+                type: object
+                required:
+                - held
+                properties:
+                  held:
+                    type: integer
+                    minimum: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    put:
+      operationId: upload
+      summary: Upload a file to staging
+      tags:
+      - Staging
+      x-panama-stage: 1
+      x-panama-role: publisher
+      description: |
+        To resume, send the remaining bytes with `Content-Range`; `curl -C {offset} -T {file}` does this.
+
+        The server decides whether to accept or decline before reading any content, so a client that sends `Expect: 100-continue` wastes nothing.
+      parameters:
+      - name: name
+        in: query
+        required: false
+        description: Filename to show in the staging area, and to publish under unless changed.
+        schema:
+          $ref: '#/components/schemas/Name'
+      - name: Content-Range
+        in: header
+        description: '`bytes {first}-{last}/{length}`, when resuming'
+        schema:
+          type: string
+          pattern: ^bytes \d+-\d+/\d+$
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: Already held. No content was needed, and any sent was ignored.
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: already held
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StagedFile'
+        '201':
+          description: Complete, verified and safely stored
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: staged
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StagedFile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '411':
+          $ref: '#/components/responses/LengthRequired'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '507':
+          $ref: '#/components/responses/NoSpace'
+    delete:
+      operationId: discardStaged
+      summary: Discard a staged or partial file
+      tags:
+      - Staging
+      x-panama-stage: 1
+      x-panama-role: publisher
+      responses:
+        '204':
+          description: Discarded
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/~/staging/{fingerprint}/publish:
+    parameters:
+    - $ref: '#/components/parameters/path_fingerprint'
+    post:
+      operationId: publish
+      summary: Publish a staged file to one or more channels
+      tags:
+      - Staging
+      x-panama-stage: 1
+      x-panama-role: publisher on every channel named
+      description: |
+        All or nothing. Safe to repeat. To publish the same content again deliberately, upload it to staging again first; no content need be sent.
+      parameters:
+      - name: channel
+        in: query
+        required: true
+        explode: true
+        description: '`{group}/{channel}`, or `{group}/{channel}:{publisher}` where the account has several publisher
+          records. Repeat for several channels.'
+        schema:
+          type: array
+          minItems: 1
+          items:
+            type: string
+      - name: name
+        in: query
+        required: false
+        description: Name to publish under. Each channel's naming policy then applies.
+        schema:
+          $ref: '#/components/schemas/Name'
+      requestBody:
+        required: false
+        description: Optional description, kept with the message.
+        content:
+          text/plain:
+            schema:
+              type: string
+              maxLength: 1000
+      responses:
+        '200':
+          description: Already published by an identical earlier request; the original result
+          content:
+            text/plain:
+              schema:
+                type: string
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Published'
+        '201':
+          description: Published to every channel named
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: '{group}/{channel}\t{message ID}\t{final name}'
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Published'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/{group}/{channel}/subscriptions/{subscription}/messages:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_subscription'
+    get:
+      operationId: listPending
+      summary: List messages waiting to be collected
+      tags:
+      - Collection
+      x-panama-stage: 1
+      x-panama-role: subscriber
+      parameters:
+      - $ref: '#/components/parameters/wait'
+      responses:
+        '200':
+          description: Pending messages, oldest first, at most 1,000
+          headers:
+            Panama-Notice:
+              description: Present if the channel is deprecated.
+              schema:
+                type: string
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: '{message ID}\t{fingerprint}\t{time}\t{publisher}\t{name}'
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Pending'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/{group}/{channel}/subscriptions/{subscription}/messages/{message}/content:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_subscription'
+    - $ref: '#/components/parameters/path_message'
+    get:
+      operationId: fetch
+      summary: Fetch a file
+      tags:
+      - Collection
+      x-panama-stage: 1
+      x-panama-role: subscriber
+      description: Always sent as a download. Fetching removes nothing.
+      parameters:
+      - name: lease
+        in: query
+        required: false
+        description: Required on a shared subscription.
+        schema:
+          type: string
+      - name: Range
+        in: header
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The whole file
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: The requested range
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '416':
+          $ref: '#/components/responses/BadRange'
+  /v1/{group}/{channel}/subscriptions/{subscription}/messages/{message}/ack:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_subscription'
+    - $ref: '#/components/parameters/path_message'
+    post:
+      operationId: acknowledge
+      summary: Confirm safe receipt
+      tags:
+      - Collection
+      x-panama-stage: 1
+      x-panama-role: subscriber
+      parameters:
+      - name: fingerprint
+        in: query
+        required: true
+        description: Computed from the file as saved, not copied from the list.
+        schema:
+          $ref: '#/components/schemas/Fingerprint'
+      - name: lease
+        in: query
+        required: false
+        description: Required on a shared subscription.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Acknowledged, now or previously
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: acknowledged
+            application/json:
+              schema:
+                type: object
+                required:
+                - state
+                properties:
+                  state:
+                    type: string
+                    const: acknowledged
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/{group}/{channel}/subscriptions/{subscription}/lease:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_subscription'
+    post:
+      operationId: takeLease
+      summary: Take the next message from a shared subscription
+      tags:
+      - Collection
+      x-panama-stage: 4
+      x-panama-role: subscriber
+      parameters:
+      - $ref: '#/components/parameters/wait'
+      responses:
+        '200':
+          description: Leased
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: '{lease ID}\t{message ID}\t{fingerprint}\t{time}\t{publisher}\t{name}'
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Lease'
+        '204':
+          description: Nothing available
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /v1/{group}/{channel}/subscriptions/{subscription}/leases/{lease}/renew:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_subscription'
+    - $ref: '#/components/parameters/path_lease'
+    post:
+      operationId: renewLease
+      summary: Extend a lease
+      tags:
+      - Collection
+      x-panama-stage: 4
+      x-panama-role: subscriber
+      responses:
+        '200':
+          description: Renewed
+          content:
+            text/plain:
+              schema:
+                type: string
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Lease'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /v1/{group}/{channel}/subscriptions/{subscription}/leases/{lease}/release:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_subscription'
+    - $ref: '#/components/parameters/path_lease'
+    post:
+      operationId: releaseLease
+      summary: Give a message back
+      tags:
+      - Collection
+      x-panama-stage: 4
+      x-panama-role: subscriber
+      responses:
+        '204':
+          description: Released
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /v1/{group}/{channel}/recipients:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    get:
+      operationId: listRecipients
+      summary: Get the encryption keys of current subscribers
+      tags:
+      - Collection
+      x-panama-stage: 5
+      x-panama-role: publisher
+      responses:
+        '200':
+          description: Public keys
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required:
+                  - subscription
+                  - public_key
+                  - fingerprint
+                  properties:
+                    subscription:
+                      type: string
+                    public_key:
+                      type: string
+                      description: PEM
+                    fingerprint:
+                      type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /public/{group}/{channel}/:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    get:
+      operationId: listPublic
+      summary: List a public channel
+      tags:
+      - Public channels
+      x-panama-stage: 6
+      x-panama-role: none
+      security: []
+      responses:
+        '200':
+          description: Messages, newest first
+          content:
+            text/html:
+              schema:
+                type: string
+            text/plain:
+              schema:
+                type: string
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Pending'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooMany'
+  /public/{group}/{channel}/{message}/{filename}:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_message'
+    - $ref: '#/components/parameters/path_filename'
+    get:
+      operationId: fetchPublic
+      summary: Fetch a file from a public channel
+      tags:
+      - Public channels
+      x-panama-stage: 6
+      x-panama-role: none
+      security: []
+      responses:
+        '200':
+          description: The file
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: The requested range
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '416':
+          $ref: '#/components/responses/BadRange'
+        '429':
+          $ref: '#/components/responses/TooMany'
+  /public/{group}/{channel}/latest/{filename}:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_filename'
+    get:
+      operationId: fetchPublicLatest
+      summary: Fetch the newest file with a given name
+      tags:
+      - Public channels
+      x-panama-stage: 6
+      x-panama-role: none
+      security: []
+      responses:
+        '200':
+          description: The file
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooMany'
+  /v1/-/util/time:
+    get:
+      operationId: getTime
+      summary: Get the server's clock
+      tags:
+      - Utilities
+      x-panama-stage: 1
+      x-panama-role: none
+      description: Needs no identity. A client whose clock is wrong may see valid certificates as expired.
+      security: []
+      responses:
+        '200':
+          description: Seconds since 1970, UTC
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: '1798000000'
+            application/json:
+              schema:
+                type: object
+                required:
+                - time
+                properties:
+                  time:
+                    type: integer
+        '429':
+          $ref: '#/components/responses/TooMany'
+  /v1/-/util/policy:
+    get:
+      operationId: getPolicy
+      summary: Get the policies that apply to you
+      tags:
+      - Utilities
+      x-panama-stage: 1
+      x-panama-role: any account
+      responses:
+        '200':
+          description: One setting per line
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: '{key}\t{value}'
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Policy'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/-/util/policy/{key}:
+    parameters:
+    - $ref: '#/components/parameters/path_key'
+    get:
+      operationId: getPolicyValue
+      summary: Get one policy value
+      tags:
+      - Utilities
+      x-panama-stage: 1
+      x-panama-role: any account
+      description: For example, `algorithm=$(curl ... /v1/-/util/policy/fingerprint_algorithms | head -n 1)`.
+      responses:
+        '200':
+          description: The bare value; a list has one item per line, preferred first
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: sha256
+            application/json:
+              schema: {}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/-/util/filename:
+    get:
+      operationId: makeFilename
+      summary: Turn any text into an acceptable filename
+      tags:
+      - Utilities
+      x-panama-stage: 1
+      x-panama-role: any account
+      description: '`curl --get --data-urlencode "text=Q3 report (final).csv"`. Different inputs can give the same
+        result.'
+      parameters:
+      - name: text
+        in: query
+        required: true
+        description: Any text
+        schema:
+          type: string
+          maxLength: 1000
+      responses:
+        '200':
+          description: An acceptable name; unchanged if it already was
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: Q3_report_final.csv
+            application/json:
+              schema:
+                type: object
+                required:
+                - name
+                properties:
+                  name:
+                    $ref: '#/components/schemas/Name'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/-/util/preview:
+    get:
+      operationId: previewName
+      summary: Check a name against a channel's naming policy
+      tags:
+      - Utilities
+      x-panama-stage: 2
+      x-panama-role: publisher on the channel
+      description: Changes nothing and reserves nothing. A sequence number may differ by the time of publishing.
+      parameters:
+      - name: channel
+        in: query
+        required: true
+        description: '`{group}/{channel}`'
+        schema:
+          type: string
+      - name: name
+        in: query
+        required: true
+        description: Name to check
+        schema:
+          $ref: '#/components/schemas/Name'
+      responses:
+        '200':
+          description: The name it would be given if published now
+          content:
+            text/plain:
+              schema:
+                type: string
+            application/json:
+              schema:
+                type: object
+                required:
+                - name
+                properties:
+                  name:
+                    $ref: '#/components/schemas/Name'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/~:
+    get:
+      operationId: whoAmI
+      summary: Get your account and roles
+      tags:
+      - Yourself
+      x-panama-stage: 1
+      x-panama-role: any account
+      responses:
+        '200':
+          description: Who the server thinks you are
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/~/session:
+    post:
+      operationId: signIn
+      summary: Sign in
+      tags:
+      - Yourself
+      x-panama-stage: 3
+      x-panama-role: none
+      description: Management port only.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - account
+              - password
+              properties:
+                account:
+                  type: string
+                  description: '`{group}/{account}`'
+                password:
+                  type: string
+                  format: password
+      responses:
+        '201':
+          description: Signed in
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooMany'
+    delete:
+      operationId: signOut
+      summary: Sign out
+      tags:
+      - Yourself
+      x-panama-stage: 3
+      x-panama-role: any person
+      responses:
+        '204':
+          description: Signed out
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/~/password:
+    put:
+      operationId: changePassword
+      summary: Change your password
+      tags:
+      - Yourself
+      x-panama-stage: 3
+      x-panama-role: any person
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - current
+              - new
+              properties:
+                current:
+                  type: string
+                  format: password
+                new:
+                  type: string
+                  format: password
+      responses:
+        '204':
+          description: Changed; your other sessions are ended
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/~/subscriptions:
+    get:
+      operationId: listMySubscriptions
+      summary: List subscriptions you may collect from
+      tags:
+      - Yourself
+      x-panama-stage: 2
+      x-panama-role: any account
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Subscriptions
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                - next
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Subscription'
+                  next:
+                    type:
+                    - string
+                    - 'null'
+                    description: Pass as `after` to get the next page. Null on the last page.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/~/credentials:
+    get:
+      operationId: listMyCredentials
+      summary: List credentials
+      tags:
+      - Yourself
+      x-panama-stage: 1
+      x-panama-role: any account
+      responses:
+        '200':
+          description: Credentials, without secrets
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Credential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createMyCredential
+      summary: Create a secret, or register a certificate
+      tags:
+      - Yourself
+      x-panama-stage: 1
+      x-panama-role: any account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CredentialInput'
+      responses:
+        '201':
+          description: Created. A generated secret is shown only here.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewCredential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/~/credentials/{credential}:
+    parameters:
+    - $ref: '#/components/parameters/path_credential'
+    delete:
+      operationId: revokeMyCredential
+      summary: Revoke a credential
+      tags:
+      - Yourself
+      x-panama-stage: 1
+      x-panama-role: any account
+      responses:
+        '204':
+          description: Revoked at once
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/{group}/-/channels:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    get:
+      operationId: listChannels
+      summary: List channels
+      tags:
+      - Channels
+      x-panama-stage: 1
+      x-panama-role: viewer
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Channels, by name
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                - next
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Channel'
+                  next:
+                    type:
+                    - string
+                    - 'null'
+                    description: Pass as `after` to get the next page. Null on the last page.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createChannel
+      summary: Create a channel
+      tags:
+      - Channels
+      x-panama-stage: 1
+      x-panama-role: channel manager
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChannelInput'
+      responses:
+        '201':
+          description: Created
+          headers:
+            ETag:
+              description: Version of this record, for `If-Match`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Channel'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/{group}/{channel}:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    get:
+      operationId: getChannel
+      summary: Get a channel
+      tags:
+      - Channels
+      x-panama-stage: 1
+      x-panama-role: viewer
+      responses:
+        '200':
+          description: Channel
+          headers:
+            ETag:
+              description: Version of this record, for `If-Match`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Channel'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateChannel
+      summary: Change a channel
+      tags:
+      - Channels
+      x-panama-stage: 1
+      x-panama-role: channel manager
+      description: Send only the fields to change. Names cannot be changed.
+      parameters:
+      - $ref: '#/components/parameters/if_match'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Updated
+          headers:
+            ETag:
+              description: Version of this record, for `If-Match`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Channel'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/Stale'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+  /v1/{group}/{channel}/notes:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    get:
+      operationId: listChannelNotes
+      summary: Read the notes on a channel
+      tags:
+      - Channels
+      x-panama-stage: 2
+      x-panama-role: viewer
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Notes, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                - next
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Note'
+                  next:
+                    type:
+                    - string
+                    - 'null'
+                    description: Pass as `after` to get the next page. Null on the last page.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: addChannelNote
+      summary: Add a note to a channel
+      tags:
+      - Channels
+      x-panama-stage: 2
+      x-panama-role: viewer
+      description: Notes cannot be edited or deleted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - text
+              properties:
+                text:
+                  type: string
+                  maxLength: 10000
+      responses:
+        '201':
+          description: Added
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Note'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/{group}/{channel}/impact:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    get:
+      operationId: getImpact
+      summary: See who is affected if this channel is turned off
+      tags:
+      - Channels
+      x-panama-stage: 2
+      x-panama-role: viewer
+      responses:
+        '200':
+          description: Everyone involved, and their recent activity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Impact'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/{group}/{channel}/messages:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    get:
+      operationId: listMessages
+      summary: List a channel's messages, including past ones
+      tags:
+      - Channels
+      x-panama-stage: 2
+      x-panama-role: viewer
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Messages, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                - next
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Message'
+                  next:
+                    type:
+                    - string
+                    - 'null'
+                    description: Pass as `after` to get the next page. Null on the last page.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/{group}/{channel}/messages/{message}:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_message'
+    get:
+      operationId: getMessage
+      summary: Get a message and its deliveries
+      tags:
+      - Channels
+      x-panama-stage: 2
+      x-panama-role: viewer
+      responses:
+        '200':
+          description: Message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/{group}/{channel}/messages/{message}/withdraw:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_message'
+    post:
+      operationId: withdraw
+      summary: Withdraw a message
+      tags:
+      - Channels
+      x-panama-stage: 2
+      x-panama-role: channel manager, or its publisher
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Reason'
+      responses:
+        '200':
+          description: Withdrawn. Shows who had already collected it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/{group}/{channel}/publishers:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    get:
+      operationId: listPublishers
+      summary: List publishers
+      tags:
+      - Publishers
+      x-panama-stage: 1
+      x-panama-role: viewer
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Publishers, by name
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                - next
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Publisher'
+                  next:
+                    type:
+                    - string
+                    - 'null'
+                    description: Pass as `after` to get the next page. Null on the last page.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createPublisher
+      summary: Create a publisher
+      tags:
+      - Publishers
+      x-panama-stage: 1
+      x-panama-role: channel manager
+      description: Grants the publisher role to the accounts named.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublisherInput'
+      responses:
+        '201':
+          description: Created
+          headers:
+            ETag:
+              description: Version of this record, for `If-Match`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Publisher'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/{group}/{channel}/publishers/{publisher}:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_publisher'
+    get:
+      operationId: getPublisher
+      summary: Get a publisher
+      tags:
+      - Publishers
+      x-panama-stage: 1
+      x-panama-role: viewer
+      responses:
+        '200':
+          description: Publisher
+          headers:
+            ETag:
+              description: Version of this record, for `If-Match`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Publisher'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updatePublisher
+      summary: Change a publisher
+      tags:
+      - Publishers
+      x-panama-stage: 1
+      x-panama-role: channel manager
+      description: Send only the fields to change. Names cannot be changed.
+      parameters:
+      - $ref: '#/components/parameters/if_match'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Updated
+          headers:
+            ETag:
+              description: Version of this record, for `If-Match`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Publisher'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/Stale'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+  /v1/{group}/{channel}/publishers/{publisher}/notes:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_publisher'
+    get:
+      operationId: listPublisherNotes
+      summary: Read the notes on a publisher
+      tags:
+      - Publishers
+      x-panama-stage: 2
+      x-panama-role: viewer
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Notes, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                - next
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Note'
+                  next:
+                    type:
+                    - string
+                    - 'null'
+                    description: Pass as `after` to get the next page. Null on the last page.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: addPublisherNote
+      summary: Add a note to a publisher
+      tags:
+      - Publishers
+      x-panama-stage: 2
+      x-panama-role: viewer
+      description: Notes cannot be edited or deleted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - text
+              properties:
+                text:
+                  type: string
+                  maxLength: 10000
+      responses:
+        '201':
+          description: Added
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Note'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/{group}/{channel}/publishers/{publisher}/end:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_publisher'
+    post:
+      operationId: endPublisher
+      summary: End a publisher
+      tags:
+      - Publishers
+      x-panama-stage: 2
+      x-panama-role: channel manager
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Reason'
+      responses:
+        '200':
+          description: Ended. The record is kept.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Publisher'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/{group}/{channel}/subscriptions:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    get:
+      operationId: listSubscriptions
+      summary: List subscriptions
+      tags:
+      - Subscriptions
+      x-panama-stage: 1
+      x-panama-role: viewer
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Subscriptions, by name
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                - next
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Subscription'
+                  next:
+                    type:
+                    - string
+                    - 'null'
+                    description: Pass as `after` to get the next page. Null on the last page.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createSubscription
+      summary: Create a subscription
+      tags:
+      - Subscriptions
+      x-panama-stage: 1
+      x-panama-role: channel manager; or any account that can see an open channel, for itself
+      description: Grants the subscriber role to the accounts named.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubscriptionInput'
+      responses:
+        '201':
+          description: Created
+          headers:
+            ETag:
+              description: Version of this record, for `If-Match`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/{group}/{channel}/subscriptions/{subscription}:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_subscription'
+    get:
+      operationId: getSubscription
+      summary: Get a subscription
+      tags:
+      - Subscriptions
+      x-panama-stage: 1
+      x-panama-role: viewer
+      responses:
+        '200':
+          description: Subscription
+          headers:
+            ETag:
+              description: Version of this record, for `If-Match`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateSubscription
+      summary: Change a subscription
+      tags:
+      - Subscriptions
+      x-panama-stage: 1
+      x-panama-role: channel manager
+      description: Send only the fields to change. Names cannot be changed.
+      parameters:
+      - $ref: '#/components/parameters/if_match'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Updated
+          headers:
+            ETag:
+              description: Version of this record, for `If-Match`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/Stale'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+  /v1/{group}/{channel}/subscriptions/{subscription}/notes:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_subscription'
+    get:
+      operationId: listSubscriptionNotes
+      summary: Read the notes on a subscription
+      tags:
+      - Subscriptions
+      x-panama-stage: 2
+      x-panama-role: viewer
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Notes, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                - next
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Note'
+                  next:
+                    type:
+                    - string
+                    - 'null'
+                    description: Pass as `after` to get the next page. Null on the last page.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: addSubscriptionNote
+      summary: Add a note to a subscription
+      tags:
+      - Subscriptions
+      x-panama-stage: 2
+      x-panama-role: viewer
+      description: Notes cannot be edited or deleted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - text
+              properties:
+                text:
+                  type: string
+                  maxLength: 10000
+      responses:
+        '201':
+          description: Added
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Note'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/{group}/{channel}/subscriptions/{subscription}/follow-up:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_subscription'
+    get:
+      operationId: getFollowUp
+      summary: Get what you need to ask about a silent subscription
+      tags:
+      - Subscriptions
+      x-panama-stage: 2
+      x-panama-role: viewer
+      responses:
+        '200':
+          description: Context and a draft message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FollowUp'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/{group}/{channel}/subscriptions/{subscription}/silence:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_subscription'
+    post:
+      operationId: silence
+      summary: Silence alerts until a given date
+      tags:
+      - Subscriptions
+      x-panama-stage: 2
+      x-panama-role: channel manager
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - until
+              - note
+              properties:
+                until:
+                  type: string
+                  format: date-time
+                note:
+                  type: string
+                  description: Why. Added to the notes.
+      responses:
+        '200':
+          description: Silenced
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/{group}/{channel}/subscriptions/{subscription}/reconfirm:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_subscription'
+    post:
+      operationId: reconfirm
+      summary: Confirm the subscription is still needed
+      tags:
+      - Subscriptions
+      x-panama-stage: 2
+      x-panama-role: channel manager or subscriber
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note:
+                  type: string
+      responses:
+        '200':
+          description: Review date moved forward
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/{group}/{channel}/subscriptions/{subscription}/end:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_subscription'
+    post:
+      operationId: endSubscription
+      summary: End a subscription
+      tags:
+      - Subscriptions
+      x-panama-stage: 2
+      x-panama-role: channel manager or subscriber
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Reason'
+      responses:
+        '200':
+          description: Ended. Pending deliveries are cancelled and the record is kept.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/-/groups:
+    get:
+      operationId: listGroups
+      summary: List groups
+      tags:
+      - Groups and accounts
+      x-panama-stage: 1
+      x-panama-role: any account; private groups only if involved
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Groups, by name
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                - next
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Group'
+                  next:
+                    type:
+                    - string
+                    - 'null'
+                    description: Pass as `after` to get the next page. Null on the last page.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createGroup
+      summary: Create a group
+      tags:
+      - Groups and accounts
+      x-panama-stage: 1
+      x-panama-role: administrator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupInput'
+      responses:
+        '201':
+          description: Created
+          headers:
+            ETag:
+              description: Version of this record, for `If-Match`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/{group}/-:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    get:
+      operationId: getGroup
+      summary: Get a group
+      tags:
+      - Groups and accounts
+      x-panama-stage: 1
+      x-panama-role: viewer
+      responses:
+        '200':
+          description: Group
+          headers:
+            ETag:
+              description: Version of this record, for `If-Match`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateGroup
+      summary: Change a group
+      tags:
+      - Groups and accounts
+      x-panama-stage: 1
+      x-panama-role: administrator
+      description: Send only the fields to change. Names cannot be changed.
+      parameters:
+      - $ref: '#/components/parameters/if_match'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Updated
+          headers:
+            ETag:
+              description: Version of this record, for `If-Match`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/Stale'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+  /v1/{group}/-/accounts:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    get:
+      operationId: listAccounts
+      summary: List accounts
+      tags:
+      - Groups and accounts
+      x-panama-stage: 1
+      x-panama-role: channel manager
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Accounts, by name
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                - next
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Account'
+                  next:
+                    type:
+                    - string
+                    - 'null'
+                    description: Pass as `after` to get the next page. Null on the last page.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createAccount
+      summary: Create a account
+      tags:
+      - Groups and accounts
+      x-panama-stage: 1
+      x-panama-role: administrator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountInput'
+      responses:
+        '201':
+          description: Created
+          headers:
+            ETag:
+              description: Version of this record, for `If-Match`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/{group}/-/accounts/{account}:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_account'
+    get:
+      operationId: getAccount
+      summary: Get a account
+      tags:
+      - Groups and accounts
+      x-panama-stage: 1
+      x-panama-role: channel manager
+      responses:
+        '200':
+          description: Account
+          headers:
+            ETag:
+              description: Version of this record, for `If-Match`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateAccount
+      summary: Change a account
+      tags:
+      - Groups and accounts
+      x-panama-stage: 1
+      x-panama-role: administrator
+      description: Send only the fields to change. Names cannot be changed.
+      parameters:
+      - $ref: '#/components/parameters/if_match'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Updated
+          headers:
+            ETag:
+              description: Version of this record, for `If-Match`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/Stale'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+  /v1/{group}/-/accounts/{account}/credentials:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_account'
+    get:
+      operationId: listAccountCredentials
+      summary: List credentials
+      tags:
+      - Groups and accounts
+      x-panama-stage: 1
+      x-panama-role: administrator
+      responses:
+        '200':
+          description: Credentials, without secrets
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Credential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createAccountCredential
+      summary: Create a secret, or register a certificate
+      tags:
+      - Groups and accounts
+      x-panama-stage: 1
+      x-panama-role: administrator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CredentialInput'
+      responses:
+        '201':
+          description: Created. A generated secret is shown only here.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewCredential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/{group}/-/accounts/{account}/credentials/{credential}:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_account'
+    - $ref: '#/components/parameters/path_credential'
+    delete:
+      operationId: revokeAccountCredential
+      summary: Revoke a credential
+      tags:
+      - Groups and accounts
+      x-panama-stage: 1
+      x-panama-role: administrator
+      responses:
+        '204':
+          description: Revoked at once
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/{group}/-/roles:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    get:
+      operationId: listRoles
+      summary: List roles held in this group
+      tags:
+      - Groups and accounts
+      x-panama-stage: 2
+      x-panama-role: channel manager
+      responses:
+        '200':
+          description: Roles. Publishers and subscribers are listed under their channels instead.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Role'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: grantRole
+      summary: Grant a role in this group
+      tags:
+      - Groups and accounts
+      x-panama-stage: 2
+      x-panama-role: administrator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleInput'
+      responses:
+        '201':
+          description: Granted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/{group}/-/roles/{role}:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_role'
+    delete:
+      operationId: revokeRole
+      summary: Revoke a role
+      tags:
+      - Groups and accounts
+      x-panama-stage: 2
+      x-panama-role: administrator
+      responses:
+        '204':
+          description: Revoked
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/{group}/-/events:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    get:
+      operationId: followGroupEvents
+      summary: Follow events
+      tags:
+      - Observation
+      x-panama-stage: 2
+      x-panama-role: channel manager
+      description: '`next` is never null: keep it, and pass it as `after` to continue later.'
+      parameters:
+      - $ref: '#/components/parameters/after'
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/wait'
+      responses:
+        '200':
+          description: Events after the given point, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                - next
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Event'
+                  next:
+                    type:
+                    - string
+                    - 'null'
+                    description: Pass as `after` to get the next page. Null on the last page.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /v1/{group}/-/audit:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    get:
+      operationId: listGroupAudit
+      summary: Read the audit log
+      tags:
+      - Observation
+      x-panama-stage: 2
+      x-panama-role: channel manager
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Entries, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                - next
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AuditEntry'
+                  next:
+                    type:
+                    - string
+                    - 'null'
+                    description: Pass as `after` to get the next page. Null on the last page.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /v1/-/events:
+    get:
+      operationId: followServerEvents
+      summary: Follow events
+      tags:
+      - Observation
+      x-panama-stage: 2
+      x-panama-role: administrator
+      description: '`next` is never null: keep it, and pass it as `after` to continue later.'
+      parameters:
+      - $ref: '#/components/parameters/after'
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/wait'
+      responses:
+        '200':
+          description: Events after the given point, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                - next
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Event'
+                  next:
+                    type:
+                    - string
+                    - 'null'
+                    description: Pass as `after` to get the next page. Null on the last page.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /v1/-/audit:
+    get:
+      operationId: listServerAudit
+      summary: Read the audit log
+      tags:
+      - Observation
+      x-panama-stage: 2
+      x-panama-role: administrator
+      parameters:
+      - $ref: '#/components/parameters/limit'
+      - $ref: '#/components/parameters/after'
+      responses:
+        '200':
+          description: Entries, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                - next
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AuditEntry'
+                  next:
+                    type:
+                    - string
+                    - 'null'
+                    description: Pass as `after` to get the next page. Null on the last page.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /v1/{group}/-/metrics:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    get:
+      operationId: getGroupMetrics
+      summary: Get metrics for one group
+      tags:
+      - Observation
+      x-panama-stage: 2
+      x-panama-role: viewer
+      description: Metrics for the whole server are at `/metrics` on the metrics port.
+      responses:
+        '200':
+          description: OpenMetrics text
+          content:
+            application/openmetrics-text:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/-/settings:
+    get:
+      operationId: getSettings
+      summary: Get server settings
+      tags:
+      - Server
+      x-panama-stage: 2
+      x-panama-role: administrator
+      responses:
+        '200':
+          description: Settings
+          headers:
+            ETag:
+              description: Version of this record, for `If-Match`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    patch:
+      operationId: updateSettings
+      summary: Change server settings
+      tags:
+      - Server
+      x-panama-stage: 2
+      x-panama-role: administrator
+      parameters:
+      - $ref: '#/components/parameters/if_match'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Updated
+          headers:
+            ETag:
+              description: Version of this record, for `If-Match`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '412':
+          $ref: '#/components/responses/Stale'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+  /v1/-/administrators:
+    get:
+      operationId: listAdministrators
+      summary: List administrators
+      tags:
+      - Server
+      x-panama-stage: 2
+      x-panama-role: administrator
+      responses:
+        '200':
+          description: Accounts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: addAdministrator
+      summary: Make an account an administrator
+      tags:
+      - Server
+      x-panama-stage: 2
+      x-panama-role: administrator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - account
+              properties:
+                account:
+                  type: string
+      responses:
+        '204':
+          description: Done
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/-/administrators/{group}/{account}:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_account'
+    delete:
+      operationId: removeAdministrator
+      summary: Remove an administrator
+      tags:
+      - Server
+      x-panama-stage: 2
+      x-panama-role: administrator
+      description: The last one cannot be removed.
+      responses:
+        '204':
+          description: Removed
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+components:
+  securitySchemes:
+    basic:
+      type: http
+      scheme: basic
+      description: Username `{group}/{account}`, password a generated secret. HTTPS, or plain HTTP from a trusted
+        network.
+    certificate:
+      type: mutualTLS
+      description: A client certificate registered to an account. HTTPS only; see section 7.2 of the specification.
+    stated:
+      type: apiKey
+      in: header
+      name: Panama-Account
+      description: Believed only from listed networks.
+    session:
+      type: apiKey
+      in: cookie
+      name: panama_session
+      description: People only, on the management port.
+  parameters:
+    path_group:
+      name: group
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Name'
+    path_channel:
+      name: channel
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Name'
+    path_publisher:
+      name: publisher
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Name'
+    path_subscription:
+      name: subscription
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Name'
+    path_account:
+      name: account
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Name'
+    path_fingerprint:
+      name: fingerprint
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Fingerprint'
+    path_filename:
+      name: filename
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Name'
+    path_message:
+      name: message
+      in: path
+      required: true
+      description: Message ID
+      schema:
+        type: string
+    path_lease:
+      name: lease
+      in: path
+      required: true
+      description: Lease ID
+      schema:
+        type: string
+    path_credential:
+      name: credential
+      in: path
+      required: true
+      description: Credential ID
+      schema:
+        type: string
+    path_role:
+      name: role
+      in: path
+      required: true
+      description: Role ID
+      schema:
+        type: string
+    path_key:
+      name: key
+      in: path
+      required: true
+      description: Policy name, such as `max_file_bytes`
+      schema:
+        type: string
+    limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1000
+        default: 100
+    after:
+      name: after
+      in: query
+      required: false
+      description: Continue from the `next` value of an earlier response
+      schema:
+        type: string
+    wait:
+      name: wait
+      in: query
+      required: false
+      description: Hold the request for up to this many seconds until there is something to return
+      schema:
+        type: integer
+        minimum: 0
+        maximum: 60
+        default: 0
+    if_match:
+      name: If-Match
+      in: header
+      required: true
+      description: The `ETag` of the copy being changed, so that nobody else's change is overwritten
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: Malformed request, unaccepted algorithm, or length that disagrees with the fingerprint
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+        text/plain:
+          schema:
+            type: string
+    Unauthorized:
+      description: Identity missing or invalid, or certificate expired
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+        text/plain:
+          schema:
+            type: string
+    Forbidden:
+      description: Not permitted
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+        text/plain:
+          schema:
+            type: string
+    NotFound:
+      description: No such thing, or not visible to you
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+        text/plain:
+          schema:
+            type: string
+    Conflict:
+      description: Conflicts with the current state
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+        text/plain:
+          schema:
+            type: string
+    Gone:
+      description: Channel closed, or content no longer kept
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+        text/plain:
+          schema:
+            type: string
+    LengthRequired:
+      description: '`Content-Length` is missing'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+        text/plain:
+          schema:
+            type: string
+    Stale:
+      description: The record has changed since you read it
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+        text/plain:
+          schema:
+            type: string
+    TooLarge:
+      description: Too large, or over the staging quota
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+        text/plain:
+          schema:
+            type: string
+    BadRange:
+      description: Range not satisfiable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+        text/plain:
+          schema:
+            type: string
+    Unprocessable:
+      description: 'Understood, but not acceptable: content does not match its fingerprint, or a field or name breaks
+        a rule'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+        text/plain:
+          schema:
+            type: string
+    PreconditionRequired:
+      description: '`If-Match` is missing'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+        text/plain:
+          schema:
+            type: string
+    TooMany:
+      description: Too many requests
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+        text/plain:
+          schema:
+            type: string
+    NoSpace:
+      description: Not enough free space
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+        text/plain:
+          schema:
+            type: string
+  schemas:
+    Name:
+      type: string
+      description: Letters, digits and `. _ ~ -`, starting with a letter, digit or `_`
+      pattern: ^[A-Za-z0-9_][A-Za-z0-9._~-]{0,199}$
+    Fingerprint:
+      type: string
+      description: '`{algorithm}-{hash in lower-case hex}-{length in bytes}`'
+      pattern: ^[a-z0-9]+-[0-9a-f]+-(0|[1-9][0-9]*)$
+      examples:
+      - sha256-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855-0
+    Error:
+      type: object
+      required:
+      - code
+      - message
+      properties:
+        code:
+          type: string
+          description: Stable, for programs to test
+        message:
+          type: string
+          description: For people
+        field:
+          type: string
+          description: The field or parameter at fault, if there is one
+    Reason:
+      type: object
+      required:
+      - reason
+      properties:
+        reason:
+          type: string
+          description: Kept permanently
+          minLength: 1
+    StagedFile:
+      type: object
+      required:
+      - fingerprint
+      - held
+      - state
+      - updated
+      - expires
+      properties:
+        fingerprint:
+          $ref: '#/components/schemas/Fingerprint'
+        name:
+          $ref: '#/components/schemas/Name'
+        held:
+          type: integer
+          description: Bytes held
+        state:
+          type: string
+          enum:
+          - partial
+          - staged
+          - published
+        updated:
+          type: string
+          format: date-time
+        expires:
+          type: string
+          format: date-time
+    Published:
+      type: object
+      required:
+      - channel
+      - message
+      - name
+      properties:
+        channel:
+          type: string
+        message:
+          type: string
+        name:
+          $ref: '#/components/schemas/Name'
+    Pending:
+      type: object
+      required:
+      - message
+      - fingerprint
+      - name
+      - publisher
+      - published
+      properties:
+        message:
+          type: string
+          description: Message ID
+        fingerprint:
+          $ref: '#/components/schemas/Fingerprint'
+        name:
+          $ref: '#/components/schemas/Name'
+        description:
+          type: string
+        publisher:
+          type: string
+        published:
+          type: string
+          format: date-time
+    Lease:
+      type: object
+      required:
+      - lease
+      - expires
+      - attempt
+      - message
+      - fingerprint
+      - name
+      - publisher
+      - published
+      properties:
+        lease:
+          type: string
+          description: Lease ID
+        expires:
+          type: string
+          format: date-time
+        attempt:
+          type: integer
+          minimum: 1
+        message:
+          type: string
+          description: Message ID
+        fingerprint:
+          $ref: '#/components/schemas/Fingerprint'
+        name:
+          $ref: '#/components/schemas/Name'
+        description:
+          type: string
+        publisher:
+          type: string
+        published:
+          type: string
+          format: date-time
+    Delivery:
+      type: object
+      required:
+      - subscription
+      - state
+      properties:
+        subscription:
+          type: string
+        state:
+          type: string
+          enum:
+          - pending
+          - acknowledged
+          - missed
+          - cancelled
+        first_fetched:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        last_fetched:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        settled:
+          type:
+          - string
+          - 'null'
+          description: When it left the pending state
+          format: date-time
+    Message:
+      type: object
+      required:
+      - message
+      - fingerprint
+      - name
+      - publisher
+      - published
+      - content_available
+      - deliveries
+      properties:
+        message:
+          type: string
+          description: Message ID
+        fingerprint:
+          $ref: '#/components/schemas/Fingerprint'
+        name:
+          $ref: '#/components/schemas/Name'
+        description:
+          type: string
+        publisher:
+          type: string
+        published:
+          type: string
+          format: date-time
+        withdrawn:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        content_available:
+          type: boolean
+        declared_only:
+          type: boolean
+          description: The publisher quoted the fingerprint and did not upload the content
+        deliveries:
+          type: array
+          items:
+            $ref: '#/components/schemas/Delivery'
+    NamingPolicy:
+      type: object
+      properties:
+        pattern:
+          type:
+          - string
+          - 'null'
+          description: Regular expression (RE2) that supplied names must match
+        template:
+          type:
+          - string
+          - 'null'
+          description: May use `{name}`, `{publisher}`, `{date}`, `{time}`, `{seq}`
+        duplicates:
+          type: string
+          enum:
+          - allow
+          - refuse
+          default: allow
+        time_zone:
+          type: string
+          default: UTC
+          examples:
+          - Australia/Sydney
+    Retention:
+      type: object
+      properties:
+        days:
+          type:
+          - integer
+          - 'null'
+          description: Null only on a public channel limited by `messages`
+          minimum: 1
+          default: 14
+        messages:
+          type:
+          - integer
+          - 'null'
+          description: 'Public channels only: keep this many of the newest'
+          minimum: 1
+        early_release:
+          type: boolean
+          description: Delete content once every subscription has settled
+          default: true
+        alert_after_days:
+          type:
+          - number
+          - 'null'
+          description: When pending files count as late. Null means half of `days`.
+    ChannelInput:
+      type: object
+      required:
+      - name
+      - purpose
+      - team
+      properties:
+        name:
+          $ref: '#/components/schemas/Name'
+        title:
+          type: string
+        purpose:
+          type: string
+          description: What it is and why it exists, in plain language
+          minLength: 1
+        team:
+          type: string
+          description: Responsible team. The primary contact.
+        contact:
+          type: string
+          description: A named person, as a convenience
+        content:
+          type: string
+          description: Description of the content and its format
+        retention:
+          $ref: '#/components/schemas/Retention'
+        naming:
+          $ref: '#/components/schemas/NamingPolicy'
+        access:
+          type: string
+          description: Whether accounts may subscribe themselves
+          enum:
+          - open
+          - managed
+          default: managed
+        public:
+          type: boolean
+          default: false
+        max_file_bytes:
+          type:
+          - integer
+          - 'null'
+        stage:
+          type: string
+          enum:
+          - active
+          - deprecated
+          - closed
+          - archived
+          default: active
+        notice:
+          type: string
+          description: Shown to users of a deprecated channel
+    Channel:
+      type: object
+      required:
+      - name
+      - purpose
+      - team
+      - group
+      - stage
+      - readers
+      - created
+      - created_by
+      properties:
+        name:
+          $ref: '#/components/schemas/Name'
+        title:
+          type: string
+        purpose:
+          type: string
+          description: What it is and why it exists, in plain language
+          minLength: 1
+        team:
+          type: string
+          description: Responsible team. The primary contact.
+        contact:
+          type: string
+          description: A named person, as a convenience
+        content:
+          type: string
+          description: Description of the content and its format
+        retention:
+          $ref: '#/components/schemas/Retention'
+        naming:
+          $ref: '#/components/schemas/NamingPolicy'
+        access:
+          type: string
+          description: Whether accounts may subscribe themselves
+          enum:
+          - open
+          - managed
+          default: managed
+        public:
+          type: boolean
+          default: false
+        max_file_bytes:
+          type:
+          - integer
+          - 'null'
+        stage:
+          type: string
+          enum:
+          - active
+          - deprecated
+          - closed
+          - archived
+          default: active
+        notice:
+          type: string
+          description: Shown to users of a deprecated channel
+        group:
+          type: string
+        readers:
+          type: integer
+          description: Active subscriptions
+        created:
+          type: string
+          format: date-time
+        created_by:
+          type: string
+    PublisherInput:
+      type: object
+      required:
+      - name
+      - purpose
+      - team
+      - accounts
+      properties:
+        name:
+          $ref: '#/components/schemas/Name'
+        title:
+          type: string
+        purpose:
+          type: string
+          description: What it is and why it exists, in plain language
+          minLength: 1
+        team:
+          type: string
+          description: Responsible team. The primary contact.
+        contact:
+          type: string
+          description: A named person, as a convenience
+        accounts:
+          type: array
+          items:
+            type: string
+            description: '`{group}/{account}`'
+        expected_gap_hours:
+          type:
+          - number
+          - 'null'
+          description: Longest expected gap between files
+    Publisher:
+      type: object
+      required:
+      - name
+      - purpose
+      - team
+      - accounts
+      - overdue
+      - created
+      - created_by
+      properties:
+        name:
+          $ref: '#/components/schemas/Name'
+        title:
+          type: string
+        purpose:
+          type: string
+          description: What it is and why it exists, in plain language
+          minLength: 1
+        team:
+          type: string
+          description: Responsible team. The primary contact.
+        contact:
+          type: string
+          description: A named person, as a convenience
+        accounts:
+          type: array
+          items:
+            type: string
+            description: '`{group}/{account}`'
+        expected_gap_hours:
+          type:
+          - number
+          - 'null'
+          description: Longest expected gap between files
+        ended:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        overdue:
+          type: boolean
+        last_published:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        created:
+          type: string
+          format: date-time
+        created_by:
+          type: string
+    SubscriptionInput:
+      type: object
+      required:
+      - name
+      - purpose
+      - team
+      - accounts
+      properties:
+        name:
+          $ref: '#/components/schemas/Name'
+        title:
+          type: string
+        purpose:
+          type: string
+          description: What it is and why it exists, in plain language
+          minLength: 1
+        team:
+          type: string
+          description: Responsible team. The primary contact.
+        contact:
+          type: string
+          description: A named person, as a convenience
+        accounts:
+          type: array
+          items:
+            type: string
+            description: '`{group}/{account}`'
+        depends:
+          type: string
+          description: What relies on these files
+        shared:
+          type: boolean
+          description: Workers must take leases
+          default: false
+        lease_seconds:
+          type: integer
+          default: 3600
+        review_by:
+          type:
+          - string
+          - 'null'
+          format: date
+        encryption_key:
+          type:
+          - string
+          - 'null'
+          description: PEM public key
+    Subscription:
+      type: object
+      required:
+      - name
+      - purpose
+      - team
+      - accounts
+      - channel
+      - health
+      - pending_messages
+      - pending_bytes
+      - created
+      - created_by
+      properties:
+        name:
+          $ref: '#/components/schemas/Name'
+        title:
+          type: string
+        purpose:
+          type: string
+          description: What it is and why it exists, in plain language
+          minLength: 1
+        team:
+          type: string
+          description: Responsible team. The primary contact.
+        contact:
+          type: string
+          description: A named person, as a convenience
+        accounts:
+          type: array
+          items:
+            type: string
+            description: '`{group}/{account}`'
+        depends:
+          type: string
+          description: What relies on these files
+        shared:
+          type: boolean
+          description: Workers must take leases
+          default: false
+        lease_seconds:
+          type: integer
+          default: 3600
+        review_by:
+          type:
+          - string
+          - 'null'
+          format: date
+        encryption_key:
+          type:
+          - string
+          - 'null'
+          description: PEM public key
+        channel:
+          type: string
+        ended:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        health:
+          type: string
+          enum:
+          - current
+          - late
+          - missing_data
+        silenced_until:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        pending_messages:
+          type: integer
+        pending_bytes:
+          type: integer
+        oldest_pending:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        last_seen:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        last_fetched:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        last_acknowledged:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        created:
+          type: string
+          format: date-time
+        created_by:
+          type: string
+    GroupInput:
+      type: object
+      required:
+      - name
+      properties:
+        name:
+          $ref: '#/components/schemas/Name'
+        title:
+          type: string
+        visibility:
+          type: string
+          enum:
+          - visible
+          - private
+          default: visible
+        team:
+          type: string
+          description: Responsible team. The primary contact.
+        contact:
+          type: string
+          description: A named person, as a convenience
+    Group:
+      type: object
+      required:
+      - name
+      - created
+      - created_by
+      properties:
+        name:
+          $ref: '#/components/schemas/Name'
+        title:
+          type: string
+        visibility:
+          type: string
+          enum:
+          - visible
+          - private
+          default: visible
+        team:
+          type: string
+          description: Responsible team. The primary contact.
+        contact:
+          type: string
+          description: A named person, as a convenience
+        created:
+          type: string
+          format: date-time
+        created_by:
+          type: string
+    AccountInput:
+      type: object
+      required:
+      - name
+      - kind
+      properties:
+        name:
+          $ref: '#/components/schemas/Name'
+        title:
+          type: string
+        kind:
+          type: string
+          enum:
+          - person
+          - system
+        team:
+          type: string
+        contact:
+          type: string
+        staging_quota_bytes:
+          type:
+          - integer
+          - 'null'
+        disabled:
+          type: boolean
+          default: false
+    Account:
+      type: object
+      required:
+      - name
+      - kind
+      - group
+      - created
+      - created_by
+      properties:
+        name:
+          $ref: '#/components/schemas/Name'
+        title:
+          type: string
+        kind:
+          type: string
+          enum:
+          - person
+          - system
+        team:
+          type: string
+        contact:
+          type: string
+        staging_quota_bytes:
+          type:
+          - integer
+          - 'null'
+        disabled:
+          type: boolean
+          default: false
+        group:
+          type: string
+        last_seen:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        created:
+          type: string
+          format: date-time
+        created_by:
+          type: string
+    CredentialInput:
+      type: object
+      required:
+      - type
+      - title
+      properties:
+        type:
+          type: string
+          enum:
+          - secret
+          - certificate
+        title:
+          type: string
+        certificate:
+          type: string
+          description: PEM. Pins this certificate, which may be self-signed. Give this, or `ca` with `subject` or
+            `dns_name`.
+        ca:
+          type: string
+          description: Name of a CA listed in the server settings
+        subject:
+          type: string
+          description: Exact subject of certificates from that CA
+          examples:
+          - CN=report-loader,O=billing
+        dns_name:
+          type: string
+          description: DNS name in certificates from that CA, instead of a subject
+    Credential:
+      type: object
+      required:
+      - id
+      - type
+      - title
+      - created
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum:
+          - secret
+          - certificate
+        title:
+          type: string
+        certificate:
+          type: string
+          description: PEM. Pins this certificate, which may be self-signed. Give this, or `ca` with `subject` or
+            `dns_name`.
+        ca:
+          type: string
+          description: Name of a CA listed in the server settings
+        subject:
+          type: string
+          description: Exact subject of certificates from that CA
+          examples:
+          - CN=report-loader,O=billing
+        dns_name:
+          type: string
+          description: DNS name in certificates from that CA, instead of a subject
+        created:
+          type: string
+          format: date-time
+        last_used:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        certificate_expires:
+          type:
+          - string
+          - 'null'
+          description: Of the certificate most recently presented
+          format: date-time
+    NewCredential:
+      type: object
+      required:
+      - id
+      - type
+      - title
+      - created
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum:
+          - secret
+          - certificate
+        title:
+          type: string
+        certificate:
+          type: string
+          description: PEM. Pins this certificate, which may be self-signed. Give this, or `ca` with `subject` or
+            `dns_name`.
+        ca:
+          type: string
+          description: Name of a CA listed in the server settings
+        subject:
+          type: string
+          description: Exact subject of certificates from that CA
+          examples:
+          - CN=report-loader,O=billing
+        dns_name:
+          type: string
+          description: DNS name in certificates from that CA, instead of a subject
+        created:
+          type: string
+          format: date-time
+        last_used:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        certificate_expires:
+          type:
+          - string
+          - 'null'
+          description: Of the certificate most recently presented
+          format: date-time
+        secret:
+          type: string
+          description: Generated by the server and never shown again
+    RoleInput:
+      type: object
+      required:
+      - account
+      - role
+      properties:
+        account:
+          type: string
+          description: '`{group}/{account}`; may belong to another group'
+        role:
+          type: string
+          enum:
+          - channel_manager
+          - viewer
+    Role:
+      type: object
+      required:
+      - id
+      - account
+      - role
+      - granted
+      - granted_by
+      properties:
+        id:
+          type: string
+        account:
+          type: string
+        role:
+          type: string
+          enum:
+          - channel_manager
+          - viewer
+        granted:
+          type: string
+          format: date-time
+        granted_by:
+          type: string
+    Me:
+      type: object
+      required:
+      - account
+      - kind
+      - method
+      - administrator
+      - roles
+      properties:
+        account:
+          type: string
+        kind:
+          type: string
+          enum:
+          - person
+          - system
+        method:
+          type: string
+          description: How you were identified
+          enum:
+          - basic
+          - certificate
+          - stated
+          - session
+        administrator:
+          type: boolean
+        roles:
+          type: array
+          items:
+            type: object
+            required:
+            - role
+            - 'on'
+            properties:
+              role:
+                type: string
+                enum:
+                - channel_manager
+                - publisher
+                - subscriber
+                - viewer
+              'on':
+                type: string
+                description: Group, channel or subscription
+    Note:
+      type: object
+      required:
+      - id
+      - time
+      - author
+      - text
+      properties:
+        id:
+          type: string
+        time:
+          type: string
+          format: date-time
+        author:
+          type: string
+          description: An account, or `panama` for automatic entries
+        text:
+          type: string
+    Impact:
+      type: object
+      required:
+      - channel
+      - publishers
+      - subscriptions
+      properties:
+        channel:
+          $ref: '#/components/schemas/Channel'
+        publishers:
+          type: array
+          items:
+            $ref: '#/components/schemas/Publisher'
+        subscriptions:
+          type: array
+          items:
+            $ref: '#/components/schemas/Subscription'
+        public_requests_30_days:
+          type: integer
+    FollowUp:
+      type: object
+      required:
+      - channel_purpose
+      - subscription
+      - notes
+      - draft
+      properties:
+        channel_purpose:
+          type: string
+        subscription:
+          $ref: '#/components/schemas/Subscription'
+        usual_interval_hours:
+          type:
+          - number
+          - 'null'
+          description: Typical gap between collections before they stopped
+        first_loss:
+          type:
+          - string
+          - 'null'
+          description: When the oldest pending file will be deleted
+          format: date-time
+        notes:
+          type: array
+          items:
+            $ref: '#/components/schemas/Note'
+        draft:
+          type: string
+          description: A message ready to copy and send
+    Event:
+      type: object
+      required:
+      - id
+      - time
+      - type
+      - subject
+      properties:
+        id:
+          type: string
+        time:
+          type: string
+          format: date-time
+        type:
+          type: string
+          examples:
+          - message.published
+          - subscription.late
+          - publisher.overdue
+        subject:
+          type: string
+          description: Full name of what it concerns
+        data:
+          type: object
+    AuditEntry:
+      type: object
+      required:
+      - id
+      - time
+      - account
+      - action
+      - subject
+      properties:
+        id:
+          type: string
+        time:
+          type: string
+          format: date-time
+        account:
+          type: string
+        action:
+          type: string
+        subject:
+          type: string
+        detail:
+          type: object
+    Policy:
+      type: object
+      description: As they apply to the calling account.
+      required:
+      - fingerprint_algorithms
+      - max_file_bytes
+      - staging_days
+      - staging_quota_bytes
+      - max_wait_seconds
+      properties:
+        fingerprint_algorithms:
+          type: array
+          items:
+            type: string
+        max_file_bytes:
+          type:
+          - integer
+          - 'null'
+        staging_days:
+          type: integer
+        staging_quota_bytes:
+          type:
+          - integer
+          - 'null'
+        max_wait_seconds:
+          type: integer
+    Settings:
+      type: object
+      properties:
+        fingerprint_algorithms:
+          type: array
+          items:
+            type: string
+        max_file_bytes:
+          type:
+          - integer
+          - 'null'
+        staging_days:
+          type: integer
+          default: 7
+        staging_quota_bytes:
+          type:
+          - integer
+          - 'null'
+        max_wait_seconds:
+          type: integer
+          default: 60
+        upload_shortcut:
+          type: string
+          enum:
+          - group
+          - server
+          - 'off'
+          default: group
+        trusted_networks:
+          type: array
+          items:
+            type: string
+            description: CIDR range where Basic over plain HTTP is allowed
+        stated_identity_networks:
+          type: array
+          items:
+            type: string
+            description: CIDR range where stated identity is believed
+        client_cas:
+          type: array
+          items:
+            type: object
+            description: A CA whose certificates may identify clients
+            required:
+            - name
+            - certificate
+            properties:
+              name:
+                type: string
+              certificate:
+                type: string
+                description: PEM
+              revocation_list:
+                type: string
+                description: Path of a file on the server
+        certificate_warning_days:
+          type: integer
+          default: 30
+        reviews:
+          type: boolean
+          default: true
+        review_months:
+          type: integer
+          default: 12
+        record_days:
+          type: integer
+          default: 400
+        free_space_floor_percent:
+          type: integer
+          default: 10

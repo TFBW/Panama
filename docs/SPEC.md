@@ -1,0 +1,692 @@
+# Panama version 1 specification
+
+**Status:** draft 9, 2026-12-24. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+
+**Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
+
+## 1. Purpose
+
+Panama moves bulk files between systems and keeps a record of every flow: who publishes, who collects, why, and whether it is still happening. **[Agreed]**
+
+Typical payloads are large log files and database reports. Files can be transferred with `curl`. **[Agreed]**
+
+The people involved are not adversarial, but **they forget about their infrastructure. [Agreed]** When a recipient stops collecting, Panama must supply everything needed to ask the right person the right question:
+
+> We've noticed that you stopped collecting the daily frobnicator log files. Is your automation broken, or do you not need them any more?
+
+### 1.1 Scenarios
+
+All four are design targets. **[Agreed]**
+
+| | Scenario | Character |
+|---|---|---|
+| A | **Public-facing** | External parties collect data. Some is for authorised subscribers; some is public, where only request statistics matter |
+| B | **Internal** | Transfer between units of one organisation. Not reachable from outside. A channel is a record of an arrangement between units |
+| C | **System integration** | Part of a private, possibly air-gapped network, such as a render farm. Security is mostly physical. Managed by API |
+| D | **Remote collection** | Many unattended sites send files to a central server over unreliable links |
+
+They share one core. Differences are independent settings, not separate modes:
+
+| Setting | A: Public | B: Internal | C: Integration | D: Remote |
+|---|---|---|---|---|
+| Automation identity (7.1) | None, Basic or certificate | Basic or certificate | Stated or Basic | Certificate or Basic |
+| Groups (9.2) | Private | Visible | Visible | Visible |
+| Upload shortcut (4.5) | Group or off | Group | Server | Group |
+| Managed through | UI and API | Mostly UI | API and file | API and file |
+| HTTPS | Expected | Optional | Not used | Expected, if sites cross an untrusted network |
+| Reviews (3.4) | On | On | Off | On |
+
+An organisation needing both A and B should run two servers, with the public one supplied by the internal one. The internal server then never faces the Internet.
+
+### 1.2 Out of scope for version 1
+
+- Multiple server nodes and high availability
+- Server-initiated delivery to subscribers
+- Content inspection, transformation and plugins
+- Sending email or chat messages (alerts go through the metrics system)
+- Databases other than SQLite, and object storage such as S3
+
+## 2. Concepts
+
+| Term | Meaning |
+|---|---|
+| **Group** | A tenant or organisational unit. Owns channels and accounts |
+| **Channel** | A named stream of files, belonging to one group |
+| **Publisher** | A standing arrangement to send files to one channel |
+| **Subscription** | A standing arrangement to collect everything sent to one channel |
+| **Fingerprint** | A file's identity: hash algorithm, hash and length (4.5) |
+| **Message** | One published file: fingerprint, name, description, publisher and time |
+| **Delivery** | One message owed to one subscription |
+| **Account** | A person or a system known to Panama. Both can be given any role |
+| **Client** | Whatever program is making a request on behalf of an account |
+| **Staging area** | An account's private holding place for uploads |
+
+### 2.1 Patterns
+
+1. Every subscription is owed every message published while it is active.
+2. Workers sharing a subscription split its messages between them.
+3. A public channel can also be read by anyone, and those reads are only counted.
+
+| Pattern **[Agreed]** | Arrangement |
+|---|---|
+| One-to-one | One publisher, one subscription |
+| One-to-many | One publisher, several subscriptions |
+| One-to-all | A public channel, or one that any known account may subscribe to |
+| Many-to-one | Several publishers, one subscription |
+| Work queue | One subscription shared by several workers |
+
+### 2.2 Names
+
+Groups are the top level, and channel names are unique within a group. **[Agreed]** Accounts belong to a group in the same way.
+
+| Thing | Full name | Example |
+|---|---|---|
+| Group | `{group}` | `isp-ops` |
+| Channel | `{group}/{channel}` | `isp-ops/frobnicator-logs` |
+| Subscription | `{group}/{channel}/{subscription}` | `isp-ops/frobnicator-logs/archive` |
+| Account | `{group}/{account}` | `billing/report-loader` |
+
+An account can be given a role in another group's channel. In scenario B that is the normal case: one unit's account collects from another unit's channel.
+
+Each part, and each filename, uses only `A-Z a-z 0-9 . _ ~ -`, starts with a letter, digit or `_`, and is at most 200 characters. Names never need URL encoding, and are safe for a shell script to use as a local filename.
+
+Group, channel and account names are permanent, because they are built into scripts. Each also has a **title**, which can be changed freely.
+
+A name in a channel refers to a file without being its identity, much as a symbolic link does. **[Agreed]** The same content may appear in several channels, or several times in one, under different names.
+
+### 2.3 Naming policy
+
+Each channel can have its own naming policy. **[Agreed]** Proposed settings:
+
+| Setting | Choices | Default |
+|---|---|---|
+| **Pattern** | A pattern that supplied names must match | Any valid name |
+| **Template** | Builds the final name from `{name}`, `{publisher}`, `{date}`, `{time}` and `{seq}` | Name as supplied |
+| **Duplicates** | Allow, or refuse a name already present in the channel | Allow |
+
+`{seq}` is a number that rises by one with each message in the channel. Dates and times use the channel's time zone, or UTC if none is set.
+
+A name that breaks the policy is refused with `422`, and nothing is published to any of the named channels. The publish response gives the final name in each channel, since templates may make them differ.
+
+## 3. The record
+
+The contract between parties is a matter of record. There is no approval or acceptance step for its terms. **[Agreed]**
+
+### 3.1 What is recorded
+
+| Field | Channel | Publisher | Subscription |
+|---|---|---|---|
+| Purpose: what it is and why it exists | Yes | Yes | Yes |
+| Responsible team, and a contact | Yes | Yes | Yes |
+| Created: when and by whom (automatic) | Yes | Yes | Yes |
+| Notes (3.2) | Yes | Yes | Yes |
+| Description of the content and its format | Yes | | |
+| Retention limit | Yes | | |
+| Longest expected gap between files | | Yes | |
+| What depends on the files | | | Yes |
+
+Purpose and responsible team are required. Purpose must be plain language that means something to a stranger years later.
+
+A team outlasts a person, so **the team is the primary contact** and the named person is a convenience.
+
+### 3.2 Notes
+
+Each record carries a commentary: dated notes, each with its author. **[Agreed in principle]** Notes are added, never edited or deleted, so the history can be trusted. Panama adds its own entries for changes to settings, contacts and state.
+
+### 3.3 Following up a silent subscriber
+
+A late subscription's page shows, together:
+
+- the channel's purpose, and what this subscription is for
+- the team and contact
+- when collection stopped, and what it looked like before
+- how many files are waiting, and when the first will be lost
+- all notes
+
+It also offers a **draft message** built from that information, ready to copy.
+
+The outcome is recorded in one step:
+
+| Answer | Action |
+|---|---|
+| **It's broken** | Add a note, and silence the alert until a chosen date |
+| **Not needed any more** | End the subscription, with the reason kept |
+| **Wrong contact** | Correct it; the old one stays in the notes |
+
+If the last subscription ends, the channel is flagged as having no readers. Its publisher's team is the next conversation, since they may be producing files for nobody.
+
+### 3.4 Reviews
+
+A review date (default 12 months) can be set on any record. When it passes, the record is flagged until someone reconfirms it. **Nothing is ever cancelled automatically.** Reviews catch what Panama cannot detect: a job that collects files nobody reads. They can be turned off for the whole server.
+
+## 4. Message lifecycle
+
+### 4.1 Staging, then publishing
+
+Every upload goes first to the account's private staging area. Publishing is a separate step. Files are immutable once committed. **[Agreed]**
+
+**Staging**
+
+An upload is addressed by its fingerprint, so its length and hash are declared before any content is sent. **[Agreed]**
+
+1. The server checks identity, algorithm, declared length and free space, and refuses at once if any is unacceptable.
+2. If the account already holds that content, the server says so and no content is sent (4.5).
+3. Otherwise it writes to a partial file, computing the hash.
+4. When all content has arrived, its length and hash must match its name. If not, it is discarded and refused with `422`.
+5. The file is flushed to disk and committed to the content store. Only then does the client receive `201`.
+
+From this point the content can never change. Only its owner can see it, and it can be published or discarded. The uploader may supply a filename, so that a person looking at the staging area sees more than hashes.
+
+**Publishing**
+
+1. The server checks that the account may publish to **every** channel named.
+2. One database transaction creates a message in each channel, and one delivery per active subscription.
+3. Only then does the client receive `201`.
+
+Publishing moves no data, so it is quick however large the file. It is all or nothing: a file never appears in some of the named channels but not others.
+
+A staged file is published once. Repeating the same request returns the original result, so **a client that loses the response can safely ask again**. Changing the channels or name gets `409`.
+
+To publish the same content again deliberately, stage it again first. This transfers nothing, since the account already holds it. Two identical reports on successive nights are therefore two messages, as they should be.
+
+One limit follows: if two programs using the same account publish identical content under the same name to the same channels at the same moment, they may be treated as one.
+
+**Limits**
+
+- Only accounts that are a publisher on at least one channel may use staging.
+- Unpublished uploads are discarded after 7 days.
+- Each account has a staging quota. It counts the full size of every file, even when storage is shared with another copy; otherwise the numbers would reveal what others hold.
+- A complete but unpublished upload suggests a script that fails halfway. It is shown on the account's page and counted in the metrics.
+
+### 4.2 Interrupted uploads
+
+Scenario D makes these essential. **[Agreed: remote collection is included]**
+
+- A partial upload is kept for 7 days, identified by account and fingerprint.
+- The client asks how much has arrived, then continues with a `PUT` carrying `Content-Range`. `curl -C {offset} -T {file}` does this without help.
+- The hash check covers the whole file, so a damaged partial can never be committed.
+- A new attempt takes over from an older one for the same content.
+
+This is simpler for `curl` than the draft IETF resumable upload standard, which could be added later beside it.
+
+### 4.3 Delivery states
+
+| State | Meaning |
+|---|---|
+| **Pending** | Owed to the subscription and not yet acknowledged |
+| **Acknowledged** | The client confirmed receipt with the correct hash |
+| **Missed** | Retention expired before acknowledgement |
+| **Cancelled** | The subscription ended, or the message was withdrawn, first |
+
+Only pending deliveries change state. First and latest fetch times are recorded alongside, so "fetched but never acknowledged" is distinguishable from "never fetched".
+
+Delivery is **at least once**. A client that fails between saving a file and acknowledging it will be offered it again.
+
+### 4.4 Withdrawing a message
+
+Immutable files cannot be corrected, so a file published by mistake is **withdrawn**. Pending deliveries are cancelled and the content is no longer served. The record remains, including who had already collected it. A correction is a new message.
+
+### 4.5 Fingerprints
+
+Every file is identified by a fingerprint, used for addressing, deduplication and integrity checking. **[Agreed]**
+
+```
+sha256-{hash in lower-case hex}-{length in bytes}
+```
+
+- **The algorithm is part of the name,** so it can change. **[Agreed]** Version 1 accepts only `sha256`. An unknown algorithm gets `400`, with a list of those accepted.
+- When a second algorithm is added, the server computes both on arrival, so that one file is not stored twice under two names.
+- Broken algorithms such as MD5 and SHA-1 must never be accepted, even for old clients. With those, two different files can be made to share a fingerprint.
+- Hex is used because it is what `sha256sum` and `openssl` print. The form is also a valid filename on every common system.
+
+**The upload shortcut.** The server can decline an upload when it already has the file. **[Agreed]** To the uploader this is success: `200`, with no content sent. How widely it looks is a server setting:
+
+| `upload_shortcut` | Declines a file already held |
+|---|---|
+| `group` (default) | in the account's own group, or uploaded earlier by the account |
+| `server` | anywhere on the server |
+| `off` | never |
+
+**[Agreed: per group or system-wide, and possibly off, but not off by default]**
+
+Storage is always deduplicated across the whole server, whatever this setting. **Each tenant sees the system as theirs alone. [Agreed]** Under `group`, a file held only by another tenant is uploaded in full, with nothing to suggest it was already there.
+
+Only a publisher can ask, and knowing a fingerprint does not permit download. **[Agreed]** What remains is that an account able to both publish to and collect from a channel could obtain a file by quoting its fingerprint. The `group` setting confines that to files within its own group. A message whose content was declared but not uploaded by that account is marked so in the audit log.
+
+With any setting, repeating a completed but unpublished upload is recognised as a retry, and partial uploads can be resumed.
+
+**Integrity.** Content is checked on arrival, by the subscriber's acknowledgement, and by a background scan that rereads stored files. Deduplication makes this matter more: one damaged copy affects every message that uses it. A damaged file is never served, and is not counted as held, so uploading it again repairs it. Removal of unreferenced content must be serialised against publishing and staging.
+
+### 4.6 Retention
+
+- Content is deleted at the channel's age limit (default 14 days) whether or not everyone has collected it. One dead subscriber cannot fill the disk.
+- On channels that are not public, content is deleted sooner if every delivery is acknowledged or cancelled. A channel can turn this off.
+- A public channel may instead keep its most recent N messages, regardless of age.
+- A message published with no subscribers is kept for the full limit.
+- Message and delivery records outlive the content, by default for 400 days. **What was missed, and by whom, stays on record.**
+- When free space falls below a floor (default 10%), new uploads are refused with `507`. Panama never deletes unexpired content to make room.
+
+## 5. Noticing silence
+
+### 5.1 Subscriptions
+
+| Health | Condition |
+|---|---|
+| **Current** | Nothing pending is older than the alert threshold |
+| **Late** | Something pending is older than the threshold |
+| **Missing data** | A delivery has been missed since the last acknowledgement |
+
+The threshold defaults to half the channel's retention limit, leaving time for the conversation before data is lost.
+
+The time of the last request is also shown. It separates a client that has vanished from one that still asks but no longer completes.
+
+### 5.2 Publishers
+
+Each publisher may declare the longest expected gap between files. If that passes, it is **overdue**.
+
+This belongs to the publisher, not the channel. With 200 sites feeding one channel, the channel always looks busy, and one dead site would go unnoticed.
+
+### 5.3 Public channels
+
+Panama counts requests, completed downloads and bytes. These are not a count of readers: automated crawlers inflate them, and caches between the server and the reader hide them.
+
+### 5.4 Turning off a channel
+
+A channel's page shows its impact: every publisher and subscription with its record, health and last activity, plus recent public requests. **[Agreed in principle]**
+
+| Stage | Publishing | Collecting |
+|---|---|---|
+| **Active** | Yes | Yes |
+| **Deprecated** | Yes | Yes, with a notice in the UI and in a `Panama-Notice` response header |
+| **Closed** | Refused with `410` | Pending deliveries only |
+| **Archived** | Refused with `410` | No; records remain |
+
+## 6. Transfer interface
+
+### 6.0 URL layout
+
+| Path | Contains |
+|---|---|
+| `/v1/{group}/{channel}/...` | A channel, its messages, publishers and subscriptions |
+| `/v1/~/...` | The calling account: staging area, session, own subscriptions |
+| `/v1/{group}/-/...` | Administration of a group: accounts, roles, metrics |
+| `/v1/-/...` | Administration of the server: groups, settings, audit log |
+| `/v1/-/util/...` | Utility functions, for any account (6.6) |
+| `/public/{group}/{channel}/...` | Public channels |
+| `/` on the management port | The browser UI |
+
+`~` means "me", as it does for a Unix home directory, and `-` means "this level itself". Names cannot begin with either, so nothing a tenant creates can collide with them.
+
+### 6.1 Operations
+
+| Operation | Request | Success |
+|---|---|---|
+| Upload progress | `GET /v1/~/staging/{fingerprint}` | `200`, bytes held; equal to the length if nothing need be sent |
+| Upload to staging | `PUT /v1/~/staging/{fingerprint}?name={filename}` | `201`, or `200` if already held |
+| Publish | `POST /v1/~/staging/{fingerprint}/publish?channel={group}/{channel}` | `201`, channel, message ID and final name for each |
+| List staging | `GET /v1/~/staging` | `200`, own uploads |
+| Discard | `DELETE /v1/~/staging/{fingerprint}` | `204` |
+| List | `GET {subscription}/messages` | `200`, pending messages, oldest first |
+| Fetch | `GET {subscription}/messages/{id}/content` | `200`, or `206` for a range |
+| Acknowledge | `POST {subscription}/messages/{id}/ack?fingerprint={fingerprint}` | `200` |
+
+`{subscription}` stands for `/v1/{group}/{channel}/subscriptions/{subscription}`.
+
+- Responses are plain text by default, for shell scripts. `Accept: application/json` selects JSON.
+- List returns tab-separated ID, fingerprint, publication time (UTC), publisher and filename, at most 1,000 lines.
+- `?wait={seconds}` on list holds the request, for up to 60 seconds, until something is available.
+- Fetch does not remove anything. Only acknowledgement does.
+- Acknowledging requires the fingerprint of what the client actually saved, computed from the saved file and not copied from the list. A wrong one gets `422`, is counted, and leaves the delivery pending. Repeating a correct acknowledgement succeeds.
+- `name` is optional when uploading. It may also be given when publishing, to set or change it. With neither, the fingerprint is used.
+- Publishing accepts an optional description as the request body: plain UTF-8 text, up to 1,000 characters. It is kept with the message.
+- Uploading requires `Content-Length`, which must agree with the fingerprint.
+- `curl` waits for permission before sending a large body, so a declined or refused file costs almost no traffic. The server must therefore answer before reading any content.
+- `channel` may be repeated to publish to several channels at once.
+- An account with more than one publisher record on a channel must name one, with `channel={group}/{channel}:{publisher}`.
+
+With Basic authentication, sending a file takes two `curl` commands and something to compute SHA-256:
+
+```sh
+fp=sha256-$(sha256sum <frob.log | cut -d' ' -f1)-$(wc -c <frob.log)
+curl --fail --netrc -T frob.log "$url/v1/~/staging/$fp?name=frob.log" &&
+curl --fail --netrc -X POST "$url/v1/~/staging/$fp/publish?channel=isp-ops/frobnicator-logs"
+```
+
+A file must be complete before its upload starts; see 6.5 for streaming.
+
+### 6.2 Work queues
+
+Workers sharing a subscription take leases. They may all use one account, so a render node needs no enrolment of its own.
+
+| Operation | Request |
+|---|---|
+| Take a lease | `POST {subscription}/lease`, with optional `?wait=` |
+| Renew it | `POST {subscription}/leases/{lease}/renew` |
+| Give it back | `POST {subscription}/leases/{lease}/release` |
+
+Taking a lease returns a lease ID followed by the usual list fields, or `204` if nothing is available. Fetch and acknowledge then require `?lease={lease}`; without a current one they get `409`.
+
+A lease lasts 1 hour by default and can be renewed until the content expires. If it lapses, the message becomes available again and its attempt count rises.
+
+### 6.3 Public channels
+
+| Request | Returns |
+|---|---|
+| `GET /public/{group}/{channel}/` | A list: a web page for browsers, tab-separated text otherwise |
+| `GET /public/{group}/{channel}/{id}/{filename}` | One message's content |
+| `GET /public/{group}/{channel}/latest/{filename}` | The newest message with that filename |
+
+No identity is needed. Requests are rate limited per address.
+
+Everywhere in Panama, file content is sent as a download and never displayed as a page. Otherwise a published HTML file could run scripts in a visitor's browser as if it were part of Panama.
+
+### 6.4 Errors
+
+| Code | Meaning |
+|---|---|
+| `400` | Malformed request, unaccepted algorithm, or length that disagrees with the fingerprint |
+| `401` | Identity missing or invalid, or certificate expired |
+| `403` | Known account without permission |
+| `404` | No such object, or not visible to this account |
+| `409` | Staged file already published differently, offset beyond what is held, or lease not current |
+| `410` | Channel closed, or content expired |
+| `411` | `Content-Length` missing |
+| `413` | Too large, or over the staging quota |
+| `422` | Content or acknowledgement does not match the fingerprint, or a name breaks the channel's policy |
+| `429` | Too many requests |
+| `507` | Not enough free space |
+
+A size limit must always produce an error. The 2024 upload code silently truncated large files and reported success, which is the worst failure this system could have.
+
+### 6.5 Streaming uploads (reserved, not in version 1)
+
+A separate mechanism may later accept content whose length and hash are not known in advance. **[Agreed as a possibility]** Nothing in version 1 may rule it out.
+
+The difficulty is knowing that the content is complete. With `pg_dump | curl -T -`, HTTP shows only that `curl` finished normally. If `pg_dump` dies halfway, `curl` sees an ordinary end of input, and a truncated file looks perfect.
+
+Staging offers an answer. The server would compute the fingerprint and return it, leaving the file staged. Publishing requires quoting that fingerprint, so it serves as the sender's confirmation. A script would do that only after checking that every command in its pipeline succeeded, and ideally that its own hash agrees.
+
+Streamed uploads could not be declined in advance or resumed.
+
+Drag and drop does not depend on this. A dropped file can be read twice, once to hash and once to send. Streaming would let large files start uploading immediately.
+
+### 6.6 Utility functions
+
+Small functions that local scripts would otherwise have to reproduce, answering according to the server's current policies and settings. Available to any account. **[Agreed]** All are under `/v1/-/util/`.
+
+| Function | Answers |
+|---|---|
+| `time` | The server's clock. Needs no identity. A client whose clock is wrong may see valid certificates as expired, and this helps to diagnose it |
+| `policy` | The limits and settings that apply to the caller, one per line |
+| `policy/{key}` | One bare value, such as the preferred fingerprint algorithm or the largest file allowed |
+| `filename?text=` | An acceptable filename made from any text, so `Q3 report (final).csv` becomes `Q3_report_final.csv` |
+| `preview?channel=&name=` | The final name a channel's naming policy would give, or why it would be refused |
+
+Rules for adding more:
+
+- It changes nothing, and does not read file content.
+- It tells the caller nothing they could not already see.
+- Answers are plain text that a shell can use without parsing.
+- It is a convenience. The server enforces every policy regardless, so a script that skips these is refused, never trusted.
+- A real script needs it.
+
+## 7. Identity and security
+
+HTTPS is not relied on for confidentiality; sensitive payloads are encrypted at source. **[Agreed]** That leaves identity and tampering.
+
+### 7.1 Ways to identify an account
+
+Automation and people need different handling. **[Agreed]** Automation works statelessly, proving its identity on every request. People sign in once and hold a session.
+
+| Method | For | Needs | Allowed on |
+|---|---|---|---|
+| **Basic** | Automation | `curl` | HTTPS, or plain HTTP from listed networks |
+| **Certificate** | Automation | `curl`, and a certificate | HTTPS |
+| **Stated** | Automation | `curl` | Only from listed networks |
+| **Session** | People | A browser | The management port |
+
+**Basic**
+
+- The username is the account's full name. The password is a **secret generated by Panama**, shown once.
+- Secrets are long and random, so the server can check them quickly on every request. No cache of verified credentials is needed, unlike the 2024 design.
+- `curl` can read the secret from a file, with `--netrc` or `-K`. A secret in a command-line header or `-u` option can be seen in the process list.
+- Over plain HTTP, anyone watching the network can copy the secret and reuse it until it is replaced. So it is refused unless the client's network has been listed as trusted. **An untrusted network therefore requires HTTPS.**
+- **A person's own password is not accepted.** People who write scripts create a secret for the purpose, which can be revoked by itself.
+
+**Stated**
+
+`Panama-Account: {group}/{account}`. The server believes it. This is for scenario C, where the network itself is the security. No network is listed by default.
+
+**Session**
+
+- Signing in is `POST /v1/~/session`; signing out is `DELETE`. The browser holds a random session ID in a cookie, and the server keeps the session, so it can be ended at any time.
+- Sessions end after 8 hours idle, or 24 hours in total.
+- The cookie cannot be read by scripts, is never sent with requests from other sites, and is marked HTTPS-only when HTTPS is in use.
+- Browsers share cookies between ports on one host, so changes made with a session must also come from the UI's own address, checked by the `Origin` header.
+- Only the management port accepts sessions. Stateless requests never create one.
+
+### 7.2 Client certificates
+
+For organisations that require them, and anywhere HTTPS is in use. **[Agreed for version 1]** With `curl`, it takes two options: `--cert` and `--key`.
+
+A certificate only says **who** is calling. Roles always come from Panama, never from the certificate. There are two ways to connect one to an account:
+
+| | Issued by a CA | Pinned |
+|---|---|---|
+| **Suits** | Organisations with a CA, including a home-made one | A few clients, and no CA |
+| **Server needs** | The CA's certificate | Nothing |
+| **Account registers** | Which CA, and the certificate's subject or DNS name | The certificate itself, which may be self-signed |
+| **On renewal** | Nothing to do, if the subject is unchanged | Register the new one, unless it reuses the same key |
+
+- The suggested subject is `O={group}, CN={account}`, but any subject can be registered, since existing CAs have their own conventions.
+- The CA is part of the registration. Otherwise, one tenant's CA could issue a certificate in another tenant's name.
+- Only CAs listed for the purpose are accepted for clients. The CA that issued the server's own certificate is not assumed to be one, and a public CA should never be listed.
+- A certificate restricted to other uses, such as a server's, is refused.
+- **Revocation:** removing the registration takes effect on the next request. A CA's revocation list can also be loaded from a file.
+- A port can be set to accept certificates only.
+
+**Expiry is the main hazard.** Certificates run out silently, years after whoever installed them has moved on, which is exactly the forgetfulness Panama exists to catch. So:
+
+- Panama records the expiry date of every certificate it sees, and flags the account 30 days ahead. The same goes for its own server certificate.
+- An expired certificate gets a `401` naming the certificate and the date, not an obscure connection failure. To make that possible, the server completes the connection and judges the certificate afterwards.
+
+**Limits**
+
+- Panama must handle HTTPS itself. A proxy that decrypts traffic on the way hides the client's certificate. Accepting a proxy's word for it is not in version 1.
+- The management port does not ask for certificates unless told to, because browsers respond by interrupting people with a prompt.
+- TLS 1.2 is the oldest version accepted by default.
+
+### 7.3 Private CAs
+
+Panama does not act as a CA. A private CA made with `openssl` is enough, for the server's certificate and for clients', and a tested recipe will ship with the documentation. Clients need the CA's certificate to trust the server: `--cacert` in `curl`.
+
+### 7.4 Enrolment
+
+An account may have several active secrets and certificates, so replacement needs no downtime. All can be registered in the UI, through the API, or from a file. With a CA, 200 sites can be enrolled from one file without handling any secret.
+
+### 7.5 What remains exposed
+
+Over plain HTTP, an observer can read filenames, channel names, sizes and any unencrypted content. **An attacker able to alter traffic can also change it undetected,** replacing both a file and its fingerprint. Fingerprints catch accidents, not attackers. This is why plain HTTP is only for trusted networks. HTTPS prevents both.
+
+Scenario A also needs rate, connection and idle-time limits on every public-facing port, and must never expose the management or metrics ports.
+
+## 8. Encrypted payloads
+
+Panama treats payloads as opaque and never holds decryption keys. **[Agreed: encryption happens at source and destination, using OpenSSL scripts]**
+
+- A subscription may publish an encryption public key, separate from any certificate it identifies itself with.
+- `GET /v1/{group}/{channel}/recipients` returns those keys. Anyone needing protection from a compromised Panama server must also compare fingerprints by another route.
+- Companion scripts encrypt each file with a random key, wrap that key for each recipient, and sign the result. The format will be specified before those scripts are written.
+- `openssl cms` must not be used for bulk data: OpenSSL 3.0.13 could not decrypt a 3 GiB file that it had encrypted itself.
+
+Consequences to accept: a subscriber cannot read files encrypted before it was a recipient, and encrypted copies of identical files are not deduplicated.
+
+## 9. Management
+
+### 9.1 One API, three ways in
+
+- **The management API does everything.** The UI is an independent web app that uses it and has no private abilities. **[Agreed]**
+- **An event feed** lists everything that happens, readable from any earlier point, so other programs can send notifications or raise tickets.
+- **The browser UI** is where most administration happens in scenario B. **[Agreed]** All its assets are built into the server, so it works on an air-gapped network. To upload, it must hash the file first; browsers' built-in hashing needs HTTPS and the whole file in memory, so the UI carries its own.
+- **A file:** `panama apply {file}` creates or updates groups, channels, publishers, subscriptions and accounts. Applying the same file twice changes nothing. Objects missing from the file are reported, never removed, unless that is asked for explicitly.
+
+Every change goes into an audit log with who, what and when, however it was made.
+
+### 9.2 Roles
+
+Access is role-based, with at least these four roles; publisher and subscriber are specific to a channel. **[Agreed: a sketch, with details to be settled]**
+
+| Role | Applies to | Can |
+|---|---|---|
+| **Administrator** | The server | Everything |
+| **Channel manager** | One group | Create, change and close its channels, add publishers and subscriptions, withdraw messages |
+| **Publisher** | One channel | Publish to it, and withdraw its own messages |
+| **Subscriber** | One channel | Collect from it |
+| **Viewer** | The server, or one group | See channels and their records, and add notes |
+
+- **An account is a person or a system, and either can hold any role.** A person can publish a report from the browser, and a script can manage channels. Scenario C depends on the second.
+- Roles add up. Nothing takes permission away, so "why can this account do that?" always has a direct answer.
+- Permission is checked when each action happens. An upload staged before a role was removed cannot be published afterwards.
+- The first administrator is created on the server itself, with `panama init`. The last one cannot be removed.
+- Administrators are unrestricted, but their actions still go into the audit log, including reading a file's content.
+
+**Being a publisher or subscriber means having a record (section 3).** Creating the record grants the role, and ending it removes the role. There is no permission without a stated purpose and contact, so no hidden access can accumulate.
+
+**Groups:** a group is a tenant or an organisational unit, and the top level of every name (2.2). Groups do not nest. A channel manager's authority stops at the group's edge. A simple installation has one group, named during `panama init`.
+
+A group is **visible** (every signed-in account sees its channels and relations) or **private** (only accounts with a role in it do, and publishers and subscribers see only their own relations). To anyone else, a private group and everything in it does not exist: requests get `404`, not `403`. Visible is the default. Scenario A requires private.
+
+A channel is either **open** (any account that can see it may subscribe itself, by filling in the record) or **managed**. This controls access; it is not acceptance of terms.
+
+### 9.3 Ports
+
+Transfer, management and metrics each have their own port. The management port also offers the transfer operations, so that people can upload, publish and download in the browser.
+
+| Management mode | Certificate | Use |
+|---|---|---|
+| **Local only (default)** | None | Listens on localhost; remote administrators use an SSH tunnel |
+| **Plain HTTP** | None | A trusted network. Must be explicitly enabled, and shows a permanent warning |
+| **HTTPS** | Supplied by you | Wherever a certificate is available |
+
+Panama must be fully usable without a certificate. No core UI function may depend on browser features restricted to HTTPS pages. In plain HTTP mode, anyone able to watch the network can steal an administrator's session.
+
+## 10. Metrics
+
+All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metrics`. The port defaults to localhost because the labels reveal names. A tenant can read metrics for its own group at `/v1/{group}/-/metrics`, using Basic authentication, which Prometheus supports. **Every channel, publisher, subscription and account label below is accompanied by a `group` label.**
+
+| Metric | Type | Labels |
+|---|---|---|
+| `panama_messages_published_total` | counter | channel, publisher |
+| `panama_published_bytes_total` | counter | channel, publisher |
+| `panama_publisher_last_publish_timestamp_seconds` | gauge | channel, publisher |
+| `panama_publisher_overdue` | gauge, 0 or 1 | channel, publisher |
+| `panama_channel_subscriptions` | gauge | channel |
+| `panama_deliveries_acknowledged_total` | counter | channel, subscription |
+| `panama_deliveries_missed_total` | counter | channel, subscription |
+| `panama_fetched_bytes_total` | counter | channel, subscription |
+| `panama_ack_mismatches_total` | counter | channel, subscription |
+| `panama_subscription_pending_messages` | gauge | channel, subscription |
+| `panama_subscription_pending_bytes` | gauge | channel, subscription |
+| `panama_subscription_oldest_pending_timestamp_seconds` | gauge | channel, subscription |
+| `panama_subscription_last_ack_timestamp_seconds` | gauge | channel, subscription |
+| `panama_subscription_last_seen_timestamp_seconds` | gauge | channel, subscription |
+| `panama_subscription_late` | gauge, 0 or 1 | channel, subscription |
+| `panama_subscription_silenced` | gauge, 0 or 1 | channel, subscription |
+| `panama_public_requests_total` | counter | channel, code |
+| `panama_public_downloads_completed_total` | counter | channel |
+| `panama_public_bytes_total` | counter | channel |
+| `panama_messages_withdrawn_total` | counter | channel |
+| `panama_staging_files`, `panama_staging_bytes` | gauge | account |
+| `panama_staging_oldest_timestamp_seconds` | gauge | account |
+| `panama_staging_expired_total` | counter | account |
+| `panama_integrity_failures_total` | counter | none |
+| `panama_auth_failures_total` | counter | reason |
+| `panama_client_certificate_expiry_timestamp_seconds` | gauge | account |
+| `panama_server_certificate_expiry_timestamp_seconds` | gauge | port |
+| `panama_storage_used_bytes`, `panama_storage_free_bytes` | gauge | none |
+| `panama_http_request_duration_seconds` | histogram | operation, code |
+
+- Filenames, message IDs, contacts and client-supplied text must never be labels.
+- A timestamp with no value yet is omitted, not reported as zero.
+- Version 1 ships with an example Grafana dashboard and alert rules. Each alert links to the page in 3.3, so whoever receives it lands on the purpose, contact and notes.
+
+## 11. Implementation
+
+- One server, written in Go, delivered as a single binary. It never contacts the Internet on its own.
+- State in SQLite and content on a local filesystem, both behind replaceable modules. **[Agreed in principle]**
+- The management API is described in an OpenAPI document, written before the code.
+- A black-box conformance suite tests a running server over HTTP, without knowledge of its internals.
+- A reference shell client, `panama.sh`. Python and Node clients follow later if wanted.
+
+### 11.1 Build order
+
+Each stage is usable, tested, and small enough to review. Scenario B leads, being closest to the original problem.
+
+1. **One flow, end to end.** Too large to review at once, so in five parts:
+   1. Catalogue and content store, with crash safety and their shared test suites
+   2. Staging, resume and publish, with Basic authentication
+   3. List, fetch and acknowledge
+   4. The part of the management API that creates groups, channels, publishers, subscriptions and accounts, with `panama init`, `panama apply` and the utility functions
+   5. HTTPS and client certificates
+2. **Visibility:** the full record, notes, retention, withdrawal, integrity scan, health, overdue publishers, metrics, the event feed and the rest of the management API.
+3. **Browser UI:** sign-in, roles, records and the follow-up page. *Scenarios B and D are now served.*
+4. **Work queues:** leases, waiting and stated identity. *Scenario C.*
+5. **Encryption:** published keys and companion scripts.
+6. **Public access:** public channels, private groups and abuse limits. *Scenario A, last because it carries the most risk.*
+
+## 12. Tentative decisions
+
+Adopted for now. **[Agreed]** The last column is what would show that a decision is wrong.
+
+| # | Decision | Reconsider if |
+|---|---|---|
+| 1 | Basic authentication over plain HTTP works only from networks listed as trusted | Administrators routinely list every network to make things work |
+| 2 | Local accounts only; OIDC or LDAP can be added as a module | People leave and their accounts linger |
+| 3 | A new subscription gets no backlog | New subscribers keep asking publishers to send files again |
+| 4 | Designed for 100 GB per file and 1 TB per day | Real volumes approach half of either |
+| 5 | One server, no failover | An outage loses data that senders could not hold and retry |
+| 6 | Administrators can read file contents, and every read is audited | A tenant objects, or the audit log shows it is never needed |
+| 7 | Files expire on schedule even if uncollected | Missed deliveries are regularly needed after all |
+| 8 | Uploads to staging and publishing are separate requests | Staging fills with files that scripts never published |
+| 9 | No signed requests; the design is kept in `docs/SIGNING.md` | Clients must cross an untrusted network but cannot use HTTPS |
+
+### 12.1 Expensive to change later
+
+Most of this specification can change behind the scenes. These three are built into other people's scripts, so experience will come too late to change them cheaply. They deserve the closest review **before** the first real client:
+
+1. The URL layout (6.0)
+2. The rules for names, and their permanence (2.2)
+3. The fingerprint format (4.5)
+
+The defence for all three is the version prefix: a changed form would be `/v2/`, with `/v1/` kept running beside it.
+
+### 12.2 Still open
+
+Which licence? The 2024 introduction said open source. This needs an answer before anything is published.
+
+## Appendix A: what has been tested
+
+Tested on 2026-12-23 and 24 against throwaway Go servers, using curl 8.5.0, OpenSSL 3.0.13, `dash` and `bash`. **Nothing has been tested on old systems yet,** which is where it matters most. Leases, waiting, stated identity, sessions, revocation lists, naming policies and public channels have not been tested at all.
+
+| Test | Result |
+|---|---|
+| Transfer, list, fetch and acknowledge a 1 GiB file (before staging was added) | Identical copy; server peaked at about 11 MB of memory |
+| Publish an empty file | Accepted |
+| Upload cut off, then resumed | Continued from the right place; identical copy |
+| Partial or staged file | Not visible to subscribers until published |
+| Publish to two channels, one not permitted | Neither received it |
+| Repeat a publish | Original message IDs returned, nothing duplicated |
+| Stage and publish the same content again | New message, no content sent |
+| Plain `curl -T` of a 400 MB file already held | Declined with 0 bytes of it sent; about 2.7 MB if `curl` is told not to wait |
+| Same file from a different account, outside the shortcut's scope | Not told it is held; uploaded in full |
+| Length or algorithm unacceptable | Refused with 0 bytes sent |
+| Send and list with plain `curl` and a `.netrc` file | Works; the secret does not appear in the process list |
+| Resume onto a damaged partial | Refused; the next attempt succeeded from the start |
+| Download resumed partway | Identical copy |
+| Acknowledge with the wrong hash | Refused, still pending |
+| Content that does not match its fingerprint | Refused, not published |
+| Full cycle with resume over HTTPS, using a certificate from a home-made CA | Works; identical copy |
+| Renewed certificate, same subject | Accepted with no change on the server |
+| Pinned self-signed certificate, no CA | Accepted; a different one with the same subject refused |
+| Certificate from another CA with the right subject, or one meant for servers | Refused |
+| Expired certificate, over TLS 1.2 and 1.3 | Refused, with a message naming it and the date |

@@ -1,0 +1,120 @@
+# Panama architecture
+
+**Status:** adopted tentatively, 2026-12-23. Read with `docs/SPEC.md`, which defines behaviour. This document defines structure.
+
+**[Agreed]** marks what the senior engineer decided directly. Everything else is tentative: adopted for now, subject to experience.
+
+## 1. Principles
+
+- The system is modelled as components. Each has a basic default and the potential to be replaced. **[Agreed]**
+- The UI is an integrated but conceptually independent web app that works only through the management API. **[Agreed]**
+- **One core holds all the rules.** Modules supply storage, identity and access. They never decide what a delivery state means or when a file expires.
+- **Modules depend on the core, never on each other.**
+- **Nothing authoritative lives only in memory.** Leases, sessions and locks belong in the catalogue. This costs little now, and is what would make several server nodes possible later.
+
+## 2. Structure
+
+```
+  Producers and consumers         Browser        Scripts, panama apply
+            |                        |                     |
+            |                     [ UI ]                   |
+            |                        |                     |
+   [ Transfer interface ]        [      Management API       ]
+            |                                  |
+            +---------------+------------------+
+                            |
+                    [ Authentication ]
+                            |
+                        [ CORE ]----- metrics, event feed
+                            |
+              +-------------+-------------+
+              |                           |
+        [ Catalogue ]             [ Content store ]
+```
+
+## 3. Modules
+
+| Module | Responsibility | Default | Likely alternatives |
+|---|---|---|---|
+| **Catalogue** | Records of channels, publishers, subscriptions, messages, deliveries, leases, accounts, roles, staging, notes and audit log | SQLite | PostgreSQL |
+| **Content store** | File content, including partial uploads. Shared by all tenants and deduplicated across them | Local filesystem | S3-compatible storage |
+| **Authentication** | Establishes which account is calling | Basic, client certificates, stated, and browser sessions with local passwords | OIDC, LDAP, signed requests (`docs/SIGNING.md`) |
+| **Transfer interface** | How files get in and out | HTTP | SFTP, or anything else worth adapting |
+| **UI** | Human administration | Built-in web app | Any other app using the API |
+
+Authentication is the one module where several implementations run at once, chosen per port. It says only *who* is calling. What they may do is decided by the core, so roles mean the same thing however someone signed in.
+
+### 3.1 Not modules
+
+| Part | Why it is fixed |
+|---|---|
+| **Core rules** | If these varied, two Panama servers would not mean the same thing by "acknowledged" |
+| **Management API** | It is the contract that makes the UI replaceable |
+| **Metrics** | OpenMetrics is already the interface that lets other tools be swapped |
+
+### 3.2 Notifications
+
+Email, chat and ticketing are not modules. The management API offers an **event feed** of everything that happens, readable from any point in the past. A separate program can follow it and send whatever an organisation wants, in any language, without being able to slow or crash the server.
+
+## 4. Catalogue
+
+**Configuration and delivery state share one store.** They look separable, but publishing must read the active subscriptions and create a delivery for each in one transaction. With two stores, a subscription added or ended at the wrong moment could silently lose files.
+
+**The interface is a set of domain operations, not general database access.** For example:
+
+- publish a staged upload to a set of channels, creating every message and delivery
+- take the next available lease
+- acknowledge a delivery
+- expire messages up to a given time
+
+Each is atomic. An implementation may achieve that however its database does it best. A generic "read and write rows" interface would push locking differences between databases up into the core.
+
+PostgreSQL is the only alternative planned. MySQL, mentioned in 2024, is dropped: every additional database multiplies testing, and nobody has asked for it.
+
+### 4.1 Extending across a protocol
+
+Where something outside needs to plug in, a common external protocol is preferred to code inside the server. **[Agreed in principle]** The transfer interface, management API, event feed, OpenMetrics and OIDC all follow this. PostgreSQL and S3 are the same idea on the storage side.
+
+## 5. Content store
+
+Operations: append to a partial, commit it under its hash, open a range, delete, and report space.
+
+S3-compatible storage differs in ways the interface must allow for:
+
+- It cannot append freely; it assembles parts with a minimum size. Resumable uploads need care.
+- "Free space" may have no meaning.
+- Handing clients direct links to storage would bypass Panama, so fetches could not be tracked. Content must flow through the server.
+
+## 6. The UI as an independent app
+
+- It is static files that run in the browser and call the management API. The server renders no pages.
+- It is built into the binary by default. It can be disabled, or replaced by another set of files.
+- The API is described in an OpenAPI document, `api/openapi.yaml`, **written before the code** and checked against the running server by the conformance suite.
+- `panama apply` uses the same API. Two different clients from the start keep the API honest.
+
+Consequences for the API:
+
+- **Judgements are made by the server.** Health, impact and the follow-up draft come from the API, so every UI gives the same answer.
+- **Simultaneous edits are detected.** An update based on an out-of-date copy is refused, not silently applied over someone else's.
+- **Errors name the field at fault,** so a form can show them in place.
+- **Lists can be filtered and paged.**
+
+Two exceptions are unavoidable:
+
+- **Signing in:** a browser uses a session cookie, where programs prove their identity on every request.
+- **The first administrator:** nobody can sign in to create them, so `panama init` does it directly on the server.
+
+### 6.1 Routing
+
+Names can never collide with `~` or `-`, but Go's standard router does not know that. It rejects `/v1/~/staging/{fingerprint}` beside `/v1/{group}/{channel}/messages` as ambiguous. The server must therefore first split requests by whether the leading segments are `~`, `-` or a name, with a separate route table for each. Tested against every route in the API description: six conflicts without the split, none with it.
+
+## 7. How modules are built
+
+Modules are compiled into the one binary and selected by configuration. They are not loaded at run time (the senior engineer has no fundamental objection for now): Go's support for that is fragile, and it would sacrifice the single-binary deployment.
+
+**An interface with one implementation is a guess.** To keep that in check:
+
+- The catalogue and content store each have a second, in-memory implementation used for testing.
+- Each has a shared test suite that every implementation must pass, including crash and concurrency tests.
+- The alternatives above are named to shape the interfaces. None is promised for version 1.
+- New boundaries are added when a real second implementation is wanted, not before.
