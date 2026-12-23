@@ -1,8 +1,8 @@
-# Panama API description, draft 2. See docs/SPEC.md for behaviour.
+# Panama API description, draft 3. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.2
+  version: 1.0.0-draft.3
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -508,44 +508,6 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
-  /v1/{group}/{channel}/recipients:
-    parameters:
-    - $ref: '#/components/parameters/path_group'
-    - $ref: '#/components/parameters/path_channel'
-    get:
-      operationId: listRecipients
-      summary: Get the encryption keys of current subscribers
-      tags:
-      - Collection
-      x-panama-stage: 5
-      x-panama-role: publisher
-      responses:
-        '200':
-          description: Public keys
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  type: object
-                  required:
-                  - subscription
-                  - public_key
-                  - fingerprint
-                  properties:
-                    subscription:
-                      type: string
-                    public_key:
-                      type: string
-                      description: PEM
-                    fingerprint:
-                      type: string
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
   /public/{group}/{channel}/:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -555,7 +517,7 @@ paths:
       summary: List a public channel
       tags:
       - Public channels
-      x-panama-stage: 6
+      x-panama-stage: 5
       x-panama-role: none
       security: []
       responses:
@@ -588,7 +550,7 @@ paths:
       summary: Fetch a file from a public channel
       tags:
       - Public channels
-      x-panama-stage: 6
+      x-panama-stage: 5
       x-panama-role: none
       security: []
       responses:
@@ -624,7 +586,7 @@ paths:
       summary: Fetch the newest file with a given name
       tags:
       - Public channels
-      x-panama-stage: 6
+      x-panama-stage: 5
       x-panama-role: none
       security: []
       responses:
@@ -3441,11 +3403,6 @@ components:
           - string
           - 'null'
           format: date
-        encryption_key:
-          type:
-          - string
-          - 'null'
-          description: PEM public key
     Subscription:
       type: object
       required:
@@ -3494,11 +3451,6 @@ components:
           - string
           - 'null'
           format: date
-        encryption_key:
-          type:
-          - string
-          - 'null'
-          description: PEM public key
         channel:
           type: string
         ended:

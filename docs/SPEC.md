@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 9, 2026-12-24. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 10, 2026-12-24. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -432,7 +432,7 @@ Rules for adding more:
 
 ## 7. Identity and security
 
-HTTPS is not relied on for confidentiality; sensitive payloads are encrypted at source. **[Agreed]** That leaves identity and tampering.
+HTTPS is not relied on for confidentiality; whoever sends sensitive data should encrypt it first (section 8). **[Agreed]** That leaves identity and tampering.
 
 ### 7.1 Ways to identify an account
 
@@ -512,14 +512,19 @@ Scenario A also needs rate, connection and idle-time limits on every public-faci
 
 ## 8. Encrypted payloads
 
-Panama treats payloads as opaque and never holds decryption keys. **[Agreed: encryption happens at source and destination, using OpenSSL scripts]**
+**Encryption is the responsibility of the people exchanging the files. [Agreed]** Panama only routes data, so the choice of tool is theirs: GPG, a zip file with a password, `openssl`, or anything else. Panama does not know or care whether a file is encrypted, and never handles keys or passwords.
 
-- A subscription may publish an encryption public key, separate from any certificate it identifies itself with.
-- `GET /v1/{group}/{channel}/recipients` returns those keys. Anyone needing protection from a compromised Panama server must also compare fingerprints by another route.
-- Companion scripts encrypt each file with a random key, wrap that key for each recipient, and sign the result. The format will be specified before those scripts are written.
-- `openssl cms` must not be used for bulk data: OpenSSL 3.0.13 could not decrypt a 3 GiB file that it had encrypted itself.
+Panama helps in two ordinary ways:
 
-Consequences to accept: a subscriber cannot read files encrypted before it was a recipient, and encrypted copies of identical files are not deduplicated.
+- A channel's description of its content and format (3.1) is the place to say how the files are encrypted, and whom to ask for access. It must never contain the password itself.
+- Public keys are just files. They can be published in a channel like any others.
+
+Encryption tools or advice might be offered separately one day, but nothing in Panama will depend on them.
+
+Two consequences for users:
+
+- Encrypting the same file twice usually gives different results, so encrypted files are rarely deduplicated.
+- Filenames, sizes and descriptions are not hidden.
 
 ## 9. Management
 
@@ -631,8 +636,7 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
 2. **Visibility:** the full record, notes, naming policies, retention, withdrawal, integrity scan, health, overdue publishers, metrics, the event feed and the rest of the management API.
 3. **Browser UI:** sign-in, roles, records and the follow-up page. *Scenarios B and D are now served.*
 4. **Work queues:** leases, waiting and stated identity. *Scenario C.*
-5. **Encryption:** published keys and companion scripts.
-6. **Public access:** public channels, private groups and abuse limits. *Scenario A, last because it carries the most risk.*
+5. **Public access:** public channels, private groups and abuse limits. *Scenario A, last because it carries the most risk.*
 
 ## 12. Tentative decisions
 
