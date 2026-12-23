@@ -1,0 +1,129 @@
+package sqlite
+
+// migrations bring a database up to date. Each is applied once, in order, in a
+// transaction. Never change one that has been released: add another.
+//
+// Times are in milliseconds since 1970, UTC.
+var migrations = []string{`
+CREATE TABLE groups (
+	id         INTEGER PRIMARY KEY,
+	name       TEXT NOT NULL UNIQUE,
+	title      TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	created_by TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE accounts (
+	id         INTEGER PRIMARY KEY,
+	group_id   INTEGER NOT NULL REFERENCES groups,
+	name       TEXT NOT NULL,
+	title      TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	created_by TEXT NOT NULL,
+	UNIQUE (group_id, name)
+) STRICT;
+
+CREATE TABLE channels (
+	id         INTEGER PRIMARY KEY,
+	group_id   INTEGER NOT NULL REFERENCES groups,
+	name       TEXT NOT NULL,
+	title      TEXT NOT NULL,
+	purpose    TEXT NOT NULL,
+	team       TEXT NOT NULL,
+	contact    TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	created_by TEXT NOT NULL,
+	UNIQUE (group_id, name)
+) STRICT;
+
+CREATE TABLE publishers (
+	id         INTEGER PRIMARY KEY,
+	channel_id INTEGER NOT NULL REFERENCES channels,
+	name       TEXT NOT NULL,
+	title      TEXT NOT NULL,
+	purpose    TEXT NOT NULL,
+	team       TEXT NOT NULL,
+	contact    TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	created_by TEXT NOT NULL,
+	UNIQUE (channel_id, name)
+) STRICT;
+
+CREATE TABLE publisher_accounts (
+	publisher_id INTEGER NOT NULL REFERENCES publishers,
+	account_id   INTEGER NOT NULL REFERENCES accounts,
+	PRIMARY KEY (publisher_id, account_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE subscriptions (
+	id         INTEGER PRIMARY KEY,
+	channel_id INTEGER NOT NULL REFERENCES channels,
+	name       TEXT NOT NULL,
+	title      TEXT NOT NULL,
+	purpose    TEXT NOT NULL,
+	team       TEXT NOT NULL,
+	contact    TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	created_by TEXT NOT NULL,
+	UNIQUE (channel_id, name)
+) STRICT;
+
+CREATE TABLE subscription_accounts (
+	subscription_id INTEGER NOT NULL REFERENCES subscriptions,
+	account_id      INTEGER NOT NULL REFERENCES accounts,
+	PRIMARY KEY (subscription_id, account_id)
+) STRICT, WITHOUT ROWID;
+
+-- The content that is held. A row is deleted before the file it names is, so
+-- every row has a file.
+CREATE TABLE blobs (
+	fingerprint TEXT NOT NULL PRIMARY KEY,
+	key         TEXT NOT NULL UNIQUE
+) STRICT, WITHOUT ROWID;
+
+-- An unpublished row keeps its content from being deleted. A published one
+-- does not: it is only there so that a repeated request can be recognised.
+CREATE TABLE staging (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	account_id   INTEGER NOT NULL REFERENCES accounts,
+	fingerprint  TEXT NOT NULL,
+	name         TEXT NOT NULL,
+	uploaded     INTEGER NOT NULL, -- 0 if the account only quoted the fingerprint
+	expires_at   INTEGER NOT NULL,
+	published    INTEGER NOT NULL DEFAULT 0,
+	UNIQUE (account_id, fingerprint)
+) STRICT;
+CREATE INDEX staging_by_fingerprint ON staging (fingerprint);
+CREATE INDEX staging_by_expiry ON staging (expires_at);
+
+-- A message outlives its content, so fingerprint does not refer to blobs.
+CREATE TABLE messages (
+	seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+	id           TEXT NOT NULL UNIQUE,
+	channel_id   INTEGER NOT NULL REFERENCES channels,
+	publisher_id INTEGER NOT NULL REFERENCES publishers,
+	account_id   INTEGER NOT NULL REFERENCES accounts,
+	staging_id   INTEGER REFERENCES staging ON DELETE SET NULL,
+	fingerprint  TEXT NOT NULL,
+	name         TEXT NOT NULL,
+	description  TEXT NOT NULL,
+	uploaded     INTEGER NOT NULL, -- as in staging
+	published_at INTEGER NOT NULL,
+	needs_content INTEGER NOT NULL DEFAULT 1
+) STRICT;
+CREATE INDEX messages_by_fingerprint ON messages (fingerprint);
+CREATE INDEX messages_by_staging ON messages (staging_id) WHERE staging_id IS NOT NULL;
+CREATE INDEX messages_by_channel ON messages (channel_id, seq);
+
+CREATE TABLE deliveries (
+	subscription_id INTEGER NOT NULL REFERENCES subscriptions,
+	message_seq     INTEGER NOT NULL REFERENCES messages,
+	state           TEXT NOT NULL DEFAULT 'pending'
+	                CHECK (state IN ('pending', 'acknowledged', 'missed', 'cancelled')),
+	settled_at      INTEGER,
+	PRIMARY KEY (subscription_id, message_seq),
+	CHECK ((state = 'pending') = (settled_at IS NULL))
+) STRICT, WITHOUT ROWID;
+CREATE INDEX deliveries_pending ON deliveries (subscription_id, message_seq) WHERE state = 'pending';
+CREATE INDEX deliveries_by_message ON deliveries (message_seq);
+`}

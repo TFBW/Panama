@@ -69,6 +69,8 @@ Email, chat and ticketing are not modules. The management API offers an **event 
 
 Each is atomic. An implementation may achieve that however its database does it best. A generic "read and write rows" interface would push locking differences between databases up into the core.
 
+SQLite is reached through `mattn/go-sqlite3`, which wraps the original C code. Building Panama therefore needs a C compiler, but the result can still be one static binary. The driver is used in one package only, so it can be changed.
+
 PostgreSQL is the only alternative planned. MySQL, mentioned in 2024, is dropped: every additional database multiplies testing, and nobody has asked for it.
 
 ### 4.1 Extending across a protocol
@@ -77,7 +79,18 @@ Where something outside needs to plug in, a common external protocol is preferre
 
 ## 5. Content store
 
-Operations: append to a partial, commit it under its hash, open a range, delete, and report space.
+Operations: write to an upload from a given offset, open, delete, list by age, and discard stale uploads. Completing an upload is part of writing its last byte: the store checks the hash and makes the file permanent before saying so.
+
+**Every stored copy has its own key:** the fingerprint, then a random part. If files were stored under the fingerprint alone, deleting unwanted content could destroy a new copy of the same content, uploaded at that moment. With separate keys that cannot happen, and no locks are needed.
+
+**Keeping content and catalogue in step.** No transaction covers both, so the order matters:
+
+- Content is stored before the catalogue is told of it.
+- Content is deleted after the catalogue has forgotten it.
+
+The catalogue therefore never refers to content that does not exist. A crash between the steps leaves a file that nothing refers to, which a regular tidy-up removes once it is a day old.
+
+The filesystem store locks its directory, so that two servers cannot use it at once.
 
 S3-compatible storage differs in ways the interface must allow for:
 

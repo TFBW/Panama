@@ -628,7 +628,7 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
    3. List, fetch and acknowledge
    4. The part of the management API that creates groups, channels, publishers, subscriptions and accounts, with `panama init`, `panama apply` and the utility functions
    5. HTTPS and client certificates
-2. **Visibility:** the full record, notes, retention, withdrawal, integrity scan, health, overdue publishers, metrics, the event feed and the rest of the management API.
+2. **Visibility:** the full record, notes, naming policies, retention, withdrawal, integrity scan, health, overdue publishers, metrics, the event feed and the rest of the management API.
 3. **Browser UI:** sign-in, roles, records and the follow-up page. *Scenarios B and D are now served.*
 4. **Work queues:** leases, waiting and stated identity. *Scenario C.*
 5. **Encryption:** published keys and companion scripts.
