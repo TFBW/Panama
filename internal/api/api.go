@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TFBW/Panama/internal/catalogue"
 	"github.com/TFBW/Panama/internal/content"
 	"github.com/TFBW/Panama/internal/core"
 	"github.com/TFBW/Panama/internal/model"
@@ -36,18 +37,29 @@ type Server struct {
 	Stopping <-chan struct{}
 }
 
-// handler answers a request from a known account. An error it returns is
-// reported to the client.
-type handler func(w http.ResponseWriter, r *http.Request, by model.AccountRef) error
+// Port says which operations to offer.
+type Port int
 
-// Handler returns the server's HTTP handler.
-func (s *Server) Handler() http.Handler {
-	// No name begins with "~" or "-", so these paths cannot collide with those
-	// of a group or channel. ServeMux does not know that, and refuses to hold
-	// both, so they have one each.
-	self, channel := http.NewServeMux(), http.NewServeMux()
-	handle := func(mux *http.ServeMux, pattern string, h handler) {
-		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, h) })
+const (
+	Transfer   Port = iota // moving files, and what an account can do for itself
+	Management             // everything
+)
+
+// Handler returns the HTTP handler for a port. Section 9.3 of the
+// specification explains why there are two.
+func (s *Server) Handler(port Port) http.Handler {
+	// No name begins with "~" or "-", so the paths under these four never
+	// collide. ServeMux does not know that, and refuses to hold them all.
+	self, server, group, channel := http.NewServeMux(), http.NewServeMux(), http.NewServeMux(), http.NewServeMux()
+	on := func(mux *http.ServeMux) registrar {
+		return func(pattern string, h accountHandler) {
+			mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, h) })
+		}
+	}
+	handle := func(mux *http.ServeMux, pattern string, h func(http.ResponseWriter, *http.Request, model.AccountRef) error) {
+		on(mux)(pattern, func(w http.ResponseWriter, r *http.Request, by catalogue.Account) error {
+			return h(w, r, by.AccountRef)
+		})
 	}
 
 	handle(self, "GET /v1/~/staging", s.listStaging)
@@ -61,21 +73,51 @@ func (s *Server) Handler() http.Handler {
 	handle(channel, "GET "+subscription+"/messages/{message}/content", s.fetch)
 	handle(channel, "POST "+subscription+"/messages/{message}/ack", s.acknowledge)
 
+	on(self)("GET /v1/~", s.whoAmI)
+	anyone := func(h accountHandler) accountHandler { return h }
+	s.credentials(on(self), "/v1/~/credentials", anyone, myself)
+	server.HandleFunc("GET /v1/-/util/time", s.clock)
+	on(server)("GET /v1/-/util/policy", s.listPolicies)
+	on(server)("GET /v1/-/util/policy/{key}", s.onePolicy)
+	on(server)("GET /v1/-/util/filename", s.filename)
+
+	if port == Management {
+		register(s, s.groups(), on(server), "/v1/-/groups", on(group), "/v1/{group}/-")
+		register(s, s.accounts(), on(group), "/v1/{group}/-/accounts", on(group), "/v1/{group}/-/accounts/{account}")
+		register(s, s.channels(), on(group), "/v1/{group}/-/channels", on(channel), "/v1/{group}/{channel}")
+		register(s, s.publishers(), on(channel), "/v1/{group}/{channel}/publishers", on(channel), "/v1/{group}/{channel}/publishers/{publisher}")
+		register(s, s.subscriptions(), on(channel), "/v1/{group}/{channel}/subscriptions", on(channel), subscription)
+		s.credentials(on(group), "/v1/{group}/-/accounts/{account}/credentials", administrator, accountInPath)
+	}
+
+	// Browsers remember Basic credentials, and would send them with a request
+	// that some other site had made up.
+	sameOrigin := http.NewCrossOriginProtection()
 	return s.logged(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if sameOrigin.Check(r) != nil {
+			s.fail(w, r, errCrossOrigin)
+			return
+		}
 		first, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/"), "/")
 		second, _, _ := strings.Cut(rest, "/")
 		switch {
-		case !strings.HasPrefix(r.URL.Path, "/v1/"), first == "-", second == "-":
+		case !strings.HasPrefix(r.URL.Path, "/v1/"):
 			s.fail(w, r, fmt.Errorf("%w: no such address", model.ErrNotFound))
 		case first == "~":
 			self.ServeHTTP(w, r)
+		case port == Transfer && (first == "-" && second != "util" || second == "-"):
+			s.fail(w, r, fmt.Errorf("%w here: use the management port", model.ErrNotFound))
+		case first == "-":
+			server.ServeHTTP(w, r)
+		case second == "-":
+			group.ServeHTTP(w, r)
 		default:
 			channel.ServeHTTP(w, r)
 		}
 	}))
 }
 
-func (s *Server) serve(w http.ResponseWriter, r *http.Request, h handler) {
+func (s *Server) serve(w http.ResponseWriter, r *http.Request, h accountHandler) {
 	// If a request is refused, the server still reads what is left of a small
 	// body before replying, and must not wait for it for ever. Without a body
 	// there must be no deadline, or a long download would be cut short.
@@ -100,8 +142,8 @@ type errIdentity struct{ code, message string }
 func (e *errIdentity) Error() string { return e.message }
 
 // identify works out which account is making a request.
-func (s *Server) identify(r *http.Request) (model.AccountRef, error) {
-	var none model.AccountRef
+func (s *Server) identify(r *http.Request) (catalogue.Account, error) {
+	var none catalogue.Account
 	user, secret, ok := r.BasicAuth()
 	if !ok {
 		return none, &errIdentity{"identity_missing", "say who you are, with Basic authentication"}
@@ -110,16 +152,15 @@ func (s *Server) identify(r *http.Request) (model.AccountRef, error) {
 		return none, &errIdentity{"insecure_connection", "secrets are not accepted over plain HTTP from your network; use HTTPS, and replace this secret, because it may have been seen"}
 	}
 	bad := &errIdentity{"identity_invalid", model.ErrBadSecret.Error()}
-	by, err := model.ParseAccountRef(user)
+	ref, err := model.ParseAccountRef(user)
 	if err != nil {
 		return none, bad
 	}
-	if _, err := s.Storage.Authenticate(r.Context(), by, secret); errors.Is(err, model.ErrBadSecret) {
+	by, err := s.Storage.Authenticate(r.Context(), ref, secret)
+	if errors.Is(err, model.ErrBadSecret) {
 		return none, bad
-	} else if err != nil {
-		return none, err
 	}
-	return by, nil
+	return by, err
 }
 
 func (s *Server) trusts(remote string) bool {
@@ -155,6 +196,7 @@ func explain(err error) (int, problem) {
 	var identity *errIdentity
 	var bad *badRequest
 	var offset *content.OffsetError
+	var field *model.FieldError
 	switch {
 	case errors.As(err, &identity):
 		p.Code = identity.code
@@ -165,6 +207,10 @@ func explain(err error) (int, problem) {
 	case errors.As(err, &offset):
 		p.Code = "offset_beyond_held"
 		return http.StatusConflict, p
+	case errors.As(err, &field):
+		// The request was understood, but part of a record is unacceptable.
+		p.Code, p.Field = "invalid", field.Field
+		return http.StatusUnprocessableEntity, p
 	}
 	for _, c := range []struct {
 		err    error
@@ -172,6 +218,13 @@ func explain(err error) (int, problem) {
 		code   string
 	}{
 		{errLengthRequired, http.StatusLengthRequired, "length_required"},
+		{errNoVersion, http.StatusPreconditionRequired, "version_required"},
+		{errCrossOrigin, http.StatusForbidden, "cross_origin"},
+		{model.ErrStale, http.StatusPreconditionFailed, "stale"},
+		{model.ErrExists, http.StatusConflict, "exists"},
+		{model.ErrLastAdministrator, http.StatusConflict, "last_administrator"},
+		{model.ErrForbidden, http.StatusForbidden, "forbidden"},
+		{core.ErrOverQuota, http.StatusRequestEntityTooLarge, "over_quota"},
 		{core.ErrTooLarge, http.StatusRequestEntityTooLarge, "too_large"},
 		{content.ErrNoSpace, http.StatusInsufficientStorage, "no_space"},
 		{content.ErrSuperseded, http.StatusConflict, "superseded"},
@@ -208,11 +261,19 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 
 // reply sends text, or JSON to a client that asks for it.
 func (s *Server) reply(w http.ResponseWriter, r *http.Request, status int, text string, v any) {
+	w.Header().Set("Vary", "Accept")
+	if !strings.Contains(strings.Join(r.Header.Values("Accept"), ","), "application/json") {
+		v = nil
+	}
+	s.send(w, status, text, v)
+}
+
+// send sends v as JSON, unless it is nil, or else text.
+func (s *Server) send(w http.ResponseWriter, status int, text string, v any) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Vary", "Accept")
-	if !strings.Contains(strings.Join(r.Header.Values("Accept"), ","), "application/json") {
+	if v == nil {
 		h.Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(status)
 		fmt.Fprint(w, text)

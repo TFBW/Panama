@@ -1,8 +1,8 @@
-# Panama API description, draft 6. See docs/SPEC.md for behaviour.
+# Panama API description, draft 7. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.6
+  version: 1.0.0-draft.7
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -18,9 +18,13 @@ info:
 
     **Formats:** transfer and utility operations answer in plain text unless asked for JSON with `Accept`. Management operations use JSON. File content is always a download.
 
+    **Ports:** the management port offers everything. The transfer port offers only the staging, collection and utility operations, `/v1/~`, and `/v1/~/credentials`.
+
+    **Requests made by other web sites**, as a browser reports them, get `403` from anything that would change something.
+
     **Failures of the server itself** give `500`, from any operation, with an ordinary error as the body. The details are only in the server's log.
 
-    **Extensions:** `x-panama-role` is the least role needed; administrators can do anything. `x-panama-stage` is the build stage from section 11.1 of the specification.
+    **Extensions:** `x-panama-role` is the least role needed; administrators can do anything. `x-panama-stage` is the build stage from section 11.1 of the specification. A field marked with a later stage than its operation is not there yet: it is missing from replies, and refused with `422` in requests.
 servers:
 - url: http://panama.example:8480
   description: Transfer port
@@ -1008,6 +1012,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/NewCredential'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1070,6 +1076,8 @@ paths:
                     - string
                     - 'null'
                     description: Pass as `after` to get the next page. Null on the last page.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -1403,6 +1411,8 @@ paths:
                     - string
                     - 'null'
                     description: Pass as `after` to get the next page. Null on the last page.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -1656,6 +1666,8 @@ paths:
                     - string
                     - 'null'
                     description: Pass as `after` to get the next page. Null on the last page.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -2006,6 +2018,8 @@ paths:
                     - string
                     - 'null'
                     description: Pass as `after` to get the next page. Null on the last page.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -2148,8 +2162,12 @@ paths:
                     - string
                     - 'null'
                     description: Pass as `after` to get the next page. Null on the last page.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
     post:
@@ -2214,6 +2232,8 @@ paths:
                 $ref: '#/components/schemas/Account'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
     patch:
@@ -2252,6 +2272,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '412':
           $ref: '#/components/responses/Stale'
         '422':
@@ -2304,6 +2326,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/NewCredential'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -3263,9 +3287,13 @@ components:
           type: string
           description: Description of the content and its format
         retention:
-          $ref: '#/components/schemas/Retention'
+          allOf:
+          - $ref: '#/components/schemas/Retention'
+          x-panama-stage: 2
         naming:
-          $ref: '#/components/schemas/NamingPolicy'
+          allOf:
+          - $ref: '#/components/schemas/NamingPolicy'
+          x-panama-stage: 2
         access:
           type: string
           description: Whether accounts may subscribe themselves
@@ -3273,13 +3301,16 @@ components:
           - open
           - managed
           default: managed
+          x-panama-stage: 2
         public:
           type: boolean
           default: false
+          x-panama-stage: 5
         max_file_bytes:
           type:
           - integer
           - 'null'
+          x-panama-stage: 2
         stage:
           type: string
           enum:
@@ -3288,9 +3319,11 @@ components:
           - closed
           - archived
           default: active
+          x-panama-stage: 2
         notice:
           type: string
           description: Shown to users of a deprecated channel
+          x-panama-stage: 2
     Channel:
       type: object
       required:
@@ -3298,7 +3331,6 @@ components:
       - purpose
       - team
       - group
-      - stage
       - readers
       - created
       - created_by
@@ -3321,9 +3353,13 @@ components:
           type: string
           description: Description of the content and its format
         retention:
-          $ref: '#/components/schemas/Retention'
+          allOf:
+          - $ref: '#/components/schemas/Retention'
+          x-panama-stage: 2
         naming:
-          $ref: '#/components/schemas/NamingPolicy'
+          allOf:
+          - $ref: '#/components/schemas/NamingPolicy'
+          x-panama-stage: 2
         access:
           type: string
           description: Whether accounts may subscribe themselves
@@ -3331,13 +3367,16 @@ components:
           - open
           - managed
           default: managed
+          x-panama-stage: 2
         public:
           type: boolean
           default: false
+          x-panama-stage: 5
         max_file_bytes:
           type:
           - integer
           - 'null'
+          x-panama-stage: 2
         stage:
           type: string
           enum:
@@ -3346,9 +3385,11 @@ components:
           - closed
           - archived
           default: active
+          x-panama-stage: 2
         notice:
           type: string
           description: Shown to users of a deprecated channel
+          x-panama-stage: 2
         group:
           type: string
         readers:
@@ -3391,6 +3432,7 @@ components:
           - number
           - 'null'
           description: Longest expected gap between files
+          x-panama-stage: 2
     Publisher:
       type: object
       required:
@@ -3398,7 +3440,6 @@ components:
       - purpose
       - team
       - accounts
-      - overdue
       - created
       - created_by
       properties:
@@ -3426,18 +3467,22 @@ components:
           - number
           - 'null'
           description: Longest expected gap between files
+          x-panama-stage: 2
         ended:
           type:
           - string
           - 'null'
           format: date-time
+          x-panama-stage: 2
         overdue:
           type: boolean
+          x-panama-stage: 2
         last_published:
           type:
           - string
           - 'null'
           format: date-time
+          x-panama-stage: 2
         created:
           type: string
           format: date-time
@@ -3477,11 +3522,13 @@ components:
           type: boolean
           description: Subscribers compete, and each message goes to only one
           default: false
+          x-panama-stage: 4
         review_by:
           type:
           - string
           - 'null'
           format: date
+          x-panama-stage: 2
     Subscription:
       type: object
       required:
@@ -3490,7 +3537,6 @@ components:
       - team
       - accounts
       - channel
-      - health
       - pending_messages
       - pending_bytes
       - created
@@ -3522,11 +3568,13 @@ components:
           type: boolean
           description: Subscribers compete, and each message goes to only one
           default: false
+          x-panama-stage: 4
         review_by:
           type:
           - string
           - 'null'
           format: date
+          x-panama-stage: 2
         channel:
           type: string
         ended:
@@ -3534,17 +3582,20 @@ components:
           - string
           - 'null'
           format: date-time
+          x-panama-stage: 2
         health:
           type: string
           enum:
           - current
           - late
           - missing_data
+          x-panama-stage: 2
         silenced_until:
           type:
           - string
           - 'null'
           format: date-time
+          x-panama-stage: 2
         pending_messages:
           type: integer
         pending_bytes:
@@ -3559,16 +3610,19 @@ components:
           - string
           - 'null'
           format: date-time
+          x-panama-stage: 2
         last_fetched:
           type:
           - string
           - 'null'
           format: date-time
+          x-panama-stage: 2
         last_acknowledged:
           type:
           - string
           - 'null'
           format: date-time
+          x-panama-stage: 2
         created:
           type: string
           format: date-time
@@ -3577,6 +3631,7 @@ components:
         claimed_messages:
           type: integer
           description: Claimed and not finished. Included in `pending_messages`.
+          x-panama-stage: 4
     GroupInput:
       type: object
       required:
@@ -3592,6 +3647,7 @@ components:
           - visible
           - private
           default: visible
+          x-panama-stage: 5
         team:
           type: string
           description: Responsible team. The primary contact.
@@ -3615,6 +3671,7 @@ components:
           - visible
           - private
           default: visible
+          x-panama-stage: 5
         team:
           type: string
           description: Responsible team. The primary contact.
@@ -3660,6 +3717,7 @@ components:
       - group
       - created
       - created_by
+      - administrator
       properties:
         name:
           $ref: '#/components/schemas/Name'
@@ -3688,11 +3746,14 @@ components:
           - string
           - 'null'
           format: date-time
+          x-panama-stage: 2
         created:
           type: string
           format: date-time
         created_by:
           type: string
+        administrator:
+          type: boolean
     CredentialInput:
       type: object
       required:
@@ -3756,11 +3817,14 @@ components:
         created:
           type: string
           format: date-time
+        created_by:
+          type: string
         last_used:
           type:
           - string
           - 'null'
           format: date-time
+          x-panama-stage: 2
         certificate_expires:
           type:
           - string
@@ -3802,11 +3866,14 @@ components:
         created:
           type: string
           format: date-time
+        created_by:
+          type: string
         last_used:
           type:
           - string
           - 'null'
           format: date-time
+          x-panama-stage: 2
         certificate_expires:
           type:
           - string

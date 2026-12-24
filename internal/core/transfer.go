@@ -58,6 +58,9 @@ func (s *Storage) Accept(ctx context.Context, by model.AccountRef, fp model.Fing
 	if err := s.checkPublisher(ctx, by); err != nil {
 		return false, err
 	}
+	if err := s.checkQuota(ctx, by, fp); err != nil {
+		return false, err
+	}
 	if staged, err := s.Catalogue.StageHeld(ctx, request, s.Settings.Shortcut); staged || err != nil {
 		return staged, err
 	}
@@ -101,6 +104,10 @@ func (s *Storage) Staging(ctx context.Context, by model.AccountRef) ([]StagedFil
 	if err := s.checkPublisher(ctx, by); err != nil {
 		return nil, err
 	}
+	return s.staging(ctx, by)
+}
+
+func (s *Storage) staging(ctx context.Context, by model.AccountRef) ([]StagedFile, error) {
 	// Look for unfinished uploads first. If one finishes between the two
 	// queries, it is then listed twice, and not missed.
 	unfinished, err := s.Content.Unfinished(ctx, by.String())

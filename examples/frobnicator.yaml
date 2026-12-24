@@ -1,0 +1,35 @@
+# One unit of an organisation produces logs, and another collects them.
+#
+#   panama apply --as admin.curlrc examples/frobnicator.yaml
+#
+# The fields are those of the management API; see api/openapi.yaml. Applying a
+# file changes only what it mentions, and never removes anything.
+groups:
+  isp-ops:
+    title: ISP Operations
+    accounts:
+      site1:
+        title: Frobnicator at site 1
+        kind: system
+    channels:
+      frobnicator-logs:
+        purpose: Daily logs from the frobnicators, for whoever needs them
+        team: ISP Operations
+        content: Plain text, one event to a line
+        publishers:
+          sites:
+            purpose: Each site sends its own log, nightly
+            team: ISP Operations
+            accounts: [isp-ops/site1]
+        subscriptions:
+          billing:
+            purpose: Usage figures for invoices
+            team: Billing
+            depends: The monthly invoice run
+            accounts: [billing/loader]
+  billing:
+    title: Billing
+    accounts:
+      loader:
+        title: Loads usage into the billing system
+        kind: system

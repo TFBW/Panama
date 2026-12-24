@@ -106,7 +106,7 @@ S3-compatible storage differs in ways the interface must allow for:
 
 - It is static files that run in the browser and call the management API. The server renders no pages.
 - It is built into the binary by default. It can be disabled, or replaced by another set of files.
-- The API is described in an OpenAPI document, `api/openapi.yaml`, **written before the code** and checked against the running server by the conformance suite.
+- The API is described in an OpenAPI document, `api/openapi.yaml`, **written before the code** and checked against the code: every reply that a test receives must agree with it.
 - `panama apply` uses the same API. Two different clients from the start keep the API honest.
 
 Consequences for the API:

@@ -322,7 +322,11 @@ type Catalogue interface {
 	// it was created. They fail with model.ErrStale unless its version is still
 	// the one given, and otherwise as the Create methods do.
 	UpdateGroup(context.Context, Group) error
+
+	// UpdateAccount also fails with model.ErrLastAdministrator, rather than
+	// disable the last administrator.
 	UpdateAccount(context.Context, Account) error
+
 	UpdateChannel(context.Context, Channel) error
 	UpdatePublisher(context.Context, Publisher) error
 	UpdateSubscription(context.Context, Subscription) error

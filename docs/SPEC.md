@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 13, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 14, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -196,7 +196,7 @@ One limit follows: if two programs using the same account publish identical cont
 - Only accounts that are a publisher on at least one channel may use staging.
 - Uploads are refused if they would leave less than 10% of the disk free.
 - Unpublished uploads are discarded after 7 days.
-- Each account has a staging quota. It counts the full size of every file, even when storage is shared with another copy; otherwise the numbers would reveal what others hold.
+- Each account can have a staging quota: its own, or the server's default, which is no limit unless configured. It counts the full size of every file, even when storage is shared with another copy; otherwise the numbers would reveal what others hold.
 - A complete but unpublished upload suggests a script that fails halfway. It is shown on the account's page and counted in the metrics.
 
 ### 4.2 Interrupted uploads
@@ -547,7 +547,7 @@ Two consequences for users:
 - **The management API does everything.** The UI is an independent web app that uses it and has no private abilities. **[Agreed]**
 - **An event feed** lists everything that happens, readable from any earlier point, so other programs can send notifications or raise tickets.
 - **The browser UI** is where most administration happens in scenario B. **[Agreed]** All its assets are built into the server, so it works on an air-gapped network. To upload, it must hash the file first; browsers' built-in hashing needs HTTPS and the whole file in memory, so the UI carries its own.
-- **A file:** `panama apply {file}` creates or updates groups, channels, publishers, subscriptions and accounts. Applying the same file twice changes nothing. Objects missing from the file are reported, never removed, unless that is asked for explicitly.
+- **A file:** `panama apply {file}` creates or updates groups, channels, publishers, subscriptions and accounts. It is a client of the API, so it works from anywhere that can reach the management port. It changes only the fields that the file mentions, so applying the same file twice changes nothing. Whatever is missing from the file is reported and never removed. `--dry-run` says what would happen. `examples/frobnicator.yaml` shows the format.
 
 Every change goes into an audit log with who, what and when, however it was made.
 
@@ -566,7 +566,8 @@ Access is role-based, with at least these four roles; publisher and subscriber a
 - **An account is a person or a system, and either can hold any role.** A person can publish a report from the browser, and a script can manage channels. Scenario C depends on the second.
 - Roles add up. Nothing takes permission away, so "why can this account do that?" always has a direct answer.
 - Permission is checked when each action happens. An upload staged before a role was removed cannot be published afterwards.
-- The first administrator is created on the server itself, with `panama init`. The last one cannot be removed.
+- The first administrator is created on the server itself, with `panama init`. The last one cannot be removed or disabled. If every administrator's secret is lost, `panama secret --data` creates one on the server.
+- Until the other roles are built, in stage 2, only administrators can change anything or see accounts. Everyone who can sign in sees every channel and relation.
 - Administrators are unrestricted, but their actions still go into the audit log, including reading a file's content.
 
 **Being a publisher or subscriber means having a record (section 3).** Creating the record grants the role, and ending it removes the role. There is no permission without a stated purpose and contact, so no hidden access can accumulate.
@@ -579,7 +580,9 @@ A channel is either **open** (any account that can see it may subscribe itself, 
 
 ### 9.3 Ports
 
-Transfer, management and metrics each have their own port. The management port also offers the transfer operations, so that people can upload, publish and download in the browser.
+Transfer, management and metrics each have their own port. The management port also offers the transfer operations, so that people can upload, publish and download in the browser. The transfer port offers a few things that automation needs for itself: utilities, who it is, and replacing its own secrets.
+
+Requests to change something that a browser says came from another web site are refused on every port. Browsers remember Basic credentials, and would otherwise attach them.
 
 | Management mode | Certificate | Use |
 |---|---|---|
@@ -588,6 +591,12 @@ Transfer, management and metrics each have their own port. The management port a
 | **HTTPS** | Supplied by you | Wherever a certificate is available |
 
 Panama must be fully usable without a certificate. No core UI function may depend on browser features restricted to HTTPS pages. In plain HTTP mode, anyone able to watch the network can steal an administrator's session.
+
+### 9.4 Configuration file
+
+`panama init` writes `panama.yaml`, with every setting explained, into the data directory. It covers what belongs to the machine (addresses, trusted networks, free space) and the server's limits. A misspelt setting stops the server from starting. Changes need a restart.
+
+**To be settled in stage 2:** the API description also has `/v1/-/settings`, which would give each setting two sources of truth.
 
 ## 10. Metrics
 
@@ -645,9 +654,9 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
 
 1. **One flow, end to end.** Too large to review at once, so in five parts:
    1. Catalogue and content store, with crash safety and their shared test suites. *Done.*
-   2. Staging, resume and publish, with Basic authentication. *Done, except staging quotas.*
+   2. Staging, resume and publish, with Basic authentication. *Done.*
    3. List, fetch and acknowledge, including waiting for something to list. *Done.*
-   4. The part of the management API that creates groups, channels, publishers, subscriptions and accounts, with `panama init`, `panama apply`, a configuration file, staging quotas and the utility functions. This replaces `panama example`, which is temporary.
+   4. The part of the management API that creates groups, channels, publishers, subscriptions and accounts, with `panama init`, `panama apply`, a configuration file, staging quotas and the utility functions. *Done.*
    5. HTTPS and client certificates
 2. **Visibility:** the full record, notes, naming policies, retention, withdrawal, integrity scan, health, overdue publishers, metrics, the event feed and the rest of the management API.
 3. **Browser UI:** sign-in, roles, records and the follow-up page. *Scenarios B and D are now served.*

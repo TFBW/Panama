@@ -144,10 +144,18 @@ func (c *Catalogue) UpdateAccount(_ context.Context, a catalogue.Account) error 
 		return err
 	}
 	a.Created, a.Administrator = old.Created, old.Administrator
-	if a.Version, err = next(old.Version, a.Version); err == nil {
-		*old = a
+	if a.Version, err = next(old.Version, a.Version); err != nil {
+		return err
 	}
-	return err
+	others := false
+	for ref, x := range c.accounts {
+		others = others || ref != a.AccountRef && x.Administrator && !x.Disabled
+	}
+	if a.Administrator && a.Disabled && !others {
+		return model.ErrLastAdministrator
+	}
+	*old = a
+	return nil
 }
 
 func (c *Catalogue) MakeAdministrator(_ context.Context, r model.AccountRef) error {

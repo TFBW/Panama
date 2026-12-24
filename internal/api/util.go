@@ -1,0 +1,118 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/TFBW/Panama/internal/catalogue"
+	"github.com/TFBW/Panama/internal/model"
+)
+
+// This file is the utility functions: small things that scripts would
+// otherwise have to work out for themselves.
+
+const maxText = 1000 // the longest text to make a filename from, in bytes
+
+// clock tells anyone the time. A client whose own clock is wrong may be unable
+// to identify itself, so this does not ask who it is.
+func (s *Server) clock(w http.ResponseWriter, r *http.Request) {
+	now := s.Storage.Now().Unix()
+	s.reply(w, r, http.StatusOK, fmt.Sprintln(now), struct {
+		Time int64 `json:"time"`
+	}{now})
+}
+
+// policy is a limit or setting that applies to an account. In text, a list has
+// one item to a line, and no limit is an empty line.
+type policy struct {
+	key   string
+	value any
+	lines []string
+}
+
+func number(n *int64) []string {
+	if n == nil {
+		return []string{""}
+	}
+	return []string{strconv.FormatInt(*n, 10)}
+}
+
+func (s *Server) policies(by catalogue.Account) []policy {
+	set := s.Storage.Settings
+	var maxFile *int64
+	if set.MaxFile > 0 {
+		maxFile = &set.MaxFile
+	}
+	days, wait := int64(set.StagingLife/(24*time.Hour)), int64(maxWait/time.Second)
+	quota := s.Storage.Quota(by)
+	return []policy{
+		{"fingerprint_algorithms", []string{"sha256"}, []string{"sha256"}},
+		{"max_file_bytes", maxFile, number(maxFile)},
+		{"staging_days", days, number(&days)},
+		{"staging_quota_bytes", quota, number(quota)},
+		{"max_wait_seconds", wait, number(&wait)},
+	}
+}
+
+func (s *Server) listPolicies(w http.ResponseWriter, r *http.Request, by catalogue.Account) error {
+	var text strings.Builder
+	all := map[string]any{}
+	for _, p := range s.policies(by) {
+		all[p.key] = p.value
+		fmt.Fprintf(&text, "%s\t%s\n", p.key, strings.Join(p.lines, " "))
+	}
+	s.reply(w, r, http.StatusOK, text.String(), all)
+	return nil
+}
+
+func (s *Server) onePolicy(w http.ResponseWriter, r *http.Request, by catalogue.Account) error {
+	for _, p := range s.policies(by) {
+		if p.key == r.PathValue("key") {
+			s.reply(w, r, http.StatusOK, strings.Join(p.lines, "\n")+"\n", p.value)
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: policy %q", model.ErrNotFound, r.PathValue("key"))
+}
+
+func (s *Server) filename(w http.ResponseWriter, r *http.Request, _ catalogue.Account) error {
+	text := r.URL.Query().Get("text")
+	if text == "" || len(text) > maxText {
+		return model.InvalidField("text", "text must have from 1 to %d bytes", maxText)
+	}
+	name := makeFilename(text)
+	s.reply(w, r, http.StatusOK, name+"\n", struct {
+		Name string `json:"name"`
+	}{name})
+	return nil
+}
+
+var (
+	unacceptable = regexp.MustCompile(`[^A-Za-z0-9._~-]+`)
+	extension    = regexp.MustCompile(`\.[A-Za-z0-9]{1,20}$`)
+)
+
+// makeFilename turns any text into an acceptable name. Text that is already
+// acceptable is not changed.
+func makeFilename(text string) string {
+	if model.CheckName(text) == nil {
+		return text
+	}
+	if s := unacceptable.ReplaceAllString(text, "\x00"); s != text {
+		// Do not leave a gap at the end, or before an extension.
+		s = strings.TrimSuffix(strings.ReplaceAll(s, "\x00.", "."), "\x00")
+		text = strings.ReplaceAll(s, "\x00", "_")
+	}
+	if model.CheckName(text[:min(1, len(text))]) != nil {
+		text = "_" + text // it was empty, or began with something like "."
+	}
+	if len(text) > model.MaxNameLength {
+		ext := extension.FindString(text)
+		text = text[:model.MaxNameLength-len(ext)] + ext
+	}
+	return text
+}

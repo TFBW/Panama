@@ -33,6 +33,9 @@ var (
 	// ErrForbidden means the account lacks the role that something needs.
 	ErrForbidden = errors.New("not permitted")
 
+	// ErrLastAdministrator means a change would leave nobody in charge.
+	ErrLastAdministrator = errors.New("this is the last administrator who can sign in")
+
 	// ErrBadSecret means the account does not exist, or the secret is not one of
 	// its own. It does not say which.
 	ErrBadSecret = errors.New("unknown account or wrong secret")

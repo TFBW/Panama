@@ -67,7 +67,7 @@ func newFixture(t *testing.T) *fixture {
 	errs := []error{cat.CreateGroup(ctx, catalogue.Group{Name: "isp"}), cat.CreateGroup(ctx, catalogue.Group{Name: "billing"})}
 	for _, a := range []string{"isp/site", "isp/colleague", "billing/sender", "billing/reader"} {
 		errs = append(errs, cat.CreateAccount(ctx, catalogue.Account{Kind: catalogue.System, AccountRef: account(a)}))
-		secret, err := f.storage.NewSecret(ctx, account(a), "", "test")
+		_, secret, err := f.storage.NewSecret(ctx, account(a), "", "test")
 		errs = append(errs, err)
 		f.secrets[a] = secret
 	}
@@ -86,7 +86,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 
 	f.api = &api.Server{Storage: f.storage, Log: slog.New(slog.NewTextHandler(&f.log, nil)), IdleTimeout: time.Minute}
-	f.server = httptest.NewServer(f.api.Handler())
+	f.server = httptest.NewServer(f.api.Handler(api.Management))
 	t.Cleanup(func() { f.server.Close(); cat.Close(); files.Close() })
 	return f
 }
@@ -117,6 +117,9 @@ func (f *fixture) do(as, method, path string, content []byte, options ...func(*h
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		f.Fatal(err)
+	}
+	if err := checkReply(method, r.URL.Path, resp, string(b)); err != nil {
+		f.Errorf("%s %s does not agree with api/openapi.yaml: %v", method, path, err)
 	}
 	return response{resp, string(b)}
 }
@@ -382,7 +385,7 @@ func TestIdentity(t *testing.T) {
 func TestSecretsNeedATrustedNetwork(t *testing.T) {
 	f := newFixture(t)
 	f.api.Trusted = []netip.Prefix{netip.MustParsePrefix("10.1.0.0/16"), netip.MustParsePrefix("fd00::/8")}
-	h := f.api.Handler()
+	h := f.api.Handler(api.Management)
 	for remote, want := range map[string]int{
 		"127.0.0.1:5": 200, "[::1]:5": 200, "10.1.2.3:5": 200, "[::ffff:10.1.2.3]:5": 200, "[fd00::1]:5": 200,
 		"10.2.0.1:5": 401, "192.0.2.1:5": 401, "[2001:db8::1]:5": 401, "[::ffff:192.0.2.1]:5": 401, "": 401,
@@ -441,7 +444,7 @@ func TestJSON(t *testing.T) {
 
 func TestUnknownAddresses(t *testing.T) {
 	f := newFixture(t)
-	for _, p := range []string{"/", "/v1", "/v1/", "/v2/~/staging", "/v1/~", "/v1/~/x", "/v1/-/x", "/v1/isp/-/x", "/v1/isp/logs/x"} {
+	for _, p := range []string{"/", "/v1", "/v1/", "/v2/~/staging", "/v1/~/", "/v1/~/x", "/v1/-/x", "/v1/isp/-/x", "/v1/isp/logs/x"} {
 		f.want(p, f.do(site, "GET", p, nil), 404, "")
 	}
 	f.want("wrong method", f.do(site, "PATCH", "/v1/~/staging", nil), 405, "")
@@ -461,7 +464,7 @@ func TestInternalFailure(t *testing.T) {
 func TestStalledUpload(t *testing.T) {
 	f := newFixture(t)
 	f.api.IdleTimeout = 200 * time.Millisecond
-	s := httptest.NewServer(f.api.Handler())
+	s := httptest.NewServer(f.api.Handler(api.Management))
 	defer s.Close()
 	data := contenttest.Data(1000)
 	t.Run("refused", func(t *testing.T) { stall(t, s.URL+staging(data), data[:400], 401) })

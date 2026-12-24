@@ -133,8 +133,18 @@ func (c *Catalogue) UpdateAccount(ctx context.Context, a catalogue.Account) erro
 		if err != nil {
 			return err
 		}
-		return update(ctx, tx, "account "+a.String(), "accounts", "title = ?, kind = ?, team = ?, contact = ?, staging_quota = ?, disabled = ?",
-			id, a.Version, a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.Disabled)
+		if err := update(ctx, tx, "account "+a.String(), "accounts", "title = ?, kind = ?, team = ?, contact = ?, staging_quota = ?, disabled = ?",
+			id, a.Version, a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.Disabled); err != nil {
+			return err
+		}
+		var last bool
+		err = tx.QueryRowContext(ctx, `
+			SELECT administrator AND disabled AND NOT EXISTS (SELECT 1 FROM accounts WHERE administrator AND NOT disabled)
+			FROM accounts WHERE id = ?`, id).Scan(&last)
+		if err == nil && last {
+			err = model.ErrLastAdministrator
+		}
+		return err
 	})
 }
 

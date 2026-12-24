@@ -20,12 +20,26 @@ import (
 
 const usage = `Usage:
 
-  panama serve   --data DIR [--listen ADDRESS] [--trust NETWORK,...]
-  panama example --data DIR
+On the server:
 
+  panama init   --data DIR --admin GROUP/ACCOUNT [--output FILE]
+  panama serve  --data DIR [--config FILE]
+  panama secret --data DIR GROUP/ACCOUNT [--output FILE]
+
+From anywhere that can reach the management port:
+
+  panama apply  [--server URL] --as FILE [--dry-run] CONTENTS.yaml
+  panama secret [--server URL] --as FILE GROUP/ACCOUNT [--output FILE]
+
+"init" sets up a new server and its first administrator.
 "serve" runs the server.
-"example" creates a few accounts and a channel to try it with. It is temporary,
-until there are proper commands for managing a server.
+"apply" creates or changes groups, accounts, channels, publishers and
+subscriptions, to match a file.
+"secret" gives an account a new secret. The first form is for when nobody can
+sign in.
+
+--as names a curl configuration file, such as "init" and "secret" write. The
+default is the file that PANAMA_CURL names.
 
 Use "panama COMMAND --help" for all the options of a command.
 `
@@ -33,7 +47,7 @@ Use "panama COMMAND --help" for all the options of a command.
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	commands := map[string]func(context.Context, []string) error{"serve": serve, "example": example}
+	commands := map[string]func(context.Context, []string) error{"init": initialise, "serve": serve, "apply": applyFile, "secret": secret}
 	var command func(context.Context, []string) error
 	if len(os.Args) > 1 {
 		command = commands[os.Args[1]]
@@ -48,23 +62,42 @@ func main() {
 	}
 }
 
-// parse reads a command's options. All of them need to know where the data is.
-func parse(f *flag.FlagSet, args []string) (data string, err error) {
-	f.StringVar(&data, "data", "", "`directory` for all of the server's data (required)")
-	_ = f.Parse(args) // it exits on failure
-	if data == "" {
-		return "", errors.New("--data is required")
+// parse reads a command's options, and exactly n other arguments, which may
+// come before or after them.
+func parse(f *flag.FlagSet, args []string, n int) (others []string, err error) {
+	for {
+		_ = f.Parse(args) // it exits on failure
+		if f.NArg() == 0 {
+			break
+		}
+		others = append(others, f.Arg(0))
+		args = f.Args()[1:]
 	}
-	if f.NArg() > 0 {
-		return "", fmt.Errorf("%q was not expected", f.Arg(0))
+	if len(others) > n {
+		return nil, fmt.Errorf("%q was not expected", others[n])
+	} else if len(others) < n {
+		return nil, fmt.Errorf("something is missing; see: panama %s --help", f.Name())
 	}
-	return data, nil
+	return others, nil
 }
 
-// openCatalogue opens the database, in a directory that only we can enter.
+func dataFlag(f *flag.FlagSet) *string {
+	return f.String("data", "", "`directory` for all of the server's data")
+}
+
+const (
+	database = "panama.db"
+	settings = "panama.yaml"
+)
+
+// openCatalogue opens the database that "panama init" made, in a directory that
+// only we can enter.
 func openCatalogue(ctx context.Context, data string) (*sqlite.Catalogue, error) {
-	if err := os.MkdirAll(data, 0o700); err != nil {
-		return nil, err
+	if data == "" {
+		return nil, errors.New("--data is required")
+	}
+	if _, err := os.Stat(filepath.Join(data, database)); errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("there is no server in %s; create one with: panama init", data)
 	}
 	info, err := os.Stat(data)
 	if err != nil {
@@ -73,7 +106,7 @@ func openCatalogue(ctx context.Context, data string) (*sqlite.Catalogue, error) 
 	if info.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("other users can get into %s; make it private with: chmod 700 %s", data, data)
 	}
-	return sqlite.Open(ctx, filepath.Join(data, "panama.db"))
+	return sqlite.Open(ctx, filepath.Join(data, database))
 }
 
 // openStorage opens everything the server needs. The files are locked, so

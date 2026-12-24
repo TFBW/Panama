@@ -13,18 +13,19 @@ import (
 // one of ours.
 const secretPrefix = "panama_"
 
-// NewSecret gives an account a new secret and returns it. It cannot be
+// NewSecret gives an account a new secret and returns it, with its record. It cannot be
 // recovered afterwards, because only its hash is kept.
 //
 // The hash is a plain, fast one. That would be wrong for a password, which can
 // be guessed, but these have at least 128 bits of chance in them.
-func (s *Storage) NewSecret(ctx context.Context, a model.AccountRef, title, by string) (string, error) {
+func (s *Storage) NewSecret(ctx context.Context, a model.AccountRef, title, by string) (catalogue.Secret, string, error) {
 	secret := secretPrefix + rand.Text()
 	now := s.Now()
-	return secret, s.Catalogue.CreateSecret(ctx, catalogue.Secret{
+	record := catalogue.Secret{
 		Account: a, ID: catalogue.NewID(now), Title: title, Hash: sha256.Sum256([]byte(secret)),
 		Created: catalogue.Created{At: now, By: by},
-	})
+	}
+	return record, secret, s.Catalogue.CreateSecret(ctx, record)
 }
 
 // Authenticate returns the account that a secret belongs to. It fails with

@@ -29,6 +29,7 @@ type Storage struct {
 	Now       func() time.Time // time.Now, unless testing
 
 	arrivals signal // set off by each publication
+	arriving uploads
 }
 
 // Settings are the limits that Storage applies.
@@ -50,6 +51,10 @@ type Settings struct {
 	// MaxFile is the largest file accepted, in bytes. Zero means no limit.
 	MaxFile int64
 
+	// StagingQuota is how much an account may have in its staging area, in
+	// bytes, unless it has a quota of its own. Nil means no limit.
+	StagingQuota *int64
+
 	// MinFree is the fraction of the disk to leave free.
 	MinFree float64
 }
@@ -70,6 +75,11 @@ func (s *Storage) Upload(ctx context.Context, by model.AccountRef, fp model.Fing
 	if err := request.Check(); err != nil {
 		return 0, err // better now than after receiving the content
 	}
+	finished, err := s.begin(ctx, by, fp)
+	if err != nil {
+		return 0, err
+	}
+	defer finished()
 	held, key, err := s.Content.Write(ctx, by.String(), fp, offset, r)
 	if err != nil {
 		return held, err

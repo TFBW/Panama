@@ -4,16 +4,16 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
-	"strings"
+	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/TFBW/Panama/internal/api"
+	"github.com/TFBW/Panama/internal/config"
 	"github.com/TFBW/Panama/internal/core"
 )
 
@@ -25,45 +25,52 @@ const (
 
 func serve(ctx context.Context, args []string) (err error) {
 	f := flag.NewFlagSet("serve", flag.ExitOnError)
-	listen := f.String("listen", "127.0.0.1:8480", "`address` and port to listen on")
-	trust := f.String("trust", "", "`networks`, such as 10.0.0.0/8, separated by commas, from which secrets are accepted over plain HTTP; this machine always is")
-	maxFile := f.Int64("max-file", 0, "largest file to accept, in `bytes`; 0 for no limit")
-	minFree := f.Float64("min-free", 100*core.DefaultSettings.MinFree, "`percentage` of the disk to leave free")
-	data, err := parse(f, args)
+	data := dataFlag(f)
+	file := f.String("config", "", "configuration `file` (default panama.yaml in the data directory, if there is one)")
+	if _, err := parse(f, args, 0); err != nil {
+		return err
+	}
+	conf := config.Default()
+	if *file != "" {
+		conf, err = config.Load(*file)
+	} else if conf, err = config.Load(filepath.Join(*data, settings)); errors.Is(err, os.ErrNotExist) {
+		conf, err = config.Default(), nil
+	}
 	if err != nil {
 		return err
 	}
-	networks, err := parseNetworks(*trust)
-	if err != nil {
-		return err
-	}
-	if *maxFile < 0 || *minFree < 0 || *minFree > 100 {
-		return errors.New("--max-file cannot be negative, and --min-free must be from 0 to 100")
-	}
-	settings := core.DefaultSettings
-	settings.MaxFile, settings.MinFree = *maxFile, *minFree/100
-	storage, closeStorage, err := openStorage(ctx, data, settings)
+	storage, closeStorage, err := openStorage(ctx, *data, conf.Settings())
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, closeStorage()) }()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	server := &http.Server{
-		Handler: (&api.Server{
-			Storage: storage, Log: log, Trusted: networks, IdleTimeout: idleTimeout, Stopping: ctx.Done(),
-		}).Handler(),
-		ReadHeaderTimeout: 30 * time.Second,
-		IdleTimeout:       2 * time.Minute,
-		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	handlers := &api.Server{Storage: storage, Log: log, Trusted: conf.Trusted(), IdleTimeout: idleTimeout, Stopping: ctx.Done()}
+	var servers []*http.Server
+	failed := make(chan error, 2)
+	for _, p := range []struct {
+		what, listen string
+		port         api.Port
+	}{{"transfer", conf.Transfer.Listen, api.Transfer}, {"management", conf.Management.Listen, api.Management}} {
+		l, err := net.Listen("tcp", p.listen)
+		if err != nil {
+			return err
+		}
+		defer l.Close() // in case the other cannot be opened
+		log.Info("listening", "for", p.what, "address", "http://"+l.Addr().String())
+		server := &http.Server{
+			Handler:           handlers.Handler(p.port),
+			ReadHeaderTimeout: 30 * time.Second,
+			IdleTimeout:       2 * time.Minute,
+			ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		}
+		servers = append(servers, server)
+		go func() { failed <- server.Serve(l) }()
 	}
-	l, err := net.Listen("tcp", *listen)
-	if err != nil {
-		return err
+	if conf.Management.PlainHTTP {
+		log.Warn("management is over plain HTTP, so anyone watching the network can steal an administrator's secret")
 	}
-	log.Info("listening", "address", "http://"+l.Addr().String(), "data", data)
-	failed := make(chan error, 1)
-	go func() { failed <- server.Serve(l) }()
 
 	tidied := make(chan struct{})
 	tidyCtx, stopTidying := context.WithCancel(ctx)
@@ -78,11 +85,17 @@ func serve(ctx context.Context, args []string) (err error) {
 	log.Info("stopping")
 	late, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
-	if err := server.Shutdown(late); err != nil {
-		// Cutting transfers off is safe: they can all be resumed.
-		log.Warn("some transfers were cut off")
-		return server.Close()
+	var stopped sync.WaitGroup
+	for _, server := range servers {
+		stopped.Go(func() {
+			if server.Shutdown(late) != nil {
+				// Cutting transfers off is safe: they can all be resumed.
+				log.Warn("some transfers were cut off")
+				_ = server.Close()
+			}
+		})
 	}
+	stopped.Wait()
 	return nil
 }
 
@@ -105,22 +118,4 @@ func tidy(ctx context.Context, s *core.Storage, log *slog.Logger) {
 			return
 		}
 	}
-}
-
-func parseNetworks(s string) ([]netip.Prefix, error) {
-	var out []netip.Prefix
-	for _, n := range strings.Split(s, ",") {
-		if n = strings.TrimSpace(n); n == "" {
-			continue
-		}
-		p, err := netip.ParsePrefix(n)
-		if err != nil {
-			return nil, fmt.Errorf("%q is not a network, such as 10.0.0.0/8", n)
-		}
-		if p != p.Masked() {
-			return nil, fmt.Errorf("%s has bits set beyond its length; did you mean %s?", p, p.Masked())
-		}
-		out = append(out, p)
-	}
-	return out, nil
 }

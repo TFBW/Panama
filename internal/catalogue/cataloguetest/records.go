@@ -104,6 +104,19 @@ func records(t *testing.T, c catalogue.Catalogue) {
 	if a, _ := c.GetAccount(ctx, boss.AccountRef); !a.Administrator || a.Version != 2 {
 		t.Errorf("after MakeAdministrator: %+v", a)
 	}
+	// Somebody must remain in charge.
+	disable := func(name string, d bool) error {
+		a, err := c.GetAccount(ctx, account(name))
+		want(t, "get "+name, err, nil)
+		a.Disabled = d
+		return c.UpdateAccount(ctx, a)
+	}
+	want(t, "disable the only administrator", disable("g/boss", true), model.ErrLastAdministrator)
+	want(t, "second administrator", c.MakeAdministrator(ctx, fullAccount.AccountRef), nil)
+	want(t, "disable one of two", disable("g/boss", true), nil)
+	want(t, "disable the other", disable("g/a", true), model.ErrLastAdministrator)
+	want(t, "enable the first", disable("g/boss", false), nil)
+	want(t, "disable the other now", disable("g/a", true), nil)
 	want(t, "make nobody administrator", c.MakeAdministrator(ctx, account("g/x")), model.ErrNotFound)
 }
 
