@@ -1,8 +1,8 @@
-# Panama API description, draft 3. See docs/SPEC.md for behaviour.
+# Panama API description, draft 4. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.3
+  version: 1.0.0-draft.4
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -17,6 +17,8 @@ info:
     Names cannot begin with `~` or `-`, so these never collide. A server must choose between them by the first and second segments before matching anything else.
 
     **Formats:** transfer and utility operations answer in plain text unless asked for JSON with `Accept`. Management operations use JSON. File content is always a download.
+
+    **Failures of the server itself** give `500`, from any operation, with an ordinary error as the body. The details are only in the server's log.
 
     **Extensions:** `x-panama-role` is the least role needed; administrators can do anything. `x-panama-stage` is the build stage from section 11.1 of the specification.
 servers:
@@ -305,6 +307,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Pending'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -406,6 +410,8 @@ paths:
                   state:
                     type: string
                     const: acknowledged
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

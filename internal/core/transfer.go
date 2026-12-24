@@ -189,7 +189,12 @@ func (s *Storage) Fetch(ctx context.Context, by model.AccountRef, sub model.Subs
 		return p, nil, err
 	}
 	f, err := s.Content.Open(ctx, p.Content)
-	return p, f, err
+	if err != nil {
+		// The catalogue never refers to content that does not exist, so this is
+		// damage, and must not look like an ordinary "not found".
+		return p, nil, fmt.Errorf("content of message %s is missing: %v", message, err)
+	}
+	return p, f, nil
 }
 
 // Acknowledge records that a message was safely received.

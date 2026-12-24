@@ -56,6 +56,11 @@ func (s *Server) Handler() http.Handler {
 	handle(self, "DELETE /v1/~/staging/{fingerprint}", s.discard)
 	handle(self, "POST /v1/~/staging/{fingerprint}/publish", s.publish)
 
+	const subscription = "/v1/{group}/{channel}/subscriptions/{subscription}"
+	handle(channel, "GET "+subscription+"/messages", s.listPending)
+	handle(channel, "GET "+subscription+"/messages/{message}/content", s.fetch)
+	handle(channel, "POST "+subscription+"/messages/{message}/ack", s.acknowledge)
+
 	return s.logged(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		first, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/"), "/")
 		second, _, _ := strings.Cut(rest, "/")

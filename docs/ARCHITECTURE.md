@@ -83,7 +83,7 @@ Where something outside needs to plug in, a common external protocol is preferre
 
 ## 5. Content store
 
-Operations: write to an upload from a given offset, open, delete, list by age, and discard stale uploads. Completing an upload is part of writing its last byte: the store checks the hash and makes the file permanent before saying so.
+Operations: write to an upload from a given offset, open, delete, list by age, report free space, list an owner's unfinished uploads, and discard stale ones. Completing an upload is part of writing its last byte: the store checks the hash and makes the file permanent before saying so.
 
 **Every stored copy has its own key:** the fingerprint, then a random part. If files were stored under the fingerprint alone, deleting unwanted content could destroy a new copy of the same content, uploaded at that moment. With separate keys that cannot happen, and no locks are needed.
 

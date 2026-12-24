@@ -125,9 +125,20 @@ func header(name, value string) func(*http.Request) {
 	return func(r *http.Request) { r.Header.Set(name, value) }
 }
 
+// nothing is what want expects of a reply that must be empty.
+const nothing = "(nothing)"
+
+// want checks a reply. Text ending in a newline must be the whole of it, and
+// any other text must be somewhere in it.
 func (f *fixture) want(what string, r response, status int, text string) response {
 	f.Helper()
-	if r.StatusCode != status || !strings.Contains(r.text, text) {
+	ok := strings.Contains(r.text, text)
+	if text == nothing {
+		ok = r.text == ""
+	} else if strings.HasSuffix(text, "\n") {
+		ok = r.text == text
+	}
+	if r.StatusCode != status || !ok {
 		f.Errorf("%s: got %d %q, want %d and %q", what, r.StatusCode, r.text, status, text)
 	}
 	return r
@@ -249,7 +260,7 @@ func TestUploadRefusals(t *testing.T) {
 	f.storage.Settings.MinFree = 1
 	f.want("no space", f.do(site, "PUT", p, data), 507, "space")
 	f.storage.Settings.MinFree = 0
-	f.want("nothing was kept", f.do(site, "GET", "/v1/~/staging", nil), 200, "")
+	f.want("nothing was kept", f.do(site, "GET", "/v1/~/staging", nil), 200, nothing)
 	f.want("at the limit", f.do(site, "PUT", p, data), 201, "staged")
 }
 
@@ -321,7 +332,7 @@ func TestDiscard(t *testing.T) {
 	f.want("nothing there", f.do(site, "DELETE", staging(data), nil), 404, "")
 	f.stage(site, data, "")
 	f.want("someone else's", f.do("isp/colleague", "DELETE", staging(data), nil), 404, "")
-	f.want("discard", f.do(site, "DELETE", staging(data), nil), 204, "")
+	f.want("discard", f.do(site, "DELETE", staging(data), nil), 204, nothing)
 	if _, _, err := f.storage.Content.Write(ctx, site, contenttest.Fingerprint(data), 0, bytes.NewReader(data[:5])); err == nil {
 		t.Fatal("not partial")
 	}
