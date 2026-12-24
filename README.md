@@ -12,10 +12,10 @@ stand on.
 
 ## Building
 
-You need Go 1.25 or later and a C compiler, because SQLite is written in C.
-Linux and macOS should both work; only Linux has been tested.
+You need Go 1.26 or later, and nothing else. It should work on Linux, macOS and
+FreeBSD, but only Linux has been tested.
 
     go test ./...            # add -short to skip most of the crash test
-    go test -race ./...
+    go test -race ./...      # this one needs a C compiler
 
 Panama has no licence yet, so nobody else has permission to use it.

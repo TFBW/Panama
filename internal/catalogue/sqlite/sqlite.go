@@ -11,9 +11,11 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
+	"github.com/ncruces/go-sqlite3"
+	_ "github.com/ncruces/go-sqlite3/driver"
 
 	"github.com/TFBW/Panama/internal/catalogue"
 	"github.com/TFBW/Panama/internal/content"
@@ -29,6 +31,11 @@ type Catalogue struct{ read, write *sql.DB }
 var _ catalogue.Catalogue = (*Catalogue)(nil)
 
 // Open opens a database file, creating it or bringing it up to date if need be.
+//
+// The file should be in a directory that only its owner can enter. The database
+// and its log are private, but the small index beside them, ending in "-shm",
+// is not. It holds none of the data, but another user could interfere by
+// locking it.
 func Open(ctx context.Context, path string) (*Catalogue, error) {
 	// Create the file first, so that nobody else can ever read it.
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
@@ -41,7 +48,12 @@ func Open(ctx context.Context, path string) (*Catalogue, error) {
 
 	// With a write-ahead log, "FULL" is what makes a commit survive a power
 	// failure. The more usual "NORMAL" does not.
-	base := "file:" + (&url.URL{Path: path}).EscapedPath() + "?_journal_mode=WAL&_synchronous=FULL&_foreign_keys=1&_busy_timeout=10000"
+	//
+	// "modeof" gives the log the same permissions as the database. SQLite does
+	// not decode "+" as a space.
+	base := "file:" + (&url.URL{Path: path}).EscapedPath() +
+		"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)" +
+		"&modeof=" + strings.ReplaceAll(url.QueryEscape(path), "+", "%20")
 	c := &Catalogue{}
 	if c.write, err = sql.Open("sqlite3", base+"&_txlock=immediate"); err != nil {
 		return nil, err
@@ -50,7 +62,7 @@ func Open(ctx context.Context, path string) (*Catalogue, error) {
 	if err := c.migrate(ctx); err != nil {
 		return nil, errors.Join(err, c.write.Close())
 	}
-	if c.read, err = sql.Open("sqlite3", base+"&_query_only=1"); err != nil {
+	if c.read, err = sql.Open("sqlite3", base+"&_pragma=query_only(1)"); err != nil {
 		return nil, errors.Join(err, c.write.Close())
 	}
 	n := max(4, runtime.NumCPU())
@@ -128,8 +140,7 @@ func findChannel(ctx context.Context, q querier, r model.ChannelRef) (int64, err
 // insert adds a row, reporting a name already taken as model.ErrExists.
 func insert(ctx context.Context, tx *sql.Tx, what string, query string, args ...any) (int64, error) {
 	res, err := tx.ExecContext(ctx, query, args...)
-	var se sqlite3.Error
-	if errors.As(err, &se) && se.ExtendedCode == sqlite3.ErrConstraintUnique {
+	if errors.Is(err, sqlite3.CONSTRAINT_UNIQUE) {
 		return 0, fmt.Errorf("%w: %s", model.ErrExists, what)
 	} else if err != nil {
 		return 0, err

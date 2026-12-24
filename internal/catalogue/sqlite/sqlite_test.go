@@ -26,7 +26,7 @@ func open(t *testing.T, path string) *Catalogue {
 
 func TestCatalogue(t *testing.T) {
 	cataloguetest.Run(t, func(t *testing.T) catalogue.Catalogue {
-		c := open(t, filepath.Join(t.TempDir(), "odd name?#%20.db"))
+		c := open(t, filepath.Join(t.TempDir(), "odd +&name?#%20.db"))
 		t.Cleanup(func() { checkDatabase(t, c) })
 		return c
 	})

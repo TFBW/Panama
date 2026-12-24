@@ -69,7 +69,11 @@ Email, chat and ticketing are not modules. The management API offers an **event 
 
 Each is atomic. An implementation may achieve that however its database does it best. A generic "read and write rows" interface would push locking differences between databases up into the core.
 
-SQLite is reached through `mattn/go-sqlite3`, which wraps the original C code. Building Panama therefore needs a C compiler, but the result can still be one static binary. The driver is used in one package only, so it can be changed.
+**Why SQLite.** Configuration is tiny, but deliveries are not: 1,000 files a day with five subscribers each makes about 215 MB of records in 400 days, against under 1 MB of configuration. That ledger needs changes that are all or nothing, survival of crashes, and answers to awkward questions such as "who is late?" Plain files cannot do the first. A key-value store such as bbolt can do the first two, but every index and query would have to be written by hand. SQLite does all three in one file that ordinary tools can open years later.
+
+**The driver** is `ncruces/go-sqlite3`: SQLite itself translated into Go, so no C compiler is needed and Panama can be built for any supported system from any other. The cost is that its file access and locking are a new implementation, less proven than the original. It passes the same tests as the C driver (`mattn/go-sqlite3`), and flushes to disk at the same points. Both use the same file format and only one package uses the driver, so going back would need no conversion of data.
+
+**Before anyone relies on Panama,** it must be tested by cutting the power to a virtual machine while it is writing. Killing the process, as the present tests do, cannot show that data survives a power failure.
 
 PostgreSQL is the only alternative planned. MySQL, mentioned in 2024, is dropped: every additional database multiplies testing, and nobody has asked for it.
 
