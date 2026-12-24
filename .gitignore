@@ -1,3 +1,6 @@
 /panama
 *.test
 *.out
+
+# Secrets, as the README has you make them
+*.curlrc
