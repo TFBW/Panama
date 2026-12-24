@@ -88,6 +88,7 @@ func dataFlag(f *flag.FlagSet) *string {
 const (
 	database = "panama.db"
 	settings = "panama.yaml"
+	files    = "files"
 )
 
 // openCatalogue opens the database that "panama init" made, in a directory that
@@ -99,14 +100,19 @@ func openCatalogue(ctx context.Context, data string) (*sqlite.Catalogue, error) 
 	if _, err := os.Stat(filepath.Join(data, database)); errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("there is no server in %s; create one with: panama init", data)
 	}
-	info, err := os.Stat(data)
-	if err != nil {
+	if err := checkPrivate(data); err != nil {
 		return nil, err
 	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("other users can get into %s; make it private with: chmod 700 %s", data, data)
-	}
 	return sqlite.Open(ctx, filepath.Join(data, database))
+}
+
+// checkPrivate makes sure that only we can enter a directory.
+func checkPrivate(dir string) error {
+	info, err := os.Stat(dir)
+	if err == nil && info.Mode().Perm()&0o077 != 0 {
+		err = fmt.Errorf("other users can get into %s; make it private with: chmod 700 %s", dir, dir)
+	}
+	return err
 }
 
 // openStorage opens everything the server needs. The files are locked, so
@@ -116,10 +122,10 @@ func openStorage(ctx context.Context, data string, settings core.Settings) (*cor
 	if err != nil {
 		return nil, nil, err
 	}
-	files, err := fsstore.Open(filepath.Join(data, "files"))
+	store, err := fsstore.Open(filepath.Join(data, files))
 	if err != nil {
 		return nil, nil, errors.Join(err, cat.Close())
 	}
-	s := &core.Storage{Content: files, Catalogue: cat, Settings: settings, Now: time.Now}
-	return s, func() error { return errors.Join(files.Close(), cat.Close()) }, nil
+	s := &core.Storage{Content: store, Catalogue: cat, Settings: settings, Now: time.Now}
+	return s, func() error { return errors.Join(store.Close(), cat.Close()) }, nil
 }

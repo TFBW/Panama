@@ -30,13 +30,9 @@ func (s *Storage) Quota(a catalogue.Account) *int64 {
 // checkQuota decides whether an account has room for another file. Every file
 // counts in full from the moment its upload starts, even if somebody else has
 // it too. Published files do not count, nor does anything already accepted.
+//
+// The caller must hold s.arriving.mu.
 func (s *Storage) checkQuota(ctx context.Context, by model.AccountRef, fp model.Fingerprint) error {
-	s.arriving.mu.Lock()
-	defer s.arriving.mu.Unlock()
-	return s.checkQuotaLocked(ctx, by, fp)
-}
-
-func (s *Storage) checkQuotaLocked(ctx context.Context, by model.AccountRef, fp model.Fingerprint) error {
 	a, err := s.Catalogue.GetAccount(ctx, by)
 	if err != nil {
 		return err
@@ -71,14 +67,14 @@ func (s *Storage) checkQuotaLocked(ctx context.Context, by model.AccountRef, fp 
 	return nil
 }
 
-// begin checks the quota again and counts an upload against it, as one step,
-// so that several uploads started at once cannot all fit in the same space.
+// begin checks the quota and counts a file against it, as one step, so that
+// several requests made at once cannot all fit in the same space.
 // The caller must call finished.
 func (s *Storage) begin(ctx context.Context, by model.AccountRef, fp model.Fingerprint) (finished func(), err error) {
 	u := &s.arriving
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if err := s.checkQuotaLocked(ctx, by, fp); err != nil {
+	if err := s.checkQuota(ctx, by, fp); err != nil {
 		return nil, err
 	}
 	if u.files == nil {

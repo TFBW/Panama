@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -412,4 +414,30 @@ func TestStagingQuotaCountsUploadsAtOnce(t *testing.T) {
 	}
 	close(h.proceed)
 	f.must(<-done)
+}
+
+// Files that are already held need no upload, but still count. Any number asked
+// for at once must not slip past the quota together.
+func TestStagingQuotaCountsHeldFilesAtOnce(t *testing.T) {
+	f := newFixture(t)
+	var files [][]byte
+	for range 24 {
+		files = append(files, contenttest.Data(100))
+		f.stage("isp/colleague", files[len(files)-1], "")
+	}
+	quota := int64(300)
+	f.storage.Settings.StagingQuota = &quota
+	var wg sync.WaitGroup
+	var staged atomic.Int32
+	for _, data := range files {
+		wg.Go(func() {
+			if ok, _ := f.storage.Accept(ctx, account(site), contenttest.Fingerprint(data), ""); ok {
+				staged.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if n := staged.Load(); n != 3 {
+		t.Errorf("%d files of 100 bytes fitted in 300", n)
+	}
 }

@@ -32,6 +32,7 @@
 #
 # Exit status: 1 refused by server, 2 usage, 4 network failure
 set -eu
+LC_ALL=C; export LC_ALL                    # so that A-Z means only that
 : "${PANAMA_URL:?}" "${PANAMA_CURL:?}"
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
@@ -50,7 +51,8 @@ sub() { echo "/v1/${1%/*}/subscriptions/${1##*/}"; }
 # call METHOD TARGET OUTFILE [curl args...]
 call() {
   m=$1 t=$2 o=$3; shift 3
-  code=$(curl -sS -K "$PANAMA_CURL" -X "$m" -o "$o" -w '%{http_code}' "$@" "$PANAMA_URL$t") ||
+  # -g stops curl from treating brackets in a filename as a pattern.
+  code=$(curl -gsS -K "$PANAMA_CURL" -X "$m" -o "$o" -w '%{http_code}' "$@" "$PANAMA_URL$t") ||
     { echo "panama: transfer failed; $retry" >&2; exit 4; }
   case $code in 2??) ;; *) echo "panama: HTTP $code: $(cat "$o")" >&2; exit 1 ;; esac
 }
@@ -59,7 +61,14 @@ stage() {
   fp=$(fingerprint "$1")
   call GET "/v1/~/staging/$fp" "$tmp"
   offset=$(cat "$tmp")
-  target="/v1/~/staging/$fp?name=$(basename "$1")"
+  name=$(basename "$1")
+  case $name in
+  [!A-Za-z0-9_]* | *[!A-Za-z0-9._~-]*)      # not acceptable, so ask for one that is
+    call GET "/v1/-/util/filename" "$tmp" -G --data-urlencode "text=$name"
+    echo "panama: $name will be called $(cat "$tmp")" >&2
+    name=$(cat "$tmp") ;;
+  esac
+  target="/v1/~/staging/$fp?name=$name"
   if [ "$offset" = "${fp##*-}" ]; then      # already held, so send no content
     call PUT "$target" "$tmp" -H 'Content-Length: 0'
   elif [ "$offset" -gt 0 ]; then

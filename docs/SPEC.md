@@ -338,7 +338,7 @@ A channel's page shows its impact: every publisher and subscription with its rec
 - Responses are plain text by default, for shell scripts. `Accept: application/json` selects JSON.
 - List returns tab-separated ID, fingerprint, publication time (UTC), publisher and filename, at most 1,000 lines.
 - `?wait={seconds}` on list holds the request, for up to 60 seconds, until something is available.
-- Fetch does not remove anything. Only acknowledgement does.
+- Fetch does not remove anything. Only acknowledgement does. `HEAD` is refused, because it would record a collection that never happened.
 - Acknowledging requires the fingerprint of what the client actually saved, computed from the saved file and not copied from the list. A wrong one gets `422`, is counted, and leaves the delivery pending. Repeating a correct acknowledgement succeeds.
 - `name` is optional when uploading. It may also be given when publishing, to set or change it. With neither, the fingerprint is used.
 - Publishing accepts an optional description as the request body: plain UTF-8 text, up to 1,000 characters. It is kept with the message.

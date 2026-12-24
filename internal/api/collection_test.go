@@ -8,6 +8,7 @@ import (
 	"github.com/TFBW/Panama/internal/content"
 	"github.com/TFBW/Panama/internal/content/contenttest"
 	"github.com/TFBW/Panama/internal/content/fsstore"
+	"github.com/TFBW/Panama/internal/model"
 )
 
 const (
@@ -148,5 +149,19 @@ func TestMissingContent(t *testing.T) {
 	f.want("fetch", f.do(reader, "GET", archive+"/"+id+"/content", nil), 500, "something went wrong")
 	if !strings.Contains(f.log.String(), "is missing") {
 		t.Error("the damage was not logged")
+	}
+}
+
+// Collecting a file is evidence that somebody uses it. Merely asking how big it
+// is must not count.
+func TestHeadIsNotCollection(t *testing.T) {
+	f := newFixture(t)
+	id := f.send([]byte("x"), "x")
+	if r := f.do(reader, "HEAD", archive+"/"+id+"/content", nil); r.StatusCode != 405 {
+		t.Errorf("HEAD: %d", r.StatusCode)
+	}
+	ps, err := f.storage.Catalogue.Pending(ctx, account(reader), model.SubscriptionRef{ChannelRef: model.ChannelRef{Group: "isp", Channel: "logs"}, Subscription: "archive"}, 1)
+	if err != nil || len(ps) != 1 || !ps[0].Fetched.IsZero() {
+		t.Errorf("pending is %+v, %v", ps, err)
 	}
 }

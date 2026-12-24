@@ -58,9 +58,11 @@ func (s *Storage) Accept(ctx context.Context, by model.AccountRef, fp model.Fing
 	if err := s.checkPublisher(ctx, by); err != nil {
 		return false, err
 	}
-	if err := s.checkQuota(ctx, by, fp); err != nil {
+	finished, err := s.begin(ctx, by, fp)
+	if err != nil {
 		return false, err
 	}
+	defer finished()
 	if staged, err := s.Catalogue.StageHeld(ctx, request, s.Settings.Shortcut); staged || err != nil {
 		return staged, err
 	}

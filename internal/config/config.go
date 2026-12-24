@@ -74,6 +74,10 @@ upload_shortcut: group
 free_space_floor_percent: 10
 `
 
+// maxStagingDays is ten years. Far beyond that a time.Duration overflows, and
+// everything staged would expire at once.
+const maxStagingDays = 3650
+
 // Default returns the configuration of a server without a file.
 func Default() Config {
 	var c Config
@@ -132,8 +136,8 @@ func (c *Config) check() error {
 	switch {
 	case c.MaxFileBytes != nil && *c.MaxFileBytes < 1:
 		return errors.New("max_file_bytes must be at least 1, or null for no limit")
-	case c.StagingDays < 1:
-		return errors.New("staging_days must be at least 1")
+	case c.StagingDays < 1 || c.StagingDays > maxStagingDays:
+		return fmt.Errorf("staging_days must be from 1 to %d", maxStagingDays)
 	case c.StagingQuota != nil && *c.StagingQuota < 0:
 		return errors.New("staging_quota_bytes cannot be negative; use null for no limit")
 	case !(c.FreeSpaceFloor >= 0 && c.FreeSpaceFloor <= 100):

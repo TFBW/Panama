@@ -30,7 +30,7 @@ func serve(ctx context.Context, args []string) (err error) {
 	if _, err := parse(f, args, 0); err != nil {
 		return err
 	}
-	conf := config.Default()
+	var conf config.Config
 	if *file != "" {
 		conf, err = config.Load(*file)
 	} else if conf, err = config.Load(filepath.Join(*data, settings)); errors.Is(err, os.ErrNotExist) {

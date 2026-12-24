@@ -105,6 +105,13 @@ func (s *Server) Handler(port Port) http.Handler {
 			s.fail(w, r, errCrossOrigin)
 			return
 		}
+		// ServeMux takes HEAD for GET. For content that would record, falsely,
+		// that somebody collected it.
+		if r.Method == http.MethodHead && strings.HasSuffix(r.URL.Path, "/content") {
+			w.Header().Set("Allow", "GET")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		first, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/"), "/")
 		second, _, _ := strings.Cut(rest, "/")
 		switch {

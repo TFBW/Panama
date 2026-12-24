@@ -43,6 +43,7 @@ func TestRefused(t *testing.T) {
 	for text, want := range map[string]string{
 		"stagingdays: 3":                        "stagingdays",
 		"staging_days: 3\nstaging_days: 4":      "already",
+		"staging_days: 200000":                  "staging_days",
 		"staging_days: 0":                       "staging_days",
 		"max_file_bytes: 0":                     "max_file_bytes",
 		"max_file_bytes: 5GB":                   "5GB",

@@ -84,6 +84,25 @@ for shell in ${SHELLS:-sh}; do
   echo "ok: $shell (resumed after $held bytes)"
 done
 
+# Files with awkward names arrive whole, under the names that the server gives.
+as site1
+send_as() {
+  echo "$1" >"$dir/$1"
+  got=$(client/panama.sh send "$dir/$1" $channel 2>"$dir/ignored" | cut -f3)
+  [ "$got" = "$2" ] || fail "$1 was published as $got, not $2"
+}
+send_as 'sales&costs.csv' sales_costs.csv
+send_as 'Q3 report (final).csv' Q3_report_final.csv
+send_as 'x[1]{2}#+%41.csv' x_1_2_41.csv
+send_as .hidden _.hidden
+send_as "it's.txt" it_s.txt
+
+# init must not lead to the loss of files that are already there.
+mkdir -m 700 "$dir/old"; mkdir "$dir/old/files"
+if "$dir/panama" init --data "$dir/old" --admin it/admin --output "$dir/y" 2>"$dir/ignored"; then fail "init over existing files"; fi
+mkdir -m 755 "$dir/open"
+if "$dir/panama" init --data "$dir/open" --admin it/admin --output "$dir/y" 2>"$dir/ignored"; then fail "init in a public directory"; fi
+
 # Six workers share a queue of forty jobs. The first job claimed is abandoned,
 # as if its worker had died, and the server is killed while the rest work.
 cat >"$dir/queue.yaml" <<EOF

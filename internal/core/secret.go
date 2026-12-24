@@ -13,8 +13,8 @@ import (
 // one of ours.
 const secretPrefix = "panama_"
 
-// NewSecret gives an account a new secret and returns it, with its record. It cannot be
-// recovered afterwards, because only its hash is kept.
+// NewSecret gives an account a new secret and returns it, with its record. The
+// secret cannot be recovered afterwards, because only its hash is kept.
 //
 // The hash is a plain, fast one. That would be wrong for a password, which can
 // be guessed, but these have at least 128 bits of chance in them.

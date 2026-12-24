@@ -42,6 +42,11 @@ func writeSecret(f *os.File, account model.AccountRef, secret string) error {
 	return err
 }
 
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return !errors.Is(err, os.ErrNotExist)
+}
+
 // initialise sets up a new server.
 func initialise(ctx context.Context, args []string) (err error) {
 	f := flag.NewFlagSet("init", flag.ExitOnError)
@@ -58,10 +63,18 @@ func initialise(ctx context.Context, args []string) (err error) {
 		return errors.New("--admin is required, in the form group/account, such as it/alice")
 	}
 	db := filepath.Join(*data, database)
-	if _, err := os.Lstat(db); err == nil {
+	if exists(db) {
 		return fmt.Errorf("there is already a server in %s", *data)
 	}
+	// A new database knows of none of the content, so the server would delete
+	// it all as rubbish.
+	if old := filepath.Join(*data, files); exists(old) {
+		return fmt.Errorf("%s has files from an earlier server, which a new one would delete; restore its %s, or move the files away", old, database)
+	}
 	if err := os.MkdirAll(*data, 0o700); err != nil {
+		return err
+	}
+	if err := checkPrivate(*data); err != nil {
 		return err
 	}
 	out, err := openOutput(*output)
