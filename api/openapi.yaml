@@ -1,8 +1,8 @@
-# Panama API description, draft 5. See docs/SPEC.md for behaviour.
+# Panama API description, draft 6. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.5
+  version: 1.0.0-draft.6
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -34,6 +34,7 @@ security:
 tags:
 - name: Staging
 - name: Collection
+- name: Work
 - name: Public channels
 - name: Utilities
 - name: Yourself
@@ -289,6 +290,16 @@ paths:
       x-panama-role: subscriber
       parameters:
       - $ref: '#/components/parameters/wait'
+      - name: state
+        in: query
+        required: false
+        description: On a queue, `claimed` lists work items that are not finished, whoever has them.
+        schema:
+          type: string
+          enum:
+          - pending
+          - claimed
+          default: pending
       responses:
         '200':
           description: Pending messages, oldest first, at most 1,000
@@ -328,14 +339,9 @@ paths:
       - Collection
       x-panama-stage: 1
       x-panama-role: subscriber
-      description: Always sent as a download. Fetching removes nothing.
+      description: Always sent as a download. Fetching removes nothing. From a queue, claim it first and fetch it
+        from your work area.
       parameters:
-      - name: worker
-        in: query
-        required: false
-        description: Which of several workers sharing an account is asking. Needed later if it was given when taking.
-        schema:
-          $ref: '#/components/schemas/Name'
       - name: Range
         in: header
         schema:
@@ -387,12 +393,6 @@ paths:
         description: Computed from the file as saved, not copied from the list.
         schema:
           $ref: '#/components/schemas/Fingerprint'
-      - name: worker
-        in: query
-        required: false
-        description: Which of several workers sharing an account is asking. Needed later if it was given when taking.
-        schema:
-          $ref: '#/components/schemas/Name'
       responses:
         '200':
           description: Acknowledged, now or previously
@@ -424,16 +424,16 @@ paths:
           $ref: '#/components/responses/Gone'
         '422':
           $ref: '#/components/responses/Unprocessable'
-  /v1/{group}/{channel}/subscriptions/{subscription}/take:
+  /v1/{group}/{channel}/subscriptions/{subscription}/claim:
     parameters:
     - $ref: '#/components/parameters/path_group'
     - $ref: '#/components/parameters/path_channel'
     - $ref: '#/components/parameters/path_subscription'
     post:
-      operationId: take
-      summary: Take the oldest message from a queue
+      operationId: claim
+      summary: Claim the oldest message in a queue
       tags:
-      - Collection
+      - Work
       x-panama-stage: 4
       x-panama-role: subscriber
       parameters:
@@ -441,20 +441,20 @@ paths:
       - name: worker
         in: query
         required: false
-        description: Which of several workers sharing an account is asking. Needed later if it was given when taking.
+        description: A label, to show which of several workers sharing an account has it
         schema:
           $ref: '#/components/schemas/Name'
       responses:
         '200':
-          description: Taken
+          description: Claimed
           content:
             text/plain:
               schema:
                 type: string
-              example: '{message ID}\t{fingerprint}\t{time}\t{publisher}\t{name}'
+              example: '{item ID}\t{group}/{channel}/{subscription}\t{message ID}\t{fingerprint}\t{time claimed}\t{worker}\t{name}'
             application/json:
               schema:
-                $ref: '#/components/schemas/Pending'
+                $ref: '#/components/schemas/WorkItem'
         '204':
           description: Nothing available
         '401':
@@ -465,32 +465,26 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
-      description: Moves the message to your own area, so that nobody else can have it. It is yours until you acknowledge
-        it or put it back. If you lose the reply, look at `/v1/~/taken`.
-  /v1/{group}/{channel}/subscriptions/{subscription}/messages/{message}/return:
+      description: Moves the message to your work area, so that nobody else can have it. If you lose the reply,
+        look there.
+  /v1/{group}/{channel}/subscriptions/{subscription}/messages/{message}/requeue:
     parameters:
     - $ref: '#/components/parameters/path_group'
     - $ref: '#/components/parameters/path_channel'
     - $ref: '#/components/parameters/path_subscription'
     - $ref: '#/components/parameters/path_message'
     post:
-      operationId: putBack
-      summary: Put a message back in the queue
+      operationId: requeue
+      summary: Queue a message again
       tags:
-      - Collection
+      - Work
       x-panama-stage: 4
-      x-panama-role: subscriber who took it, or channel manager
-      description: It becomes the first in the queue again.
-      parameters:
-      - name: worker
-        in: query
-        required: false
-        description: Which of several workers sharing an account is asking. Needed later if it was given when taking.
-        schema:
-          $ref: '#/components/schemas/Name'
+      x-panama-role: subscriber, or channel manager
+      description: Works on claimed messages and finished ones, while the content is kept. Any existing work item
+        for it is removed.
       responses:
         '204':
-          description: Put back
+          description: First in the queue
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -499,36 +493,92 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
-  /v1/~/taken:
+        '410':
+          $ref: '#/components/responses/Gone'
+  /v1/~/work:
     get:
-      operationId: listTaken
-      summary: List what you have taken from queues and not finished
+      operationId: listWork
+      summary: List your work area
       tags:
-      - Collection
+      - Work
       x-panama-stage: 4
       x-panama-role: any account
-      parameters:
-      - name: worker
-        in: query
-        required: false
-        description: Only what this worker has taken
-        schema:
-          $ref: '#/components/schemas/Name'
       responses:
         '200':
-          description: Messages taken, oldest first
+          description: Work items, oldest first
           content:
             text/plain:
               schema:
                 type: string
-              example: '{group}/{channel}/{subscription}\t{message ID}\t{fingerprint}\t{time taken}\t{worker}\t{name}'
+              example: '{item ID}\t{group}/{channel}/{subscription}\t{message ID}\t{fingerprint}\t{time claimed}\t{worker}\t{name}'
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/Taken'
+                  $ref: '#/components/schemas/WorkItem'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /v1/~/work/{item}:
+    parameters:
+    - $ref: '#/components/parameters/path_item'
+    delete:
+      operationId: finishWork
+      summary: 'Delete a work item: the work is done'
+      tags:
+      - Work
+      x-panama-stage: 4
+      x-panama-role: the account that claimed it
+      parameters:
+      - name: fingerprint
+        in: query
+        required: false
+        description: If given, it must match the file
+        schema:
+          $ref: '#/components/schemas/Fingerprint'
+      responses:
+        '204':
+          description: Done
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/~/work/{item}/content:
+    parameters:
+    - $ref: '#/components/parameters/path_item'
+    get:
+      operationId: fetchWork
+      summary: Fetch the file of a work item
+      tags:
+      - Work
+      x-panama-stage: 4
+      x-panama-role: the account that claimed it
+      responses:
+        '200':
+          description: The whole file
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: The requested range
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '416':
+          $ref: '#/components/responses/BadRange'
   /public/{group}/{channel}/:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -2789,6 +2839,13 @@ components:
       description: The `ETag` of the copy being changed, so that nobody else's change is overwritten
       schema:
         type: string
+    path_item:
+      name: item
+      in: path
+      required: true
+      description: Work item ID
+      schema:
+        type: string
   responses:
     BadRequest:
       description: Malformed request, unaccepted algorithm, or length that disagrees with the fingerprint
@@ -3016,35 +3073,38 @@ components:
         published:
           type: string
           format: date-time
-    Taken:
+    WorkItem:
       type: object
       required:
+      - item
       - subscription
-      - taken
-      - times_taken
+      - claimed
+      - account
+      - claims
       - message
       - fingerprint
       - name
       - publisher
       - published
       properties:
+        item:
+          type: string
+          description: Work item ID
         subscription:
           type: string
           description: '`{group}/{channel}/{subscription}`'
-        taken:
+        claimed:
           type: string
           format: date-time
+        account:
+          type: string
         worker:
           $ref: '#/components/schemas/Name'
-        returns:
-          type:
-          - string
-          - 'null'
-          format: date-time
-          description: When it will be put back automatically. Null means never.
-        times_taken:
+        claims:
           type: integer
           minimum: 1
+          description: How many times this message has been claimed. A high number suggests a job that defeats every
+            worker.
         message:
           type: string
           description: Message ID
@@ -3417,12 +3477,6 @@ components:
           type: boolean
           description: Subscribers compete, and each message goes to only one
           default: false
-        return_after_seconds:
-          type:
-          - integer
-          - 'null'
-          minimum: 1
-          description: Put a message back in the queue if it is not finished after this long. Null means never.
         review_by:
           type:
           - string
@@ -3468,12 +3522,6 @@ components:
           type: boolean
           description: Subscribers compete, and each message goes to only one
           default: false
-        return_after_seconds:
-          type:
-          - integer
-          - 'null'
-          minimum: 1
-          description: Put a message back in the queue if it is not finished after this long. Null means never.
         review_by:
           type:
           - string
@@ -3526,9 +3574,9 @@ components:
           format: date-time
         created_by:
           type: string
-        taken_messages:
+        claimed_messages:
           type: integer
-          description: Taken from the queue and not finished. Included in `pending_messages`.
+          description: Claimed and not finished. Included in `pending_messages`.
     GroupInput:
       type: object
       required:
@@ -4055,6 +4103,11 @@ components:
         record_days:
           type: integer
           default: 400
+        keep_unreferenced_hours:
+          type: integer
+          minimum: 0
+          default: 24
+          description: How long to keep content after nothing refers to it
         free_space_floor_percent:
           type: integer
           default: 10

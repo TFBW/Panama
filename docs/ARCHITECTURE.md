@@ -10,7 +10,7 @@
 - The UI is an integrated but conceptually independent web app that works only through the management API. **[Agreed]**
 - **One core holds all the rules.** Modules supply storage, identity and access. They never decide what a delivery state means or when a file expires.
 - **Modules depend on the core, never on each other.**
-- **Nothing authoritative lives only in memory.** Sessions, locks and who has taken what belong in the catalogue. This costs little now, and is what would make several server nodes possible later.
+- **Nothing authoritative lives only in memory.** Sessions, locks and who has claimed what belong in the catalogue. This costs little now, and is what would make several server nodes possible later.
 
 ## 2. Structure
 
@@ -36,7 +36,7 @@
 
 | Module | Responsibility | Default | Likely alternatives |
 |---|---|---|---|
-| **Catalogue** | Records of channels, publishers, subscriptions, messages, deliveries, accounts, roles, staging, notes and audit log | SQLite | PostgreSQL |
+| **Catalogue** | Records of channels, publishers, subscriptions, messages, deliveries, accounts, roles, staging and work areas, notes and audit log | SQLite | PostgreSQL |
 | **Content store** | File content, including partial uploads. Shared by all tenants and deduplicated across them | Local filesystem | S3-compatible storage |
 | **Authentication** | Establishes which account is calling | Basic, client certificates, stated, and browser sessions with local passwords | OIDC, LDAP, signed requests (`docs/SIGNING.md`) |
 | **Transfer interface** | How files get in and out | HTTP | SFTP, or anything else worth adapting |
@@ -63,7 +63,7 @@ Email, chat and ticketing are not modules. The management API offers an **event 
 **The interface is a set of domain operations, not general database access.** For example:
 
 - publish a staged upload to a set of channels, creating every message and delivery
-- take the oldest message from a queue
+- claim the oldest message in a queue
 - acknowledge a delivery
 - expire messages up to a given time
 
@@ -123,7 +123,7 @@ Two exceptions are unavoidable:
 
 ### 6.1 Routing
 
-Names can never collide with `~` or `-`, but Go's standard router does not know that. It rejects `/v1/~/staging/{fingerprint}` beside `/v1/{group}/{channel}/messages` as ambiguous. The server must therefore first split requests by whether the leading segments are `~`, `-` or a name, with a separate route table for each. Tested against every route in the API description: six conflicts without the split, none with it.
+Names can never collide with `~` or `-`, but Go's standard router does not know that. It rejects `/v1/~/staging/{fingerprint}` beside `/v1/{group}/{channel}/messages` as ambiguous. The server must therefore first split requests by whether the leading segments are `~`, `-` or a name, with a separate route table for each. Tested against every route in the API description: several conflicts without the split, none with it.
 
 ## 7. How modules are built
 

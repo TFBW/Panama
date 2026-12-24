@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 12, 2026-12-24. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 13, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -261,7 +261,8 @@ With any setting, repeating a completed but unpublished upload is recognised as 
 ### 4.6 Retention
 
 - Content is deleted at the channel's age limit (default 14 days) whether or not everyone has collected it. One dead subscriber cannot fill the disk.
-- On channels that are not public, content is deleted sooner if every delivery is acknowledged or cancelled. A channel can turn this off.
+- On channels that are not public, a message lets go of its content sooner, once every delivery is acknowledged or cancelled. A channel can turn this off.
+- **Content is not deleted the moment nothing refers to it.** It is kept for a further day by default, so that finished work can be repeated, and a mistake put right, without another upload. **[Agreed in principle]** Content that is withdrawn is no longer served, but is deleted on the same schedule.
 - A public channel may instead keep its most recent N messages, regardless of age.
 - A message published with no subscribers is kept for the full limit.
 - Message and delivery records outlive the content, by default for 400 days. **What was missed, and by whom, stays on record.**
@@ -309,7 +310,7 @@ A channel's page shows its impact: every publisher and subscription with its rec
 | Path | Contains |
 |---|---|
 | `/v1/{group}/{channel}/...` | A channel, its messages, publishers and subscriptions |
-| `/v1/~/...` | The calling account: staging area, session, own subscriptions |
+| `/v1/~/...` | The calling account: staging area, work area, session, own subscriptions |
 | `/v1/{group}/-/...` | Administration of a group: accounts, roles, metrics |
 | `/v1/-/...` | Administration of the server: groups, settings, audit log |
 | `/v1/-/util/...` | Utility functions, for any account (6.6) |
@@ -359,27 +360,27 @@ A file must be complete before its upload starts; see 6.5 for streaming.
 
 A subscription can be made a **queue**. Its subscribers then compete: each message goes to one of them, and is no longer available to the rest. **[Agreed]** Other subscriptions to the same channel are unaffected, so a channel can feed a queue of workers and an archive at once.
 
-**Taking a message moves it from the queue to the taker's own area,** beside its staging area. **[Agreed]** The move is a single database transaction, so exactly one subscriber wins, however many try at the same moment. No content moves, so it is quick whatever the size of the file.
+The usual workflow is **claim, work, delete. [Agreed]** Claiming moves the message from the queue to the claimant's **work area**: a private place, like the staging area, where it can fetch the file, and delete it when done. The move is a single database transaction, so exactly one subscriber wins, however many try at once. No content moves, so it is quick whatever the size of the file.
 
 | Operation | Request | Success |
 |---|---|---|
-| Take the oldest message | `POST {subscription}/take`, with optional `?wait=` | `200`, the message in list format, or `204` if there is none |
-| See what you have taken | `GET /v1/~/taken` | `200`, subscription, message, fingerprint, time taken, worker and filename for each |
-| Finish with it | `POST {subscription}/messages/{id}/ack?fingerprint=`, as for any message | `200` |
-| Put it back | `POST {subscription}/messages/{id}/return` | `204`, and it is again first in the queue |
+| Claim the oldest message | `POST {subscription}/claim`, with optional `?wait=` | `200`, the work item, or `204` if there is nothing |
+| List the work area | `GET /v1/~/work` | `200`, all work items, oldest first |
+| Fetch the file | `GET /v1/~/work/{item}/content` | `200`, or `206` for a range |
+| Delete it: the work is done | `DELETE /v1/~/work/{item}` | `204` |
+| See who has what | `GET {subscription}/messages?state=claimed` | `200` |
+| Queue a message again | `POST {subscription}/messages/{id}/requeue` | `204`, and it is first in the queue |
 
-Listing a queue shows what is waiting, but only the taker can fetch or acknowledge a message. Anyone else gets `409`.
+- Each claim makes a new work item with its own ID. If a message is queued again, the old item is gone, and its former owner gets `404`. A worker that was slow, not dead, thus learns that the job is no longer its own.
+- A worker that loses the reply to a claim need not guess what happened. It looks in its work area.
+- Many workers may share one account, so a render node needs no enrolment of its own. Each can add `?worker={name}` when claiming. This is only a label, to show which machine has what.
+- Deleting may include `?fingerprint=`, which is then checked as for an acknowledgement.
 
-**Taking is not finishing.** A worker may take a message and then die. If the message simply vanished on being taken, nobody would ever know it was not dealt with. So it stays on record as taken, by whom and when, until it is acknowledged or put back:
+**When a worker dies, its unfinished work is still in the work area,** because it never reached the last step. **[Agreed]** Panama cannot tell a dead worker from a slow one, so it does not try to recover. That is for whatever runs the workers, which can see what is claimed, by which worker and since when, and queue it again. Any subscriber to the queue may do so, and so may a channel manager.
 
-- A message taken but not finished counts as pending. It makes the subscription late in the usual way (5.1), and the follow-up page says who has it.
-- A channel manager can put it back on the taker's behalf.
-- A queue can be set to put messages back by itself after a given time. **By default it does not,** because a slow worker looks just like a dead one, and the same job would then be done twice.
-- If a message has been put back, its former taker can no longer acknowledge it. The number of times it has been taken is recorded, to show up a job that defeats every worker.
+**Panama's part is to keep the file,** so that it never has to be uploaded again. **[Agreed]** A claimed file is kept for the channel's full age limit, counted from the claim. Even finished work can be queued again for as long as the file is still kept (4.6).
 
-**A worker that loses the reply to a take** need not guess what happened. It looks at `/v1/~/taken`.
-
-**Many workers may share one account,** so a render node needs no enrolment of its own. Each should then give its own name when taking, with `?worker={name}`. Whatever was taken under a name can only be fetched, acknowledged or put back by giving the same name.
+Unfinished work counts as pending, so forgotten work makes a subscription late in the usual way (5.1).
 
 ### 6.3 Public channels
 
@@ -401,7 +402,7 @@ Everywhere in Panama, file content is sent as a download and never displayed as 
 | `401` | Identity missing or invalid, or certificate expired |
 | `403` | Known account without permission |
 | `404` | No such object, or not visible to this account |
-| `409` | Staged file already published differently, offset beyond what is held, or message not taken by you |
+| `409` | Staged file already published differently, offset beyond what is held, or message must be claimed first |
 | `410` | Channel closed, or content expired |
 | `411` | `Content-Length` missing |
 | `413` | Too large, or over the staging quota |
@@ -604,8 +605,8 @@ All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metri
 | `panama_fetched_bytes_total` | counter | channel, subscription |
 | `panama_ack_mismatches_total` | counter | channel, subscription |
 | `panama_subscription_pending_messages` | gauge | channel, subscription |
-| `panama_subscription_taken_messages` | gauge | channel, subscription |
-| `panama_subscription_oldest_taken_timestamp_seconds` | gauge | channel, subscription |
+| `panama_subscription_claimed_messages` | gauge | channel, subscription |
+| `panama_subscription_oldest_claimed_timestamp_seconds` | gauge | channel, subscription |
 | `panama_subscription_pending_bytes` | gauge | channel, subscription |
 | `panama_subscription_oldest_pending_timestamp_seconds` | gauge | channel, subscription |
 | `panama_subscription_last_ack_timestamp_seconds` | gauge | channel, subscription |
@@ -650,7 +651,7 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
    5. HTTPS and client certificates
 2. **Visibility:** the full record, notes, naming policies, retention, withdrawal, integrity scan, health, overdue publishers, metrics, the event feed and the rest of the management API.
 3. **Browser UI:** sign-in, roles, records and the follow-up page. *Scenarios B and D are now served.*
-4. **Work queues:** taking, putting back, and stated identity. *Scenario C.*
+4. **Work queues:** claiming, work areas, queueing again, and stated identity. *Scenario C.*
 5. **Public access:** public channels, private groups and abuse limits. *Scenario A, last because it carries the most risk.*
 
 ## 12. Tentative decisions
@@ -668,7 +669,7 @@ Adopted for now. **[Agreed]** The last column is what would show that a decision
 | 7 | Files expire on schedule even if uncollected | Missed deliveries are regularly needed after all |
 | 8 | Uploads to staging and publishing are separate requests | Staging fills with files that scripts never published |
 | 9 | No signed requests; the design is kept in `docs/SIGNING.md` | Clients must cross an untrusted network but cannot use HTTPS |
-| 10 | Messages taken from a queue are not put back automatically unless that is asked for | Workers often die, and somebody keeps having to put their messages back |
+| 10 | Claimed work is never queued again automatically | Those who run workers keep having to write the same recovery script |
 
 ### 12.1 Expensive to change later
 
