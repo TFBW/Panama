@@ -4,7 +4,7 @@ Panama moves bulk files between systems and keeps a record of every flow: who
 publishes, who collects, why, and whether it is still happening.
 
 **This is an early prototype.** It can receive files, publish them and hand them
-on, and it survives being killed at any moment. It can be managed through its
+on, or share them out as jobs in a queue, and it survives being killed at any moment. It can be managed through its
 API, or from a file. There is no user interface yet, and no HTTPS.
 
 - [Specification](docs/SPEC.md): what it does
@@ -28,6 +28,22 @@ Send a file as one, and collect it as the other:
     export PANAMA_URL=http://127.0.0.1:8480
     PANAMA_CURL=site1.curlrc client/panama.sh send README.md isp-ops/frobnicator-logs
     PANAMA_CURL=loader.curlrc client/panama.sh list isp-ops/frobnicator-logs/billing
+
+### Work queues
+
+A subscription with `queue: true` hands each file to only one of its subscribers.
+A worker claims a file, works on it, and says when it is done:
+
+    line=$(client/panama.sh claim GROUP/CHANNEL/SUBSCRIPTION 60 "$(hostname)")
+    item=$(echo "$line" | cut -f1)
+    client/panama.sh get "$item" job.dat
+    ...
+    client/panama.sh done "$item"
+
+If a worker dies, its job stays claimed until something else queues it again.
+`panama.sh working` shows who has what, and `panama.sh requeue` puts it back.
+
+## Clients and settings
 
 All you need to send and collect is `curl`; [client/panama.sh](client/panama.sh)
 saves some typing. Settings are in `/tmp/panama/panama.yaml`, which explains

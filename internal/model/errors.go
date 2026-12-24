@@ -27,6 +27,12 @@ var (
 	// by a request that differs from this one.
 	ErrPublishedDifferently = errors.New("already published differently; stage it again")
 
+	// ErrNotQueue means the subscription is not a queue.
+	ErrNotQueue = errors.New("the subscription is not a queue")
+
+	// ErrClaimFirst means a message in a queue was treated as if it were not.
+	ErrClaimFirst = errors.New("this is work in a queue, which must be claimed first")
+
 	// ErrStale means a record has changed since the caller read it.
 	ErrStale = errors.New("it has changed since you read it")
 

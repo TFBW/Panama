@@ -10,6 +10,17 @@
 #   panama.sh fetch SUB ID OUT           save a file; prints its fingerprint
 #   panama.sh ack SUB ID FP              confirm safe receipt
 #
+# If the subscription is a queue, claim a file, work on it, then say it is done:
+#   panama.sh claim SUB [WAIT [WORKER]]  claim the oldest, waiting up to WAIT seconds;
+#                                        prints nothing if there is nothing
+#   panama.sh work                       list what you have claimed and not finished
+#   panama.sh get ITEM OUT               save the file; prints its fingerprint
+#   panama.sh done ITEM                  finished; safe to repeat
+#   panama.sh working SUB                see who has claimed what
+#   panama.sh requeue SUB ID             put a file back in the queue
+# claim, work and working print one line for each item. ITEM is the first field
+# and ID the third.
+#
 # CHANNEL is group/channel. SUB is group/channel/subscription.
 #
 # PANAMA_URL is the server, such as https://panama.example:8480
@@ -24,6 +35,7 @@ set -eu
 : "${PANAMA_URL:?}" "${PANAMA_CURL:?}"
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
+retry="run the same command again"
 
 fingerprint() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -39,7 +51,7 @@ sub() { echo "/v1/${1%/*}/subscriptions/${1##*/}"; }
 call() {
   m=$1 t=$2 o=$3; shift 3
   code=$(curl -sS -K "$PANAMA_CURL" -X "$m" -o "$o" -w '%{http_code}' "$@" "$PANAMA_URL$t") ||
-    { echo "panama: transfer failed; run the same command again" >&2; exit 4; }
+    { echo "panama: transfer failed; $retry" >&2; exit 4; }
   case $code in 2??) ;; *) echo "panama: HTTP $code: $(cat "$o")" >&2; exit 1 ;; esac
 }
 
@@ -63,7 +75,7 @@ publish() {
   cat "$tmp"
 }
 
-[ $# -ge 2 ] || set -- help
+[ $# -ge 2 ] || [ "${1:-}" = work ] || set -- help
 case $1 in
 stage)   stage "$2"; echo "$fp" ;;
 publish) shift; publish "$@" ;;
@@ -71,5 +83,12 @@ send)    shift; stage "$1"; shift; publish "$fp" "$@" ;;
 list)    call GET "$(sub "$2")/messages" "$tmp"; cat "$tmp" ;;
 fetch)   call GET "$(sub "$2")/messages/$3/content" "$4.part"; mv "$4.part" "$4"; fingerprint "$4" ;;
 ack)     call POST "$(sub "$2")/messages/$3/ack?fingerprint=$4" "$tmp"; cat "$tmp" ;;
-*)       echo "usage: panama.sh stage|publish|send|list|fetch|ack ..." >&2; exit 2 ;;
+claim)   retry="see what you have with: panama.sh work"
+         call POST "$(sub "$2")/claim?wait=${3:-0}${4:+&worker=$4}" "$tmp"; cat "$tmp" ;;
+work)    call GET "/v1/~/work" "$tmp"; cat "$tmp" ;;
+get)     call GET "/v1/~/work/$2/content" "$3.part"; mv "$3.part" "$3"; fingerprint "$3" ;;
+done)    call DELETE "/v1/~/work/$2" "$tmp" ;;
+working) call GET "$(sub "$2")/work" "$tmp"; cat "$tmp" ;;
+requeue) call POST "$(sub "$2")/messages/$3/requeue" "$tmp" ;;
+*)       echo "usage: panama.sh stage|publish|send|list|fetch|ack|claim|work|get|done|working|requeue ..." >&2; exit 2 ;;
 esac

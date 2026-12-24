@@ -83,7 +83,7 @@ func TestManageEverything(t *testing.T) {
 		{"/v1/new/c/publishers", "/v1/new/c/publishers/p", `{"name":"p",` + about + `,"accounts":["isp/site","new/a"]}`, `{"created_by":"it/admin"}`,
 			`{"accounts":["isp/colleague"],"name":"p"}`, `{"accounts":["isp/colleague"],"team":"Tm"}`},
 		{"/v1/new/c/subscriptions", "/v1/new/c/subscriptions/s", `{"name":"s",` + about + `,"depends":"D","accounts":["billing/reader"]}`,
-			`{"channel":"new/c","pending_messages":0,"pending_bytes":0,"oldest_pending":null}`, `{"depends":""}`, `{"depends":"","accounts":["billing/reader"]}`},
+			`{"channel":"new/c","queue":false,"claimed_messages":0,"pending_messages":0,"pending_bytes":0,"oldest_pending":null}`, `{"depends":"","queue":true}`, `{"depends":"","queue":true,"accounts":["billing/reader"]}`},
 	} {
 		f.want("not yet there", f.do(admin, "GET", c.item, nil), 404, "not found")
 		made := f.want("create "+c.item, f.post(admin, c.list, c.in), 201, "{")

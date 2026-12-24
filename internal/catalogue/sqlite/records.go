@@ -307,6 +307,7 @@ type relation struct {
 	name     string
 	about    catalogue.About
 	depends  string // for subscriptions only
+	queue    bool   // the same
 	accounts []model.AccountRef
 	created  catalogue.Created
 	version  int64
@@ -322,7 +323,7 @@ const (
 
 func (k kind) columns() []string {
 	if k == subscribing {
-		return []string{"title", "purpose", "team", "contact", "depends"}
+		return []string{"title", "purpose", "team", "contact", "depends", "queue"}
 	}
 	return []string{"title", "purpose", "team", "contact"}
 }
@@ -330,7 +331,7 @@ func (k kind) columns() []string {
 func (k kind) values(r relation) []any {
 	v := []any{r.about.Title, r.about.Purpose, r.about.Team, r.about.Contact}
 	if k == subscribing {
-		v = append(v, r.depends)
+		v = append(v, r.depends, r.queue)
 	}
 	return v
 }
@@ -411,16 +412,16 @@ func (k kind) get(ctx context.Context, c *Catalogue, ch model.ChannelRef, name, 
 }
 
 func (k kind) query(ctx context.Context, c *Catalogue, where string, args ...any) ([]relation, error) {
-	depends := "''"
+	extra := "'', 0"
 	if k == subscribing {
-		depends = "depends"
+		extra = "depends, queue"
 	}
 	rs, err := collect(ctx, c.read, func(rows *sql.Rows) (r relation, err error) {
 		var at int64
-		err = rows.Scan(&r.id, &r.name, &r.about.Title, &r.about.Purpose, &r.about.Team, &r.about.Contact, &r.depends, &at, &r.created.By, &r.version)
+		err = rows.Scan(&r.id, &r.name, &r.about.Title, &r.about.Purpose, &r.about.Team, &r.about.Contact, &r.depends, &r.queue, &at, &r.created.By, &r.version)
 		r.created.At = time.UnixMilli(at)
 		return r, err
-	}, fmt.Sprintf("SELECT id, name, title, purpose, team, contact, %s, created_at, created_by, version FROM %ss %s", depends, k, where), args...)
+	}, fmt.Sprintf("SELECT id, name, title, purpose, team, contact, %s, created_at, created_by, version FROM %ss %s", extra, k, where), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -472,11 +473,11 @@ func (c *Catalogue) UpdatePublisher(ctx context.Context, p catalogue.Publisher) 
 
 func (c *Catalogue) subscription(ctx context.Context, r relation, ch model.ChannelRef) (catalogue.Subscription, error) {
 	s := catalogue.Subscription{SubscriptionRef: model.SubscriptionRef{ChannelRef: ch, Subscription: r.name},
-		About: r.about, Depends: r.depends, Accounts: r.accounts, Created: r.created, Version: r.version}
+		About: r.about, Depends: r.depends, Queue: r.queue, Accounts: r.accounts, Created: r.created, Version: r.version}
 	var oldest sql.NullInt64
 	err := c.read.QueryRowContext(ctx, `
-		SELECT count(*), coalesce(sum(m.length), 0), min(m.published_at) FROM deliveries d JOIN messages m ON m.seq = d.message_seq
-		WHERE d.subscription_id = ? AND d.state = 'pending'`, r.id).Scan(&s.Backlog.Messages, &s.Backlog.Bytes, &oldest)
+		SELECT count(*), coalesce(sum(m.length), 0), coalesce(sum(d.state = 'claimed'), 0), min(m.published_at) FROM deliveries d JOIN messages m ON m.seq = d.message_seq
+		WHERE d.subscription_id = ? AND d.state IN ('pending', 'claimed')`, r.id).Scan(&s.Backlog.Messages, &s.Backlog.Bytes, &s.Backlog.Claimed, &oldest)
 	if oldest.Valid {
 		s.Backlog.Oldest = time.UnixMilli(oldest.Int64)
 	}
@@ -487,7 +488,7 @@ func (c *Catalogue) CreateSubscription(ctx context.Context, s catalogue.Subscrip
 	if err := s.Check(); err != nil {
 		return err
 	}
-	return subscribing.create(ctx, c, s.ChannelRef, s.String(), relation{name: s.Subscription, about: s.About, depends: s.Depends, accounts: s.Accounts, created: s.Created})
+	return subscribing.create(ctx, c, s.ChannelRef, s.String(), relation{name: s.Subscription, about: s.About, depends: s.Depends, queue: s.Queue, accounts: s.Accounts, created: s.Created})
 }
 
 func (c *Catalogue) GetSubscription(ctx context.Context, s model.SubscriptionRef) (catalogue.Subscription, error) {
@@ -517,5 +518,5 @@ func (c *Catalogue) UpdateSubscription(ctx context.Context, s catalogue.Subscrip
 	if err := s.Check(); err != nil {
 		return err
 	}
-	return subscribing.update(ctx, c, s.ChannelRef, s.String(), relation{name: s.Subscription, about: s.About, depends: s.Depends, accounts: s.Accounts, version: s.Version})
+	return subscribing.update(ctx, c, s.ChannelRef, s.String(), relation{name: s.Subscription, about: s.About, depends: s.Depends, queue: s.Queue, accounts: s.Accounts, version: s.Version})
 }

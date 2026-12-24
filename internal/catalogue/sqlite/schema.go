@@ -8,7 +8,7 @@ package sqlite
 // of misunderstood.
 //
 // Times are in milliseconds since 1970, UTC.
-const baseline = 2
+const baseline = 3
 
 var migrations = []string{`
 CREATE TABLE groups (
@@ -94,6 +94,7 @@ CREATE TABLE subscriptions (
 	team       TEXT NOT NULL,
 	contact    TEXT NOT NULL,
 	depends    TEXT NOT NULL,
+	queue      INTEGER NOT NULL,
 	created_at INTEGER NOT NULL,
 	created_by TEXT NOT NULL,
 	version    INTEGER NOT NULL DEFAULT 1,
@@ -154,13 +155,33 @@ CREATE TABLE deliveries (
 	subscription_id INTEGER NOT NULL REFERENCES subscriptions,
 	message_seq     INTEGER NOT NULL REFERENCES messages,
 	state           TEXT NOT NULL DEFAULT 'pending'
-	                CHECK (state IN ('pending', 'acknowledged', 'missed', 'cancelled')),
+	                CHECK (state IN ('pending', 'claimed', 'acknowledged', 'missed', 'cancelled')),
 	settled_at      INTEGER,
 	first_fetched   INTEGER,
 	last_fetched    INTEGER,
 	PRIMARY KEY (subscription_id, message_seq),
-	CHECK ((state = 'pending') = (settled_at IS NULL))
+	CHECK ((state IN ('pending', 'claimed')) = (settled_at IS NULL))
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX deliveries_pending ON deliveries (subscription_id, message_seq) WHERE state = 'pending';
+CREATE INDEX deliveries_claimed ON deliveries (subscription_id, message_seq) WHERE state = 'claimed';
 CREATE INDEX deliveries_by_message ON deliveries (message_seq);
+
+-- Claims, past and present. One that has not ended is an item in the account's
+-- work area, and its delivery is in the state "claimed".
+CREATE TABLE work (
+	seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+	id              TEXT NOT NULL UNIQUE,
+	subscription_id INTEGER NOT NULL,
+	message_seq     INTEGER NOT NULL,
+	account_id      INTEGER NOT NULL REFERENCES accounts,
+	worker          TEXT NOT NULL,
+	claimed_at      INTEGER NOT NULL,
+	ended_at        INTEGER,
+	outcome         TEXT CHECK (outcome IN ('finished', 'requeued')),
+	FOREIGN KEY (subscription_id, message_seq) REFERENCES deliveries,
+	CHECK ((ended_at IS NULL) = (outcome IS NULL))
+) STRICT;
+CREATE INDEX work_by_message ON work (subscription_id, message_seq);
+CREATE UNIQUE INDEX work_current ON work (subscription_id, message_seq) WHERE ended_at IS NULL;
+CREATE INDEX work_by_account ON work (account_id, seq) WHERE ended_at IS NULL;
 `}

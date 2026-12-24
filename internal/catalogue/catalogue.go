@@ -96,6 +96,7 @@ type Subscription struct {
 	model.SubscriptionRef
 	About
 	Depends  string             // what relies on the files
+	Queue    bool               // whether subscribers compete for each message
 	Accounts []model.AccountRef // at least one, in order of name
 	Created  Created
 	Version  int64
@@ -104,8 +105,9 @@ type Subscription struct {
 
 // Backlog is what a subscription is owed.
 type Backlog struct {
-	Messages int64
+	Messages int64 // including those claimed
 	Bytes    int64
+	Claimed  int64     // messages claimed from a queue and not finished
 	Oldest   time.Time // when the oldest was published; zero if there are none
 }
 
@@ -286,6 +288,28 @@ type Pending struct {
 	Content     content.Key
 }
 
+// Work is a message that an account has claimed from a queue.
+type Work struct {
+	Item         string // ID, different for each claim
+	Subscription model.SubscriptionRef
+	Account      model.AccountRef
+	Worker       string // a label for whatever has it; may be empty
+	Claimed      time.Time
+	Claims       int // how often the message has been claimed, this time included
+	Pending
+}
+
+// Claim is a request for the oldest message in a queue.
+type Claim struct {
+	Account      model.AccountRef
+	Subscription model.SubscriptionRef
+	Worker       string // optional
+	At           time.Time
+}
+
+// Check reports whether the request makes sense.
+func (c Claim) Check() error { return checkOptionalName(c.Worker) }
+
 // Catalogue keeps the records. Implementations must pass cataloguetest.Run.
 //
 // Every method either does all that it describes or, if it returns an error,
@@ -396,6 +420,7 @@ type Catalogue interface {
 	Publish(context.Context, PublishRequest) (Publication, error)
 
 	// Pending lists what a subscription has yet to acknowledge, oldest first.
+	// In a queue, that is what nobody has claimed.
 	// It fails with model.ErrNotSubscriber if the account may not collect.
 	Pending(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, limit int) ([]Pending, error)
 
@@ -403,6 +428,9 @@ type Catalogue interface {
 	// the time. Messages already acknowledged can be fetched again while their
 	// content lasts. It fails as Acknowledge does, except that there is no
 	// fingerprint to be wrong.
+	//
+	// Both fail with model.ErrClaimFirst if the subscription is a queue, or was
+	// one when the message was claimed.
 	Fetch(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, message string, at time.Time) (Pending, error)
 
 	// Acknowledge records that a message was received. Repeating it is
@@ -410,6 +438,42 @@ type Catalogue interface {
 	// of the message, model.ErrSettled if the delivery was missed or
 	// cancelled, and otherwise as Pending does.
 	Acknowledge(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, message string, fp model.Fingerprint, at time.Time) error
+
+	// Claim moves the oldest message in a queue to an account's work area. If
+	// there is none, it returns false. However many claims are made at once, no
+	// message goes to two of them. It fails with model.ErrNotQueue if the
+	// subscription is not a queue, and otherwise as Pending does.
+	Claim(context.Context, Claim) (Work, bool, error)
+
+	// Work lists an account's work area, oldest claim first.
+	Work(ctx context.Context, by model.AccountRef, limit int) ([]Work, error)
+
+	// Claimed lists the unfinished work of a subscription, whoever has it,
+	// oldest claim first. Subscribers and administrators may ask. For anyone
+	// else it fails with model.ErrNotSubscriber.
+	Claimed(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, limit int) ([]Work, error)
+
+	// FetchWork returns an item in an account's work area so that its content
+	// can be collected, and records the time. It fails with model.ErrNotFound
+	// if the item is not there, and with model.ErrNotSubscriber if the account
+	// is no longer a subscriber.
+	FetchWork(ctx context.Context, by model.AccountRef, item string, at time.Time) (Work, error)
+
+	// FinishWork removes an item from an account's work area, and acknowledges
+	// the message. Repeating it is harmless. It fails with model.ErrNotFound if
+	// the item is not there, as when the message was queued again; and with
+	// model.ErrMismatch if fp is neither nil nor that of the message.
+	FinishWork(ctx context.Context, by model.AccountRef, item string, fp *model.Fingerprint, at time.Time) error
+
+	// Requeue puts a message, claimed or finished, back in its queue, in its
+	// original place. Normally that is the front. Whoever had claimed it no
+	// longer has. If it is in the queue already, nothing happens.
+	//
+	// Subscribers and administrators may do so. It fails with
+	// model.ErrNotQueue if the subscription is not a queue, unless the message
+	// was claimed when it was; with model.ErrSettled if the delivery was missed
+	// or cancelled, or the content is gone; and otherwise as Claimed does.
+	Requeue(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, message string, at time.Time) error
 
 	// ExpireStaging empties staging areas of everything that expired at or
 	// before the given time. It returns how many files had never been

@@ -2,11 +2,13 @@ package api
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/TFBW/Panama/internal/catalogue"
 	"github.com/TFBW/Panama/internal/model"
 )
 
@@ -26,36 +28,50 @@ func subscription(r *http.Request) (model.SubscriptionRef, error) {
 	return ref, nil
 }
 
+type pendingJSON struct {
+	Message     string `json:"message"`
+	Fingerprint string `json:"fingerprint"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Publisher   string `json:"publisher"`
+	Published   string `json:"published"`
+}
+
+func describe(p catalogue.Pending) pendingJSON {
+	return pendingJSON{p.Message, p.Fingerprint.String(), p.Name, p.Description, p.Publisher, stamp(p.Published)}
+}
+
+// waitTime is how long a client is prepared to wait.
+func waitTime(r *http.Request) (time.Duration, error) {
+	q := r.URL.Query().Get("wait")
+	if q == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(q)
+	if err != nil || n < 0 || n > int(maxWait/time.Second) {
+		return 0, &badRequest{"wait", fmt.Sprintf("wait must be a number of seconds, from 0 to %d", int(maxWait/time.Second))}
+	}
+	return time.Duration(n) * time.Second, nil
+}
+
 func (s *Server) listPending(w http.ResponseWriter, r *http.Request, by model.AccountRef) error {
 	sub, err := subscription(r)
 	if err != nil {
 		return err
 	}
-	var wait time.Duration
-	if q := r.URL.Query().Get("wait"); q != "" {
-		n, err := strconv.Atoi(q)
-		if err != nil || n < 0 || time.Duration(n)*time.Second > maxWait {
-			return &badRequest{"wait", fmt.Sprintf("wait must be a number of seconds, from 0 to %d", int(maxWait/time.Second))}
-		}
-		wait = time.Duration(n) * time.Second
+	wait, err := waitTime(r)
+	if err != nil {
+		return err
 	}
 	ps, err := s.Storage.Pending(r.Context(), by, sub, maxPending, wait, s.Stopping)
 	if err != nil {
 		return err
 	}
-	type pending struct {
-		Message     string `json:"message"`
-		Fingerprint string `json:"fingerprint"`
-		Name        string `json:"name"`
-		Description string `json:"description,omitempty"`
-		Publisher   string `json:"publisher"`
-		Published   string `json:"published"`
-	}
 	var text strings.Builder
-	out := []pending{} // not null when empty
+	out := []pendingJSON{} // not null when empty
 	for _, p := range ps {
 		fmt.Fprintf(&text, "%s\t%s\t%s\t%s\t%s\n", p.Message, p.Fingerprint, stamp(p.Published), p.Publisher, p.Name)
-		out = append(out, pending{p.Message, p.Fingerprint.String(), p.Name, p.Description, p.Publisher, stamp(p.Published)})
+		out = append(out, describe(p))
 	}
 	s.reply(w, r, http.StatusOK, text.String(), out)
 	return nil
@@ -71,6 +87,11 @@ func (s *Server) fetch(w http.ResponseWriter, r *http.Request, by model.AccountR
 		return err
 	}
 	defer f.Close()
+	download(w, r, p, f)
+	return nil
+}
+
+func download(w http.ResponseWriter, r *http.Request, p catalogue.Pending, f io.ReadSeeker) {
 	h := w.Header()
 	// Whatever the file is, it is only ever a download. A browser that showed a
 	// published web page could be made to act as if Panama had written it.
@@ -80,7 +101,6 @@ func (s *Server) fetch(w http.ResponseWriter, r *http.Request, by model.AccountR
 	h.Set("Cache-Control", "private, no-cache")
 	h.Set("ETag", `"`+p.Fingerprint.String()+`"`)
 	http.ServeContent(w, r, "", time.Time{}, f) // it takes care of ranges
-	return nil
 }
 
 func (s *Server) acknowledge(w http.ResponseWriter, r *http.Request, by model.AccountRef) error {

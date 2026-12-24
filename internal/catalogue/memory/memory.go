@@ -41,7 +41,26 @@ type message struct {
 type delivery struct {
 	m            *message
 	acknowledged bool
+	claims       []*claim
 	fetched      time.Time
+}
+
+type claim struct {
+	id, worker   string
+	account      model.AccountRef
+	subscription model.SubscriptionRef
+	at           time.Time
+	d            *delivery
+	ended        bool
+	finished     bool
+}
+
+// current returns the claim on a message that has not ended, or nil.
+func (d *delivery) current() *claim {
+	if n := len(d.claims); n > 0 && !d.claims[n-1].ended {
+		return d.claims[n-1]
+	}
+	return nil
 }
 
 type subscription struct {
@@ -62,6 +81,7 @@ type Catalogue struct {
 	staging       map[stagingID]*staged
 	messages      []*message
 	order         int
+	claims        []*claim // all there have ever been
 }
 
 var _ catalogue.Catalogue = (*Catalogue)(nil)
@@ -263,12 +283,16 @@ func (c *Catalogue) Publish(_ context.Context, r catalogue.PublishRequest) (cata
 }
 
 func (c *Catalogue) find(by model.AccountRef, ref model.SubscriptionRef) (*subscription, error) {
+	return c.findFor(by, ref, false)
+}
+
+func (c *Catalogue) findFor(by model.AccountRef, ref model.SubscriptionRef, administrators bool) (*subscription, error) {
 	s := c.subscriptions[ref]
 	if err := need(c.accounts[by] != nil, "account", by); err != nil {
 		return nil, err
 	} else if err := need(s != nil, "subscription", ref); err != nil {
 		return nil, err
-	} else if !slices.Contains(s.Accounts, by) {
+	} else if !slices.Contains(s.Accounts, by) && !(administrators && c.accounts[by].Administrator) {
 		return nil, fmt.Errorf("%w: %s", model.ErrNotSubscriber, ref)
 	}
 	return s, nil
@@ -282,7 +306,7 @@ func (c *Catalogue) Pending(_ context.Context, by model.AccountRef, ref model.Su
 	}
 	var out []catalogue.Pending
 	for _, d := range s.deliveries {
-		if !d.acknowledged && len(out) < limit {
+		if !d.acknowledged && d.current() == nil && len(out) < limit {
 			out = append(out, c.pending(d))
 		}
 	}
@@ -304,6 +328,9 @@ func (c *Catalogue) Fetch(_ context.Context, by model.AccountRef, ref model.Subs
 	if i < 0 {
 		return catalogue.Pending{}, need(false, "message", id)
 	}
+	if s.Queue || s.deliveries[i].current() != nil {
+		return catalogue.Pending{}, model.ErrClaimFirst
+	}
 	s.deliveries[i].fetched = at.Truncate(time.Millisecond)
 	return c.pending(s.deliveries[i]), nil
 }
@@ -317,6 +344,9 @@ func (c *Catalogue) Acknowledge(_ context.Context, by model.AccountRef, ref mode
 	i := slices.IndexFunc(s.deliveries, func(d *delivery) bool { return d.m.id == id })
 	if i < 0 {
 		return need(false, "message", id)
+	}
+	if s.Queue || s.deliveries[i].current() != nil {
+		return model.ErrClaimFirst
 	}
 	if s.deliveries[i].m.fp != fp {
 		return model.ErrMismatch

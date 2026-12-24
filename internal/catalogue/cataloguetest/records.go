@@ -234,6 +234,7 @@ func updates(t *testing.T, c catalogue.Catalogue) {
 	same(t, "publisher", gotP, err, p, publisherAt)
 
 	s := fullSubscription
+	s.Queue = true
 	s.About, s.Depends, s.Accounts, s.Created, s.Backlog.Messages = new, "", []model.AccountRef{site2}, later, 99
 	want(t, "update subscription", c.UpdateSubscription(ctx, s), nil)
 	want(t, "update subscription again", c.UpdateSubscription(ctx, s), model.ErrStale)

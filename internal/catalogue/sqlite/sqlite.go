@@ -400,6 +400,11 @@ func repeated(ctx context.Context, tx *sql.Tx, staging int64, name string, r cat
 
 // findSubscription finds a subscription that an account may collect from.
 func findSubscription(ctx context.Context, q querier, by model.AccountRef, s model.SubscriptionRef) (int64, error) {
+	return findSubscriptionFor(ctx, q, by, s, false)
+}
+
+// findSubscriptionFor does the same, and can also let administrators in.
+func findSubscriptionFor(ctx context.Context, q querier, by model.AccountRef, s model.SubscriptionRef, administrators bool) (int64, error) {
 	account, err := findAccount(ctx, q, by)
 	if err != nil {
 		return 0, err
@@ -413,7 +418,9 @@ func findSubscription(ctx context.Context, q querier, by model.AccountRef, s mod
 		return 0, err
 	}
 	var allowed bool
-	err = q.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM subscription_accounts WHERE subscription_id = ? AND account_id = ?)", id, account).Scan(&allowed)
+	err = q.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM subscription_accounts WHERE subscription_id = ?1 AND account_id = ?2)
+		OR ?3 AND EXISTS (SELECT 1 FROM accounts WHERE id = ?2 AND administrator)`, id, account, administrators).Scan(&allowed)
 	if err == nil && !allowed {
 		err = fmt.Errorf("%w: %s", model.ErrNotSubscriber, s)
 	}
@@ -428,16 +435,20 @@ func (c *Catalogue) Pending(ctx context.Context, by model.AccountRef, s model.Su
 	return collect(ctx, c.read, scanPending, selectPending+"WHERE d.subscription_id = ? AND d.state = 'pending' ORDER BY d.message_seq LIMIT ?", id, limit)
 }
 
-const selectPending = `
-	SELECT m.id, m.fingerprint, m.name, m.description, p.name, m.published_at, coalesce(d.last_fetched, 0), b.key
+const pendingColumns = "m.id, m.fingerprint, m.name, m.description, p.name, m.published_at, coalesce(d.last_fetched, 0), b.key"
+
+const selectPending = "SELECT " + pendingColumns + `
 	FROM deliveries d JOIN messages m ON m.seq = d.message_seq
 	JOIN publishers p ON p.id = m.publisher_id JOIN blobs b ON b.fingerprint = m.fingerprint
 	`
 
-func scanPending(rows *sql.Rows) (p catalogue.Pending, err error) {
+func scanPending(rows *sql.Rows) (catalogue.Pending, error) { return scanPendingAfter(rows) }
+
+// scanPendingAfter reads the pendingColumns, and whatever comes before them.
+func scanPendingAfter(rows *sql.Rows, before ...any) (p catalogue.Pending, err error) {
 	var fp string
 	var published, fetched int64
-	if err := rows.Scan(&p.Message, &fp, &p.Name, &p.Description, &p.Publisher, &published, &fetched, &p.Content); err != nil {
+	if err := rows.Scan(append(before, &p.Message, &fp, &p.Name, &p.Description, &p.Publisher, &published, &fetched, &p.Content)...); err != nil {
 		return p, err
 	}
 	p.Published = time.UnixMilli(published)
@@ -446,6 +457,19 @@ func scanPending(rows *sql.Rows) (p catalogue.Pending, err error) {
 	}
 	p.Fingerprint, err = model.ParseFingerprint(fp)
 	return p, err
+}
+
+// findCollectable is findDelivery for a subscription that is not a queue.
+func findCollectable(ctx context.Context, tx *sql.Tx, subscription int64, message string) (seq int64, state, fp string, err error) {
+	queue, err := isQueue(ctx, tx, subscription)
+	if err != nil {
+		return 0, "", "", err
+	}
+	seq, state, fp, err = findDelivery(ctx, tx, subscription, message)
+	if err == nil && (queue || state == "claimed") {
+		err = model.ErrClaimFirst
+	}
+	return seq, state, fp, err
 }
 
 // findDelivery finds what a subscription was sent.
@@ -467,7 +491,7 @@ func (c *Catalogue) Fetch(ctx context.Context, by model.AccountRef, s model.Subs
 		if err != nil {
 			return err
 		}
-		seq, state, _, err := findDelivery(ctx, tx, id, message)
+		seq, state, _, err := findCollectable(ctx, tx, id, message)
 		if err != nil {
 			return err
 		} else if state != "pending" && state != "acknowledged" {
@@ -497,7 +521,7 @@ func (c *Catalogue) Acknowledge(ctx context.Context, by model.AccountRef, s mode
 		if err != nil {
 			return err
 		}
-		seq, state, actual, err := findDelivery(ctx, tx, id, message)
+		seq, state, actual, err := findCollectable(ctx, tx, id, message)
 		switch {
 		case err != nil:
 			return err

@@ -296,6 +296,7 @@ type publisherInput struct {
 type subscriptionInput struct {
 	aboutInput
 	Depends  string   `json:"depends"`
+	Queue    bool     `json:"queue"`
 	Accounts []string `json:"accounts"`
 }
 
@@ -476,7 +477,7 @@ func (s *Server) publishers() kind[catalogue.Publisher, publisherInput] {
 func (s *Server) subscriptions() kind[catalogue.Subscription, subscriptionInput] {
 	c := s.Storage.Catalogue
 	input := func(p catalogue.Subscription) subscriptionInput {
-		return subscriptionInput{aboutOf(p.Subscription, p.About), p.Depends, names(p.Accounts)}
+		return subscriptionInput{aboutOf(p.Subscription, p.About), p.Depends, p.Queue, names(p.Accounts)}
 	}
 	return kind[catalogue.Subscription, subscriptionInput]{
 		what: "subscription",
@@ -494,15 +495,16 @@ func (s *Server) subscriptions() kind[catalogue.Subscription, subscriptionInput]
 			return struct {
 				subscriptionInput
 				Channel         string  `json:"channel"`
+				ClaimedMessages int64   `json:"claimed_messages"`
 				PendingMessages int64   `json:"pending_messages"`
 				PendingBytes    int64   `json:"pending_bytes"`
 				OldestPending   *string `json:"oldest_pending"`
 				createdJSON
-			}{input(p), p.ChannelRef.String(), p.Backlog.Messages, p.Backlog.Bytes, stampOrNull(p.Backlog.Oldest), origin(p.Created)}
+			}{input(p), p.ChannelRef.String(), p.Backlog.Claimed, p.Backlog.Messages, p.Backlog.Bytes, stampOrNull(p.Backlog.Oldest), origin(p.Created)}
 		},
 		set: func(r *http.Request, p *catalogue.Subscription, in subscriptionInput) (err error) {
 			p.SubscriptionRef = model.SubscriptionRef{ChannelRef: pathChannel(r), Subscription: in.Name}
-			p.About, p.Depends = in.about(), in.Depends
+			p.About, p.Depends, p.Queue = in.about(), in.Depends, in.Queue
 			p.Accounts, err = accounts(in.Accounts)
 			return err
 		},

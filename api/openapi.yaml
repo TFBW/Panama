@@ -1,8 +1,8 @@
-# Panama API description, draft 7. See docs/SPEC.md for behaviour.
+# Panama API description, draft 8. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.7
+  version: 1.0.0-draft.8
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -18,7 +18,7 @@ info:
 
     **Formats:** transfer and utility operations answer in plain text unless asked for JSON with `Accept`. Management operations use JSON. File content is always a download.
 
-    **Ports:** the management port offers everything. The transfer port offers only the staging, collection and utility operations, `/v1/~`, and `/v1/~/credentials`.
+    **Ports:** the management port offers everything. The transfer port offers only the staging, collection, work and utility operations, `/v1/~`, and `/v1/~/credentials`.
 
     **Requests made by other web sites**, as a browser reports them, get `403` from anything that would change something.
 
@@ -294,16 +294,6 @@ paths:
       x-panama-role: subscriber
       parameters:
       - $ref: '#/components/parameters/wait'
-      - name: state
-        in: query
-        required: false
-        description: On a queue, `claimed` lists work items that are not finished, whoever has them.
-        schema:
-          type: string
-          enum:
-          - pending
-          - claimed
-          default: pending
       responses:
         '200':
           description: Pending messages, oldest first, at most 1,000
@@ -330,6 +320,7 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+      description: On a queue, these are the messages that nobody has claimed.
   /v1/{group}/{channel}/subscriptions/{subscription}/messages/{message}/content:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -438,7 +429,7 @@ paths:
       summary: Claim the oldest message in a queue
       tags:
       - Work
-      x-panama-stage: 4
+      x-panama-stage: 1
       x-panama-role: subscriber
       parameters:
       - $ref: '#/components/parameters/wait'
@@ -455,12 +446,15 @@ paths:
             text/plain:
               schema:
                 type: string
-              example: '{item ID}\t{group}/{channel}/{subscription}\t{message ID}\t{fingerprint}\t{time claimed}\t{worker}\t{name}'
+              example: "{item ID}\t{group}/{channel}/{subscription}\t{message ID}\t{fingerprint}\t{time claimed}\t\
+                {account}\t{worker, or -}\t{name}"
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkItem'
         '204':
           description: Nothing available
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -471,6 +465,39 @@ paths:
           $ref: '#/components/responses/Conflict'
       description: Moves the message to your work area, so that nobody else can have it. If you lose the reply,
         look there.
+  /v1/{group}/{channel}/subscriptions/{subscription}/work:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_subscription'
+    get:
+      operationId: listClaimed
+      summary: See who has claimed what
+      tags:
+      - Work
+      x-panama-stage: 1
+      x-panama-role: subscriber, or channel manager
+      description: Everything claimed and not finished, whoever has it.
+      responses:
+        '200':
+          description: Work items, oldest claim first, at most 1,000
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: "{item ID}\t{group}/{channel}/{subscription}\t{message ID}\t{fingerprint}\t{time claimed}\t\
+                {account}\t{worker, or -}\t{name}"
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WorkItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /v1/{group}/{channel}/subscriptions/{subscription}/messages/{message}/requeue:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -482,13 +509,13 @@ paths:
       summary: Queue a message again
       tags:
       - Work
-      x-panama-stage: 4
+      x-panama-stage: 1
       x-panama-role: subscriber, or channel manager
       description: Works on claimed messages and finished ones, while the content is kept. Any existing work item
         for it is removed.
       responses:
         '204':
-          description: First in the queue
+          description: Back in its original place, which is normally the front
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -505,16 +532,17 @@ paths:
       summary: List your work area
       tags:
       - Work
-      x-panama-stage: 4
+      x-panama-stage: 1
       x-panama-role: any account
       responses:
         '200':
-          description: Work items, oldest first
+          description: Work items, oldest claim first, at most 1,000
           content:
             text/plain:
               schema:
                 type: string
-              example: '{item ID}\t{group}/{channel}/{subscription}\t{message ID}\t{fingerprint}\t{time claimed}\t{worker}\t{name}'
+              example: "{item ID}\t{group}/{channel}/{subscription}\t{message ID}\t{fingerprint}\t{time claimed}\t\
+                {account}\t{worker, or -}\t{name}"
             application/json:
               schema:
                 type: array
@@ -530,7 +558,7 @@ paths:
       summary: 'Delete a work item: the work is done'
       tags:
       - Work
-      x-panama-stage: 4
+      x-panama-stage: 1
       x-panama-role: the account that claimed it
       parameters:
       - name: fingerprint
@@ -550,6 +578,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+      description: Safe to repeat. `404` means that it was never yours, or has been queued again and is no longer
+        yours.
   /v1/~/work/{item}/content:
     parameters:
     - $ref: '#/components/parameters/path_item'
@@ -558,7 +588,7 @@ paths:
       summary: Fetch the file of a work item
       tags:
       - Work
-      x-panama-stage: 4
+      x-panama-stage: 1
       x-panama-role: the account that claimed it
       responses:
         '200':
@@ -577,6 +607,8 @@ paths:
                 format: binary
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '410':
@@ -2615,11 +2647,6 @@ paths:
       responses:
         '200':
           description: Settings
-          headers:
-            ETag:
-              description: Version of this record, for `If-Match`.
-              schema:
-                type: string
           content:
             application/json:
               schema:
@@ -2628,45 +2655,7 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
-    patch:
-      operationId: updateSettings
-      summary: Change server settings
-      tags:
-      - Server
-      x-panama-stage: 2
-      x-panama-role: administrator
-      parameters:
-      - $ref: '#/components/parameters/if_match'
-      requestBody:
-        required: true
-        content:
-          application/merge-patch+json:
-            schema:
-              type: object
-      responses:
-        '200':
-          description: Updated
-          headers:
-            ETag:
-              description: Version of this record, for `If-Match`.
-              schema:
-                type: string
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Settings'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '412':
-          $ref: '#/components/responses/Stale'
-        '422':
-          $ref: '#/components/responses/Unprocessable'
-        '428':
-          $ref: '#/components/responses/PreconditionRequired'
+      description: They are set in the configuration file, on the server.
   /v1/-/administrators:
     get:
       operationId: listAdministrators
@@ -3155,6 +3144,7 @@ components:
           type: string
           enum:
           - pending
+          - claimed
           - acknowledged
           - missed
           - cancelled
@@ -3522,7 +3512,6 @@ components:
           type: boolean
           description: Subscribers compete, and each message goes to only one
           default: false
-          x-panama-stage: 4
         review_by:
           type:
           - string
@@ -3541,6 +3530,8 @@ components:
       - pending_bytes
       - created
       - created_by
+      - queue
+      - claimed_messages
       properties:
         name:
           $ref: '#/components/schemas/Name'
@@ -3568,7 +3559,6 @@ components:
           type: boolean
           description: Subscribers compete, and each message goes to only one
           default: false
-          x-panama-stage: 4
         review_by:
           type:
           - string
@@ -3631,7 +3621,6 @@ components:
         claimed_messages:
           type: integer
           description: Claimed and not finished. Included in `pending_messages`.
-          x-panama-stage: 4
     GroupInput:
       type: object
       required:

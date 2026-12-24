@@ -73,6 +73,13 @@ func (s *Server) Handler(port Port) http.Handler {
 	handle(channel, "GET "+subscription+"/messages/{message}/content", s.fetch)
 	handle(channel, "POST "+subscription+"/messages/{message}/ack", s.acknowledge)
 
+	handle(channel, "POST "+subscription+"/claim", s.claim)
+	handle(channel, "GET "+subscription+"/work", s.listClaimed)
+	handle(channel, "POST "+subscription+"/messages/{message}/requeue", s.requeue)
+	handle(self, "GET /v1/~/work", s.listWork)
+	handle(self, "GET /v1/~/work/{item}/content", s.fetchWork)
+	handle(self, "DELETE /v1/~/work/{item}", s.finishWork)
+
 	on(self)("GET /v1/~", s.whoAmI)
 	anyone := func(h accountHandler) accountHandler { return h }
 	s.credentials(on(self), "/v1/~/credentials", anyone, myself)
@@ -237,6 +244,8 @@ func explain(err error) (int, problem) {
 		{model.ErrNotSubscriber, http.StatusForbidden, "not_subscriber"},
 		{model.ErrAmbiguousPublisher, http.StatusBadRequest, "ambiguous_publisher"},
 		{model.ErrPublishedDifferently, http.StatusConflict, "published_differently"},
+		{model.ErrNotQueue, http.StatusConflict, "not_a_queue"},
+		{model.ErrClaimFirst, http.StatusConflict, "claim_first"},
 		{model.ErrSettled, http.StatusGone, "gone"},
 	} {
 		if errors.Is(err, c.err) {

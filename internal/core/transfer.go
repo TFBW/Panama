@@ -164,28 +164,37 @@ func (s *Storage) Publish(ctx context.Context, by model.AccountRef, fp model.Fin
 	return p, err
 }
 
-// Pending lists what a subscription is owed. If there is nothing, it waits
-// until something arrives, the time is up, or stop is closed.
-func (s *Storage) Pending(ctx context.Context, by model.AccountRef, sub model.SubscriptionRef, limit int, wait time.Duration, stop <-chan struct{}) ([]catalogue.Pending, error) {
+// await calls look until it finds something or fails, the time is up, or stop
+// is closed. It looks again whenever something arrives.
+func (s *Storage) await(ctx context.Context, wait time.Duration, stop <-chan struct{}, look func() (found bool, err error)) error {
 	timeout := time.NewTimer(wait)
 	defer timeout.Stop()
 	for {
 		// Start listening before looking, so as to miss nothing in between.
 		arrived := s.arrivals.next()
-		ps, err := s.Catalogue.Pending(ctx, by, sub, limit)
-		if len(ps) > 0 || err != nil || wait <= 0 {
-			return ps, err
+		if found, err := look(); found || err != nil || wait <= 0 {
+			return err
 		}
 		select {
 		case <-arrived:
 		case <-timeout.C:
-			return nil, nil
+			return nil
 		case <-stop:
-			return nil, nil
+			return nil
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return ctx.Err()
 		}
 	}
+}
+
+// Pending lists what a subscription is owed. If there is nothing, it waits
+// until something arrives, the time is up, or stop is closed.
+func (s *Storage) Pending(ctx context.Context, by model.AccountRef, sub model.SubscriptionRef, limit int, wait time.Duration, stop <-chan struct{}) (ps []catalogue.Pending, err error) {
+	err = s.await(ctx, wait, stop, func() (bool, error) {
+		ps, err = s.Catalogue.Pending(ctx, by, sub, limit)
+		return len(ps) > 0, err
+	})
+	return ps, err
 }
 
 // Fetch opens the content of a message, and records that it was fetched. The
@@ -195,13 +204,18 @@ func (s *Storage) Fetch(ctx context.Context, by model.AccountRef, sub model.Subs
 	if err != nil {
 		return p, nil, err
 	}
+	f, err := s.open(ctx, p)
+	return p, f, err
+}
+
+func (s *Storage) open(ctx context.Context, p catalogue.Pending) (io.ReadSeekCloser, error) {
 	f, err := s.Content.Open(ctx, p.Content)
 	if err != nil {
 		// The catalogue never refers to content that does not exist, so this is
 		// damage, and must not look like an ordinary "not found".
-		return p, nil, fmt.Errorf("content of message %s is missing: %v", message, err)
+		return nil, fmt.Errorf("content of message %s is missing: %v", p.Message, err)
 	}
-	return p, f, nil
+	return f, nil
 }
 
 // Acknowledge records that a message was safely received.

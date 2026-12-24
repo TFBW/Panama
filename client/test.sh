@@ -83,6 +83,54 @@ for shell in ${SHELLS:-sh}; do
   [ -z "$(panama list $channel/billing)" ] || fail "$shell: owed again after a crash"
   echo "ok: $shell (resumed after $held bytes)"
 done
+
+# Six workers share a queue of forty jobs. The first job claimed is abandoned,
+# as if its worker had died, and the server is killed while the rest work.
+cat >"$dir/queue.yaml" <<EOF
+groups:
+  isp-ops:
+    channels:
+      frobnicator-logs:
+        subscriptions:
+          jobs: {purpose: Testing, team: Tests, queue: true, accounts: [billing/loader]}
+EOF
+as admin2
+manage apply "$dir/queue.yaml" >"$dir/ignored"
+as site1
+i=0; while [ $i -lt 40 ]; do i=$((i + 1)); echo "job $i" >"$dir/job-$i"; client/panama.sh send "$dir/job-$i" $channel >"$dir/ignored"; done
+as loader
+lost=$(client/panama.sh claim $channel/jobs 0 doomed)
+mkdir "$dir/out"
+worker() {
+  while :; do
+    if ! line=$(client/panama.sh claim $channel/jobs 2 "$1" 2>"$dir/ignored.$1"); then
+      # The reply may have been lost, so look in the work area.
+      sleep 0.5
+      line=$(client/panama.sh work 2>"$dir/ignored.$1" | awk -F '\t' -v w="$1" '$7 == w' | head -n 1) || :
+      [ -n "$line" ] || continue
+    fi
+    [ -n "$line" ] || return 0
+    item=$(echo "$line" | cut -f1)
+    until client/panama.sh get "$item" "$dir/$1.job" >"$dir/ignored.$1" 2>&1; do sleep 0.2; done
+    sleep 0.1
+    echo "$1" >>"$dir/out/$(sed 's/ /-/' "$dir/$1.job")"
+    until client/panama.sh done "$item" 2>"$dir/ignored.$1"; do sleep 0.2; done
+  done
+}
+workers=
+for w in w1 w2 w3 w4 w5 w6; do worker $w & workers="$workers $!"; done
+sleep 0.7
+stop -KILL
+start
+for w in $workers; do wait "$w" || fail "a worker failed"; done
+[ "$(ls "$dir/out" | wc -l)" -eq 39 ] || fail "$(ls "$dir/out" | wc -l) of 39 jobs were done"
+[ "$(cat "$dir"/out/* | wc -l)" -eq 39 ] || fail "some jobs were done twice"
+[ "$(client/panama.sh working $channel/jobs)" = "$lost" ] || fail "the abandoned job is not the only one left"
+client/panama.sh requeue $channel/jobs "$(echo "$lost" | cut -f3)"
+if client/panama.sh done "$(echo "$lost" | cut -f1)" 2>"$dir/ignored"; then fail "a job that was taken away could be finished"; fi
+worker w1
+[ "$(cat "$dir"/out/* | wc -l)" -eq 40 ] && [ -z "$(client/panama.sh work)" ] || fail "the abandoned job was not done"
+echo "ok: queue, shared by $(cat "$dir"/out/* | sort -u | wc -l) workers"
 stop
 grep -q "level=ERROR" "$dir/log" && fail "errors were logged"
 ! grep -q "panama_" "$dir/log" || fail "a secret was logged"

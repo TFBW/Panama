@@ -107,6 +107,10 @@ func Run(t *testing.T, open func(t *testing.T) catalogue.Catalogue) {
 		{"SecretList", secretList},
 		{"Disabled", disabled},
 		{"Backlog", backlog},
+		{"Queue", queue},
+		{"Requeue", requeue},
+		{"QueueOrNot", queueOrNot},
+		{"ConcurrentClaims", concurrentClaims},
 		{"Refusals", refusals},
 		{"Secrets", secrets},
 		{"IsPublisher", isPublisher},
@@ -190,7 +194,7 @@ func publish(t *testing.T, c catalogue.Catalogue, r catalogue.PublishRequest) []
 }
 
 // collector is the account allowed to collect from each subscription.
-var collector = map[model.SubscriptionRef]model.AccountRef{logsArchive: site2, logsBilling: loader, auditArchive: site2, usageLoad: loader}
+var collector = map[model.SubscriptionRef]model.AccountRef{logsArchive: site2, logsBilling: loader, auditArchive: site2, usageLoad: loader, jobs: loader}
 
 func pending(t *testing.T, c catalogue.Catalogue, s model.SubscriptionRef) []catalogue.Pending {
 	t.Helper()

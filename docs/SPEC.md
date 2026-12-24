@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 14, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 15, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -215,11 +215,12 @@ This is simpler for `curl` than the draft IETF resumable upload standard, which 
 | State | Meaning |
 |---|---|
 | **Pending** | Owed to the subscription and not yet acknowledged |
+| **Claimed** | In a queue: in somebody's work area, not finished (6.2). Still counts as owed |
 | **Acknowledged** | The client confirmed receipt with the correct hash |
 | **Missed** | Retention expired before acknowledgement |
 | **Cancelled** | The subscription ended, or the message was withdrawn, first |
 
-Only pending deliveries change state. First and latest fetch times are recorded alongside, so "fetched but never acknowledged" is distinguishable from "never fetched".
+Only pending and claimed deliveries change state, except that finished work can be queued again. First and latest fetch times are recorded alongside, so "fetched but never acknowledged" is distinguishable from "never fetched".
 
 Delivery is **at least once**. A client that fails between saving a file and acknowledging it will be offered it again.
 
@@ -368,17 +369,22 @@ The usual workflow is **claim, work, delete. [Agreed]** Claiming moves the messa
 | List the work area | `GET /v1/~/work` | `200`, all work items, oldest first |
 | Fetch the file | `GET /v1/~/work/{item}/content` | `200`, or `206` for a range |
 | Delete it: the work is done | `DELETE /v1/~/work/{item}` | `204` |
-| See who has what | `GET {subscription}/messages?state=claimed` | `200` |
-| Queue a message again | `POST {subscription}/messages/{id}/requeue` | `204`, and it is first in the queue |
+| See who has what | `GET {subscription}/work` | `200`, all unfinished work items, whoever has them |
+| Queue a message again | `POST {subscription}/messages/{id}/requeue` | `204`, and it is back in its original place, normally the front |
 
 - Each claim makes a new work item with its own ID. If a message is queued again, the old item is gone, and its former owner gets `404`. A worker that was slow, not dead, thus learns that the job is no longer its own.
 - A worker that loses the reply to a claim need not guess what happened. It looks in its work area.
 - Many workers may share one account, so a render node needs no enrolment of its own. Each can add `?worker={name}` when claiming. This is only a label, to show which machine has what.
 - Deleting may include `?fingerprint=`, which is then checked as for an acknowledgement.
+- Deleting is safe to repeat, so a worker that loses the reply can ask again. `404` therefore always means that the job is not, or no longer, its own.
+- An account that stops being a subscriber can no longer fetch what it had claimed, but can still delete it.
+- Listing, fetching and acknowledging directly from a queue are for unclaimed messages: they can be listed, but must be claimed before anything else.
+- If a subscription stops being a queue, work already claimed stays claimed until it is deleted or queued again.
+- Claims are kept as a record of who had what, and when, after the work is finished.
 
 **When a worker dies, its unfinished work is still in the work area,** because it never reached the last step. **[Agreed]** Panama cannot tell a dead worker from a slow one, so it does not try to recover. That is for whatever runs the workers, which can see what is claimed, by which worker and since when, and queue it again. Any subscriber to the queue may do so, and so may a channel manager.
 
-**Panama's part is to keep the file,** so that it never has to be uploaded again. **[Agreed]** A claimed file is kept for the channel's full age limit, counted from the claim. Even finished work can be queued again for as long as the file is still kept (4.6).
+**Panama's part is to keep the file,** so that it never has to be uploaded again. **[Agreed]** A claimed file will be kept for the channel's full age limit, counted from the claim, once there are limits (stage 2). Until then nothing published is ever deleted. Even finished work can be queued again for as long as the file is still kept (4.6).
 
 Unfinished work counts as pending, so forgotten work makes a subscription late in the usual way (5.1).
 
@@ -596,7 +602,7 @@ Panama must be fully usable without a certificate. No core UI function may depen
 
 `panama init` writes `panama.yaml`, with every setting explained, into the data directory. It covers what belongs to the machine (addresses, trusted networks, free space) and the server's limits. A misspelt setting stops the server from starting. Changes need a restart.
 
-**To be settled in stage 2:** the API description also has `/v1/-/settings`, which would give each setting two sources of truth.
+The file is the only place to change settings; `/v1/-/settings` will show them. If changing one of them through the API becomes important, the database will be able to override the file. **[Agreed]**
 
 ## 10. Metrics
 
@@ -652,15 +658,16 @@ All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metri
 
 Each stage is usable, tested, and small enough to review. Scenario B leads, being closest to the original problem.
 
-1. **One flow, end to end.** Too large to review at once, so in five parts:
+1. **One flow, end to end.** Too large to review at once, so in six parts:
    1. Catalogue and content store, with crash safety and their shared test suites. *Done.*
    2. Staging, resume and publish, with Basic authentication. *Done.*
    3. List, fetch and acknowledge, including waiting for something to list. *Done.*
    4. The part of the management API that creates groups, channels, publishers, subscriptions and accounts, with `panama init`, `panama apply`, a configuration file, staging quotas and the utility functions. *Done.*
-   5. HTTPS and client certificates
+   5. Work queues: claiming, work areas and queueing again. *Done.*
+   6. HTTPS and client certificates
 2. **Visibility:** the full record, notes, naming policies, retention, withdrawal, integrity scan, health, overdue publishers, metrics, the event feed and the rest of the management API.
 3. **Browser UI:** sign-in, roles, records and the follow-up page. *Scenarios B and D are now served.*
-4. **Work queues:** claiming, work areas, queueing again, and stated identity. *Scenario C.*
+4. **Stated identity,** for networks that are themselves the security. *Scenario C.*
 5. **Public access:** public channels, private groups and abuse limits. *Scenario A, last because it carries the most risk.*
 
 ## 12. Tentative decisions

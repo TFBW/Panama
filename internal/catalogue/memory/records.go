@@ -385,6 +385,9 @@ func (s subscription) withBacklog() catalogue.Subscription {
 				b.Oldest = d.m.at
 			}
 			out.Backlog.Messages++
+			if d.current() != nil {
+				out.Backlog.Claimed++
+			}
 			out.Backlog.Bytes += d.m.fp.Length
 		}
 	}
