@@ -27,7 +27,8 @@ func (s *Storage) NewSecret(ctx context.Context, a model.AccountRef, title, by s
 	})
 }
 
-// Authenticate checks an account's secret. It fails with model.ErrBadSecret.
-func (s *Storage) Authenticate(ctx context.Context, a model.AccountRef, secret string) error {
+// Authenticate returns the account that a secret belongs to. It fails with
+// model.ErrBadSecret if it is not the one named.
+func (s *Storage) Authenticate(ctx context.Context, a model.AccountRef, secret string) (catalogue.Account, error) {
 	return s.Catalogue.Authenticate(ctx, a, sha256.Sum256([]byte(secret)))
 }

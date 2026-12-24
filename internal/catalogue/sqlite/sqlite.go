@@ -79,11 +79,17 @@ func (c *Catalogue) migrate(ctx context.Context) error {
 		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 			return err
 		}
-		if version > len(migrations) {
-			return fmt.Errorf("the database is from a newer version of Panama (schema %d; this version knows %d)", version, len(migrations))
+		if version == 0 {
+			version = baseline - 1 // a new database
+		} else if version < baseline {
+			return errors.New("the database was made by an early prototype of Panama, and cannot be brought up to date; start again with a new directory")
 		}
-		for ; version < len(migrations); version++ {
-			if _, err := tx.ExecContext(ctx, migrations[version]); err != nil {
+		latest := baseline - 1 + len(migrations)
+		if version > latest {
+			return fmt.Errorf("the database is from a newer version of Panama (schema %d; this version knows %d)", version, latest)
+		}
+		for ; version < latest; version++ {
+			if _, err := tx.ExecContext(ctx, migrations[version-baseline+1]); err != nil {
 				return fmt.Errorf("updating database to schema %d: %w", version+1, err)
 			}
 		}
@@ -146,124 +152,6 @@ func insert(ctx context.Context, tx *sql.Tx, what string, query string, args ...
 		return 0, err
 	}
 	return res.LastInsertId()
-}
-
-func (c *Catalogue) CreateGroup(ctx context.Context, g catalogue.Group) error {
-	if err := g.Check(); err != nil {
-		return err
-	}
-	return c.change(ctx, func(tx *sql.Tx) error {
-		_, err := insert(ctx, tx, "group "+g.Name,
-			"INSERT INTO groups (name, title, created_at, created_by) VALUES (?, ?, ?, ?)",
-			g.Name, g.Title, g.Created.At.UnixMilli(), g.Created.By)
-		return err
-	})
-}
-
-func (c *Catalogue) CreateAccount(ctx context.Context, a catalogue.Account) error {
-	if err := a.Check(); err != nil {
-		return err
-	}
-	return c.change(ctx, func(tx *sql.Tx) error {
-		group, err := findGroup(ctx, tx, a.Group)
-		if err != nil {
-			return err
-		}
-		_, err = insert(ctx, tx, "account "+a.String(),
-			"INSERT INTO accounts (group_id, name, title, created_at, created_by) VALUES (?, ?, ?, ?, ?)",
-			group, a.Account, a.Title, a.Created.At.UnixMilli(), a.Created.By)
-		return err
-	})
-}
-
-func (c *Catalogue) CreateChannel(ctx context.Context, ch catalogue.Channel) error {
-	if err := ch.Check(); err != nil {
-		return err
-	}
-	return c.change(ctx, func(tx *sql.Tx) error {
-		group, err := findGroup(ctx, tx, ch.Group)
-		if err != nil {
-			return err
-		}
-		_, err = insert(ctx, tx, "channel "+ch.String(),
-			`INSERT INTO channels (group_id, name, title, purpose, team, contact, created_at, created_by)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			group, ch.Channel, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Created.At.UnixMilli(), ch.Created.By)
-		return err
-	})
-}
-
-func (c *Catalogue) CreatePublisher(ctx context.Context, p catalogue.Publisher) error {
-	if err := p.Check(); err != nil {
-		return err
-	}
-	return c.createRelation(ctx, "publisher", p.ChannelRef, p.Publisher, "publisher "+p.String(), p.About, p.Accounts, p.Created)
-}
-
-func (c *Catalogue) CreateSubscription(ctx context.Context, s catalogue.Subscription) error {
-	if err := s.Check(); err != nil {
-		return err
-	}
-	return c.createRelation(ctx, "subscription", s.ChannelRef, s.Subscription, "subscription "+s.String(), s.About, s.Accounts, s.Created)
-}
-
-func (c *Catalogue) CreateSecret(ctx context.Context, s catalogue.Secret) error {
-	return c.change(ctx, func(tx *sql.Tx) error {
-		account, err := findAccount(ctx, tx, s.Account)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO secrets (id, account_id, title, hash, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)",
-			s.ID, account, s.Title, s.Hash[:], s.Created.At.UnixMilli(), s.Created.By)
-		return err
-	})
-}
-
-func (c *Catalogue) Authenticate(ctx context.Context, a model.AccountRef, hash [32]byte) error {
-	var ok bool
-	err := c.read.QueryRowContext(ctx, `
-		SELECT EXISTS (SELECT 1 FROM secrets s JOIN accounts a ON a.id = s.account_id JOIN groups g ON g.id = a.group_id
-		WHERE g.name = ? AND a.name = ? AND s.hash = ?)`, a.Group, a.Account, hash[:]).Scan(&ok)
-	if err == nil && !ok {
-		err = model.ErrBadSecret
-	}
-	return err
-}
-
-func (c *Catalogue) IsPublisher(ctx context.Context, a model.AccountRef) (ok bool, err error) {
-	account, err := findAccount(ctx, c.read, a)
-	if err != nil {
-		return false, err
-	}
-	err = c.read.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM publisher_accounts WHERE account_id = ?)", account).Scan(&ok)
-	return ok, err
-}
-
-// createRelation adds a publisher or a subscription, whose tables are alike.
-func (c *Catalogue) createRelation(ctx context.Context, kind string, ch model.ChannelRef, name, what string, a catalogue.About, accounts []model.AccountRef, by catalogue.Created) error {
-	return c.change(ctx, func(tx *sql.Tx) error {
-		channel, err := findChannel(ctx, tx, ch)
-		if err != nil {
-			return err
-		}
-		id, err := insert(ctx, tx, what,
-			"INSERT INTO "+kind+`s (channel_id, name, title, purpose, team, contact, created_at, created_by)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			channel, name, a.Title, a.Purpose, a.Team, a.Contact, by.At.UnixMilli(), by.By)
-		if err != nil {
-			return err
-		}
-		for _, r := range accounts {
-			account, err := findAccount(ctx, tx, r)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO "+kind+"_accounts VALUES (?, ?)", id, account); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 }
 
 func (c *Catalogue) Stage(ctx context.Context, r catalogue.StageRequest, key content.Key) (surplus content.Key, err error) {
@@ -440,9 +328,9 @@ func (c *Catalogue) Publish(ctx context.Context, r catalogue.PublishRequest) (p 
 			}
 			id := catalogue.NewID(r.At)
 			res, err := tx.ExecContext(ctx,
-				`INSERT INTO messages (id, channel_id, publisher_id, account_id, staging_id, fingerprint, name, description, uploaded, published_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				id, channel, publisher, account, staging, fp, name, r.Description, uploaded, r.At.UnixMilli())
+				`INSERT INTO messages (id, channel_id, publisher_id, account_id, staging_id, fingerprint, length, name, description, uploaded, published_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				id, channel, publisher, account, staging, fp, r.Fingerprint.Length, name, r.Description, uploaded, r.At.UnixMilli())
 			if err != nil {
 				return err
 			}

@@ -45,23 +45,18 @@ type delivery struct {
 }
 
 type subscription struct {
-	accounts   []model.AccountRef
+	catalogue.Subscription
 	deliveries []*delivery
-}
-
-type secret struct {
-	account model.AccountRef
-	hash    [32]byte
 }
 
 // Catalogue is a catalogue.Catalogue.
 type Catalogue struct {
 	mu            sync.Mutex
-	groups        map[string]bool
-	accounts      map[model.AccountRef]bool
-	secrets       map[secret]bool
-	channels      map[model.ChannelRef]bool
-	publishers    map[model.PublisherRef][]model.AccountRef
+	groups        map[string]*catalogue.Group
+	accounts      map[model.AccountRef]*catalogue.Account
+	secrets       []catalogue.Secret
+	channels      map[model.ChannelRef]*catalogue.Channel
+	publishers    map[model.PublisherRef]*catalogue.Publisher
 	subscriptions map[model.SubscriptionRef]*subscription
 	blobs         map[model.Fingerprint]content.Key
 	staging       map[stagingID]*staged
@@ -74,11 +69,10 @@ var _ catalogue.Catalogue = (*Catalogue)(nil)
 // New returns an empty catalogue.
 func New() *Catalogue {
 	return &Catalogue{
-		groups:        map[string]bool{},
-		accounts:      map[model.AccountRef]bool{},
-		secrets:       map[secret]bool{},
-		channels:      map[model.ChannelRef]bool{},
-		publishers:    map[model.PublisherRef][]model.AccountRef{},
+		groups:        map[string]*catalogue.Group{},
+		accounts:      map[model.AccountRef]*catalogue.Account{},
+		channels:      map[model.ChannelRef]*catalogue.Channel{},
+		publishers:    map[model.PublisherRef]*catalogue.Publisher{},
 		subscriptions: map[model.SubscriptionRef]*subscription{},
 		blobs:         map[model.Fingerprint]content.Key{},
 		staging:       map[stagingID]*staged{},
@@ -94,108 +88,6 @@ func need(ok bool, what string, name any) error {
 		return fmt.Errorf("%w: %s %s", model.ErrNotFound, what, name)
 	}
 	return nil
-}
-
-func add[K comparable, V any](m map[K]V, k K, v V) error {
-	if _, ok := m[k]; ok {
-		return fmt.Errorf("%w: %v", model.ErrExists, k)
-	}
-	m[k] = v
-	return nil
-}
-
-func (c *Catalogue) CreateGroup(_ context.Context, g catalogue.Group) error {
-	if err := g.Check(); err != nil {
-		return err
-	}
-	defer c.lock()()
-	return add(c.groups, g.Name, true)
-}
-
-func (c *Catalogue) CreateAccount(_ context.Context, a catalogue.Account) error {
-	if err := a.Check(); err != nil {
-		return err
-	}
-	defer c.lock()()
-	if err := need(c.groups[a.Group], "group", a.Group); err != nil {
-		return err
-	}
-	return add(c.accounts, a.AccountRef, true)
-}
-
-func (c *Catalogue) CreateChannel(_ context.Context, ch catalogue.Channel) error {
-	if err := ch.Check(); err != nil {
-		return err
-	}
-	defer c.lock()()
-	if err := need(c.groups[ch.Group], "group", ch.Group); err != nil {
-		return err
-	}
-	return add(c.channels, ch.ChannelRef, true)
-}
-
-func (c *Catalogue) checkRelation(ch model.ChannelRef, accounts []model.AccountRef) error {
-	if err := need(c.channels[ch], "channel", ch); err != nil {
-		return err
-	}
-	for _, a := range accounts {
-		if err := need(c.accounts[a], "account", a); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (c *Catalogue) CreatePublisher(_ context.Context, p catalogue.Publisher) error {
-	if err := p.Check(); err != nil {
-		return err
-	}
-	defer c.lock()()
-	if err := c.checkRelation(p.ChannelRef, p.Accounts); err != nil {
-		return err
-	}
-	return add(c.publishers, p.PublisherRef, slices.Clone(p.Accounts))
-}
-
-func (c *Catalogue) CreateSubscription(_ context.Context, s catalogue.Subscription) error {
-	if err := s.Check(); err != nil {
-		return err
-	}
-	defer c.lock()()
-	if err := c.checkRelation(s.ChannelRef, s.Accounts); err != nil {
-		return err
-	}
-	return add(c.subscriptions, s.SubscriptionRef, &subscription{accounts: slices.Clone(s.Accounts)})
-}
-
-func (c *Catalogue) CreateSecret(_ context.Context, s catalogue.Secret) error {
-	defer c.lock()()
-	if err := need(c.accounts[s.Account], "account", s.Account); err != nil {
-		return err
-	}
-	c.secrets[secret{s.Account, s.Hash}] = true
-	return nil
-}
-
-func (c *Catalogue) Authenticate(_ context.Context, a model.AccountRef, hash [32]byte) error {
-	defer c.lock()()
-	if !c.secrets[secret{a, hash}] {
-		return model.ErrBadSecret
-	}
-	return nil
-}
-
-func (c *Catalogue) IsPublisher(_ context.Context, a model.AccountRef) (bool, error) {
-	defer c.lock()()
-	if err := need(c.accounts[a], "account", a); err != nil {
-		return false, err
-	}
-	for _, accounts := range c.publishers {
-		if slices.Contains(accounts, a) {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func (c *Catalogue) stage(r catalogue.StageRequest, uploaded bool) {
@@ -219,7 +111,7 @@ func (c *Catalogue) Stage(_ context.Context, r catalogue.StageRequest, key conte
 		return "", fmt.Errorf("%w: key %q is for another file", model.ErrInvalid, key)
 	}
 	defer c.lock()()
-	if err := need(c.accounts[r.Account], "account", r.Account); err != nil {
+	if err := need(c.accounts[r.Account] != nil, "account", r.Account); err != nil {
 		return "", err
 	}
 	c.stage(r, true)
@@ -249,7 +141,7 @@ func (c *Catalogue) IsHeld(_ context.Context, a model.AccountRef, fp model.Finge
 }
 
 func (c *Catalogue) isHeld(a model.AccountRef, fp model.Fingerprint, s catalogue.Shortcut) (held, own bool, err error) {
-	if err := need(c.accounts[a], "account", a); err != nil {
+	if err := need(c.accounts[a] != nil, "account", a); err != nil {
 		return false, false, err
 	}
 	if _, ok := c.blobs[fp]; !ok {
@@ -274,7 +166,7 @@ func (c *Catalogue) isHeld(a model.AccountRef, fp model.Fingerprint, s catalogue
 
 func (c *Catalogue) Staged(_ context.Context, a model.AccountRef) ([]catalogue.StagedFile, error) {
 	defer c.lock()()
-	if err := need(c.accounts[a], "account", a); err != nil {
+	if err := need(c.accounts[a] != nil, "account", a); err != nil {
 		return nil, err
 	}
 	var ids []stagingID
@@ -294,7 +186,7 @@ func (c *Catalogue) Staged(_ context.Context, a model.AccountRef) ([]catalogue.S
 
 func (c *Catalogue) Unstage(_ context.Context, a model.AccountRef, fp model.Fingerprint) error {
 	defer c.lock()()
-	if err := need(c.accounts[a], "account", a); err != nil {
+	if err := need(c.accounts[a] != nil, "account", a); err != nil {
 		return err
 	}
 	id := stagingID{a, fp}
@@ -310,7 +202,7 @@ func (c *Catalogue) Publish(_ context.Context, r catalogue.PublishRequest) (cata
 		return catalogue.Publication{}, err
 	}
 	defer c.lock()()
-	if err := need(c.accounts[r.Account], "account", r.Account); err != nil {
+	if err := need(c.accounts[r.Account] != nil, "account", r.Account); err != nil {
 		return catalogue.Publication{}, err
 	}
 	s := c.staging[stagingID{r.Account, r.Fingerprint}]
@@ -340,12 +232,12 @@ func (c *Catalogue) Publish(_ context.Context, r catalogue.PublishRequest) (cata
 	// Work everything out before changing anything.
 	var ms []*message
 	for _, t := range r.Targets {
-		if err := need(c.channels[t.Channel], "channel", t.Channel); err != nil {
+		if err := need(c.channels[t.Channel] != nil, "channel", t.Channel); err != nil {
 			return catalogue.Publication{}, err
 		}
 		var found []model.PublisherRef
-		for p, accounts := range c.publishers {
-			if p.ChannelRef == t.Channel && (t.Publisher == "" || t.Publisher == p.Publisher) && slices.Contains(accounts, r.Account) {
+		for p, record := range c.publishers {
+			if p.ChannelRef == t.Channel && (t.Publisher == "" || t.Publisher == p.Publisher) && slices.Contains(record.Accounts, r.Account) {
 				found = append(found, p)
 			}
 		}
@@ -372,11 +264,11 @@ func (c *Catalogue) Publish(_ context.Context, r catalogue.PublishRequest) (cata
 
 func (c *Catalogue) find(by model.AccountRef, ref model.SubscriptionRef) (*subscription, error) {
 	s := c.subscriptions[ref]
-	if err := need(c.accounts[by], "account", by); err != nil {
+	if err := need(c.accounts[by] != nil, "account", by); err != nil {
 		return nil, err
 	} else if err := need(s != nil, "subscription", ref); err != nil {
 		return nil, err
-	} else if !slices.Contains(s.accounts, by) {
+	} else if !slices.Contains(s.Accounts, by) {
 		return nil, fmt.Errorf("%w: %s", model.ErrNotSubscriber, ref)
 	}
 	return s, nil

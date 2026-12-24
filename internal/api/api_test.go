@@ -66,7 +66,7 @@ func newFixture(t *testing.T) *fixture {
 	site, reader := account("isp/site"), account("billing/reader")
 	errs := []error{cat.CreateGroup(ctx, catalogue.Group{Name: "isp"}), cat.CreateGroup(ctx, catalogue.Group{Name: "billing"})}
 	for _, a := range []string{"isp/site", "isp/colleague", "billing/sender", "billing/reader"} {
-		errs = append(errs, cat.CreateAccount(ctx, catalogue.Account{AccountRef: account(a)}))
+		errs = append(errs, cat.CreateAccount(ctx, catalogue.Account{Kind: catalogue.System, AccountRef: account(a)}))
 		secret, err := f.storage.NewSecret(ctx, account(a), "", "test")
 		errs = append(errs, err)
 		f.secrets[a] = secret

@@ -1,6 +1,9 @@
 package model
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // These are the ways an operation can be refused. Implementations wrap them
 // with detail, so compare with errors.Is.
@@ -24,6 +27,12 @@ var (
 	// by a request that differs from this one.
 	ErrPublishedDifferently = errors.New("already published differently; stage it again")
 
+	// ErrStale means a record has changed since the caller read it.
+	ErrStale = errors.New("it has changed since you read it")
+
+	// ErrForbidden means the account lacks the role that something needs.
+	ErrForbidden = errors.New("not permitted")
+
 	// ErrBadSecret means the account does not exist, or the secret is not one of
 	// its own. It does not say which.
 	ErrBadSecret = errors.New("unknown account or wrong secret")
@@ -32,3 +41,25 @@ var (
 	// be acknowledged.
 	ErrSettled = errors.New("delivery is no longer pending")
 )
+
+// FieldError says which part of a record is at fault.
+type FieldError struct {
+	Field string
+	Err   error
+}
+
+func (e *FieldError) Error() string { return e.Err.Error() }
+func (e *FieldError) Unwrap() error { return e.Err }
+
+// InvalidField is a FieldError that wraps ErrInvalid.
+func InvalidField(field, format string, args ...any) error {
+	return &FieldError{field, fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, args...))}
+}
+
+// AtField notes which field an error, if there is one, is about.
+func AtField(field string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &FieldError{field, err}
+}

@@ -36,7 +36,7 @@ func setUp(c catalogue.Catalogue) error {
 	about := catalogue.About{Purpose: "Testing", Team: "Tests"}
 	errs := []error{c.CreateGroup(ctx, catalogue.Group{Name: "isp"})}
 	for _, a := range []model.AccountRef{site, other, reader} {
-		errs = append(errs, c.CreateAccount(ctx, catalogue.Account{AccountRef: a}))
+		errs = append(errs, c.CreateAccount(ctx, catalogue.Account{Kind: catalogue.System, AccountRef: a}))
 	}
 	for _, ch := range []model.ChannelRef{logs, audit} {
 		errs = append(errs,

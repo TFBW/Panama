@@ -83,6 +83,18 @@ func TestReopen(t *testing.T) {
 	}
 }
 
+func TestPrototypeDatabaseIsRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.db")
+	c := open(t, path)
+	if _, err := c.write.Exec("PRAGMA user_version = 1"); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if _, err := Open(ctx, path); err == nil || !strings.Contains(err.Error(), "early prototype") {
+		t.Errorf("Open = %v", err)
+	}
+}
+
 func TestNewerDatabaseIsRefused(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "x.db")
 	c := open(t, path)

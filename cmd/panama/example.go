@@ -42,8 +42,12 @@ func example(ctx context.Context, args []string) (err error) {
 		func() error {
 			return cat.CreateGroup(ctx, catalogue.Group{Name: loader.Group, Title: "Billing", Created: by})
 		},
-		func() error { return cat.CreateAccount(ctx, catalogue.Account{AccountRef: site, Created: by}) },
-		func() error { return cat.CreateAccount(ctx, catalogue.Account{AccountRef: loader, Created: by}) },
+		func() error {
+			return cat.CreateAccount(ctx, catalogue.Account{Kind: catalogue.System, AccountRef: site, Created: by})
+		},
+		func() error {
+			return cat.CreateAccount(ctx, catalogue.Account{Kind: catalogue.System, AccountRef: loader, Created: by})
+		},
 		func() error {
 			return cat.CreateChannel(ctx, catalogue.Channel{ChannelRef: logs, Created: by,
 				About: about("Daily logs from the frobnicators, for whoever needs them", "ISP Operations")})

@@ -114,7 +114,7 @@ func (s *Server) identify(r *http.Request) (model.AccountRef, error) {
 	if err != nil {
 		return none, bad
 	}
-	if err := s.Storage.Authenticate(r.Context(), by, secret); errors.Is(err, model.ErrBadSecret) {
+	if _, err := s.Storage.Authenticate(r.Context(), by, secret); errors.Is(err, model.ErrBadSecret) {
 		return none, bad
 	} else if err != nil {
 		return none, err

@@ -73,7 +73,7 @@ func populate(t *testing.T, c catalogue.Catalogue) {
 		errs = append(errs, c.CreateGroup(ctx, catalogue.Group{Name: g, Created: by}))
 	}
 	for _, a := range []model.AccountRef{site1, site2, loader, stranger} {
-		errs = append(errs, c.CreateAccount(ctx, catalogue.Account{AccountRef: a, Created: by}))
+		errs = append(errs, c.CreateAccount(ctx, catalogue.Account{Kind: catalogue.System, AccountRef: a, Created: by}))
 	}
 	for _, ch := range []model.ChannelRef{logs, audit, usage, quiet} {
 		errs = append(errs, c.CreateChannel(ctx, catalogue.Channel{ChannelRef: ch, About: why, Created: by}))
@@ -100,6 +100,13 @@ func Run(t *testing.T, open func(t *testing.T) catalogue.Catalogue) {
 		fn   func(*testing.T, catalogue.Catalogue)
 	}{
 		{"Names", names},
+		{"Records", records},
+		{"Lists", lists},
+		{"Updates", updates},
+		{"Roles", roles},
+		{"SecretList", secretList},
+		{"Disabled", disabled},
+		{"Backlog", backlog},
 		{"Refusals", refusals},
 		{"Secrets", secrets},
 		{"IsPublisher", isPublisher},
@@ -207,12 +214,12 @@ func wantPending(t *testing.T, c catalogue.Catalogue, s model.SubscriptionRef, m
 
 func names(t *testing.T, c catalogue.Catalogue) {
 	want(t, "group", c.CreateGroup(ctx, catalogue.Group{Name: "isp"}), model.ErrExists)
-	want(t, "account", c.CreateAccount(ctx, catalogue.Account{AccountRef: site1}), model.ErrExists)
+	want(t, "account", c.CreateAccount(ctx, catalogue.Account{Kind: catalogue.System, AccountRef: site1}), model.ErrExists)
 	want(t, "channel", c.CreateChannel(ctx, catalogue.Channel{ChannelRef: logs, About: why}), model.ErrExists)
 	want(t, "publisher", c.CreatePublisher(ctx, publisher(logs, "sites", site1)), model.ErrExists)
 	want(t, "subscription", c.CreateSubscription(ctx, subscribe(logsArchive, site1)), model.ErrExists)
 	// The same names are free elsewhere, and case matters.
-	want(t, "account in another group", c.CreateAccount(ctx, catalogue.Account{AccountRef: account("billing/site1")}), nil)
+	want(t, "account in another group", c.CreateAccount(ctx, catalogue.Account{Kind: catalogue.System, AccountRef: account("billing/site1")}), nil)
 	want(t, "channel in another group", c.CreateChannel(ctx, catalogue.Channel{ChannelRef: channel("billing/logs"), About: why}), nil)
 	want(t, "publisher on another channel", c.CreatePublisher(ctx, publisher(usage, "sites", site1)), nil)
 	want(t, "different case", c.CreateGroup(ctx, catalogue.Group{Name: "ISP"}), nil)
@@ -220,7 +227,7 @@ func names(t *testing.T, c catalogue.Catalogue) {
 
 func refusals(t *testing.T, c catalogue.Catalogue) {
 	nobody, nowhere := account("isp/nobody"), channel("isp/nowhere")
-	want(t, "account in no group", c.CreateAccount(ctx, catalogue.Account{AccountRef: account("x/y")}), model.ErrNotFound)
+	want(t, "account in no group", c.CreateAccount(ctx, catalogue.Account{Kind: catalogue.System, AccountRef: account("x/y")}), model.ErrNotFound)
 	want(t, "channel in no group", c.CreateChannel(ctx, catalogue.Channel{ChannelRef: channel("x/y"), About: why}), model.ErrNotFound)
 	want(t, "publisher on no channel", c.CreatePublisher(ctx, publisher(nowhere, "p", site1)), model.ErrNotFound)
 	want(t, "publisher for nobody", c.CreatePublisher(ctx, publisher(logs, "p", site1, nobody)), model.ErrNotFound)
@@ -745,13 +752,13 @@ func secrets(t *testing.T, c catalogue.Catalogue) {
 	h1, h2, wrong := [32]byte{1}, [32]byte{2}, [32]byte{3}
 	for i, h := range [][32]byte{h1, h2} { // two at once, so one can replace the other
 		want(t, "create", c.CreateSecret(ctx, catalogue.Secret{Account: site1, ID: fmt.Sprint(i), Hash: h, Created: by}), nil)
-		want(t, "its own secret", c.Authenticate(ctx, site1, h), nil)
+		want(t, "its own secret", authenticate(c, site1, h), nil)
 	}
-	want(t, "the first still works", c.Authenticate(ctx, site1, h1), nil)
-	want(t, "wrong secret", c.Authenticate(ctx, site1, wrong), model.ErrBadSecret)
-	want(t, "someone else's secret", c.Authenticate(ctx, site2, h1), model.ErrBadSecret)
-	want(t, "no such account", c.Authenticate(ctx, account("isp/nobody"), h1), model.ErrBadSecret)
-	want(t, "same name in another group", c.Authenticate(ctx, account("billing/site1"), h1), model.ErrBadSecret)
+	want(t, "the first still works", authenticate(c, site1, h1), nil)
+	want(t, "wrong secret", authenticate(c, site1, wrong), model.ErrBadSecret)
+	want(t, "someone else's secret", authenticate(c, site2, h1), model.ErrBadSecret)
+	want(t, "no such account", authenticate(c, account("isp/nobody"), h1), model.ErrBadSecret)
+	want(t, "same name in another group", authenticate(c, account("billing/site1"), h1), model.ErrBadSecret)
 	want(t, "for no such account", c.CreateSecret(ctx, catalogue.Secret{Account: account("isp/nobody"), ID: "x", Created: by}), model.ErrNotFound)
 }
 

@@ -3,14 +3,23 @@ package sqlite
 // migrations bring a database up to date. Each is applied once, in order, in a
 // transaction. Never change one that has been released: add another.
 //
+// Until Panama has real users the first one may still change. Raise baseline
+// each time, so that a database made by an earlier prototype is refused instead
+// of misunderstood.
+//
 // Times are in milliseconds since 1970, UTC.
+const baseline = 2
+
 var migrations = []string{`
 CREATE TABLE groups (
 	id         INTEGER PRIMARY KEY,
 	name       TEXT NOT NULL UNIQUE,
 	title      TEXT NOT NULL,
+	team       TEXT NOT NULL,
+	contact    TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
-	created_by TEXT NOT NULL
+	created_by TEXT NOT NULL,
+	version    INTEGER NOT NULL DEFAULT 1
 ) STRICT;
 
 CREATE TABLE accounts (
@@ -18,8 +27,15 @@ CREATE TABLE accounts (
 	group_id   INTEGER NOT NULL REFERENCES groups,
 	name       TEXT NOT NULL,
 	title      TEXT NOT NULL,
+	kind       TEXT NOT NULL CHECK (kind IN ('person', 'system')),
+	team       TEXT NOT NULL,
+	contact    TEXT NOT NULL,
+	staging_quota INTEGER,
+	disabled      INTEGER NOT NULL,
+	administrator INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL,
 	created_by TEXT NOT NULL,
+	version    INTEGER NOT NULL DEFAULT 1,
 	UNIQUE (group_id, name)
 ) STRICT;
 
@@ -41,8 +57,10 @@ CREATE TABLE channels (
 	purpose    TEXT NOT NULL,
 	team       TEXT NOT NULL,
 	contact    TEXT NOT NULL,
+	content    TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
 	created_by TEXT NOT NULL,
+	version    INTEGER NOT NULL DEFAULT 1,
 	UNIQUE (group_id, name)
 ) STRICT;
 
@@ -56,6 +74,7 @@ CREATE TABLE publishers (
 	contact    TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
 	created_by TEXT NOT NULL,
+	version    INTEGER NOT NULL DEFAULT 1,
 	UNIQUE (channel_id, name)
 ) STRICT;
 
@@ -74,8 +93,10 @@ CREATE TABLE subscriptions (
 	purpose    TEXT NOT NULL,
 	team       TEXT NOT NULL,
 	contact    TEXT NOT NULL,
+	depends    TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
 	created_by TEXT NOT NULL,
+	version    INTEGER NOT NULL DEFAULT 1,
 	UNIQUE (channel_id, name)
 ) STRICT;
 
@@ -84,6 +105,7 @@ CREATE TABLE subscription_accounts (
 	account_id      INTEGER NOT NULL REFERENCES accounts,
 	PRIMARY KEY (subscription_id, account_id)
 ) STRICT, WITHOUT ROWID;
+CREATE INDEX subscription_accounts_by_account ON subscription_accounts (account_id);
 
 -- The content that is held. A row is deleted before the file it names is, so
 -- every row has a file.
@@ -117,6 +139,7 @@ CREATE TABLE messages (
 	account_id   INTEGER NOT NULL REFERENCES accounts,
 	staging_id   INTEGER REFERENCES staging ON DELETE SET NULL,
 	fingerprint  TEXT NOT NULL,
+	length       INTEGER NOT NULL,
 	name         TEXT NOT NULL,
 	description  TEXT NOT NULL,
 	uploaded     INTEGER NOT NULL, -- as in staging

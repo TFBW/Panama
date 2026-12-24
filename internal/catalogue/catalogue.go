@@ -29,79 +29,140 @@ type About struct {
 
 func (a About) check() error {
 	if strings.TrimSpace(a.Purpose) == "" {
-		return fmt.Errorf("%w: purpose is required", model.ErrInvalid)
+		return model.InvalidField("purpose", "purpose is required")
 	}
 	if strings.TrimSpace(a.Team) == "" {
-		return fmt.Errorf("%w: team is required", model.ErrInvalid)
+		return model.InvalidField("team", "team is required")
 	}
 	return nil
 }
+
+// Every record has a version, which goes up by one with each change. The Update
+// methods use it to notice that somebody else got there first.
 
 // Group is a tenant or organisational unit.
 type Group struct {
 	Name    string
 	Title   string
+	Team    string
+	Contact string
 	Created Created
+	Version int64
 }
+
+// Kind says whether an account is a person or a system.
+type Kind string
+
+const (
+	Person Kind = "person"
+	System Kind = "system"
+)
 
 // Account is a person or a system.
 type Account struct {
 	model.AccountRef
-	Title   string
-	Created Created
+	Title         string
+	Kind          Kind
+	Team          string
+	Contact       string
+	StagingQuota  *int64 // in bytes; nil to use the server's default
+	Disabled      bool
+	Administrator bool // changed only by MakeAdministrator
+	Created       Created
+	Version       int64
 }
 
 // Channel is a named stream of files.
 type Channel struct {
 	model.ChannelRef
 	About
+	Content string // what is in the files, and their format
 	Created Created
+	Version int64
+	Readers int // subscriptions; ignored when creating or updating
 }
 
 // Publisher is a standing arrangement to send files to a channel.
 type Publisher struct {
 	model.PublisherRef
 	About
-	Accounts []model.AccountRef // at least one
+	Accounts []model.AccountRef // at least one, in order of name
 	Created  Created
+	Version  int64
 }
 
 // Subscription is a standing arrangement to collect files from a channel.
 type Subscription struct {
 	model.SubscriptionRef
 	About
-	Accounts []model.AccountRef // at least one
+	Depends  string             // what relies on the files
+	Accounts []model.AccountRef // at least one, in order of name
 	Created  Created
+	Version  int64
+	Backlog  Backlog // ignored when creating or updating
+}
+
+// Backlog is what a subscription is owed.
+type Backlog struct {
+	Messages int64
+	Bytes    int64
+	Oldest   time.Time // when the oldest was published; zero if there are none
 }
 
 // Check reports whether the record is acceptable. Implementations call it
 // before storing anything.
-func (g Group) Check() error   { return model.CheckName(g.Name) }
-func (a Account) Check() error { return a.AccountRef.Check() }
-func (c Channel) Check() error { return firstError(c.ChannelRef.Check(), c.About.check()) }
-func (p Publisher) Check() error {
-	return firstError(p.PublisherRef.Check(), p.About.check(), checkAccounts(p.Accounts))
+func (g Group) Check() error { return model.AtField("name", model.CheckName(g.Name)) }
+
+func (a Account) Check() error {
+	if err := a.AccountRef.Check(); err != nil {
+		return model.AtField("name", err)
+	}
+	if a.Kind != Person && a.Kind != System {
+		return model.InvalidField("kind", "kind must be %q or %q", Person, System)
+	}
+	if a.StagingQuota != nil && *a.StagingQuota < 0 {
+		return model.InvalidField("staging_quota_bytes", "a quota cannot be negative")
+	}
+	return nil
 }
+
+func (c Channel) Check() error {
+	return firstError(model.AtField("name", c.ChannelRef.Check()), c.About.check())
+}
+
+func (p Publisher) Check() error {
+	return firstError(model.AtField("name", p.PublisherRef.Check()), p.About.check(), checkAccounts(p.Accounts))
+}
+
 func (s Subscription) Check() error {
-	return firstError(s.SubscriptionRef.Check(), s.About.check(), checkAccounts(s.Accounts))
+	return firstError(model.AtField("name", s.SubscriptionRef.Check()), s.About.check(), checkAccounts(s.Accounts))
 }
 
 func checkAccounts(refs []model.AccountRef) error {
 	if len(refs) == 0 {
-		return fmt.Errorf("%w: at least one account is required", model.ErrInvalid)
+		return model.InvalidField("accounts", "at least one account is required")
 	}
 	seen := map[model.AccountRef]bool{}
 	for _, r := range refs {
 		if err := r.Check(); err != nil {
-			return err
+			return model.AtField("accounts", err)
 		}
 		if seen[r] {
-			return fmt.Errorf("%w: account %s is listed twice", model.ErrInvalid, r)
+			return model.InvalidField("accounts", "account %s is listed twice", r)
 		}
 		seen[r] = true
 	}
 	return nil
 }
+
+// Page asks for part of a list, in order of name.
+type Page struct {
+	After string // start after this name
+	Limit int
+}
+
+// Role is something that an account may do.
+type Role struct{ Role, On string }
 
 func firstError(errs ...error) error {
 	for _, err := range errs {
@@ -241,11 +302,50 @@ type Catalogue interface {
 	CreateChannel(context.Context, Channel) error
 	CreatePublisher(context.Context, Publisher) error
 	CreateSubscription(context.Context, Subscription) error
+
+	// The Get methods fail with model.ErrNotFound.
+	GetGroup(ctx context.Context, name string) (Group, error)
+	GetAccount(context.Context, model.AccountRef) (Account, error)
+	GetChannel(context.Context, model.ChannelRef) (Channel, error)
+	GetPublisher(context.Context, model.PublisherRef) (Publisher, error)
+	GetSubscription(context.Context, model.SubscriptionRef) (Subscription, error)
+
+	// The List methods fail with model.ErrNotFound if the group or channel does
+	// not exist.
+	ListGroups(context.Context, Page) ([]Group, error)
+	ListAccounts(ctx context.Context, group string, p Page) ([]Account, error)
+	ListChannels(ctx context.Context, group string, p Page) ([]Channel, error)
+	ListPublishers(context.Context, model.ChannelRef, Page) ([]Publisher, error)
+	ListSubscriptions(context.Context, model.ChannelRef, Page) ([]Subscription, error)
+
+	// The Update methods replace everything in a record except its name and how
+	// it was created. They fail with model.ErrStale unless its version is still
+	// the one given, and otherwise as the Create methods do.
+	UpdateGroup(context.Context, Group) error
+	UpdateAccount(context.Context, Account) error
+	UpdateChannel(context.Context, Channel) error
+	UpdatePublisher(context.Context, Publisher) error
+	UpdateSubscription(context.Context, Subscription) error
+
+	// MakeAdministrator lets an account do anything.
+	MakeAdministrator(context.Context, model.AccountRef) error
+
+	// Roles lists the channels an account publishes to, and the subscriptions
+	// it collects from.
+	Roles(context.Context, model.AccountRef) ([]Role, error)
+
 	CreateSecret(context.Context, Secret) error
 
-	// Authenticate checks that a secret belongs to an account. If not, it
-	// fails with model.ErrBadSecret.
-	Authenticate(ctx context.Context, a model.AccountRef, hash [32]byte) error
+	// ListSecrets lists an account's secrets, oldest first.
+	ListSecrets(context.Context, model.AccountRef) ([]Secret, error)
+
+	// RevokeSecret deletes a secret. It fails with model.ErrNotFound if the
+	// account has none with that ID.
+	RevokeSecret(ctx context.Context, a model.AccountRef, id string) error
+
+	// Authenticate returns the account that a secret belongs to. It fails with
+	// model.ErrBadSecret if that is not a, or if the account is disabled.
+	Authenticate(ctx context.Context, a model.AccountRef, hash [32]byte) (Account, error)
 
 	// IsPublisher reports whether an account is a publisher on any channel.
 	IsPublisher(context.Context, model.AccountRef) (bool, error)
