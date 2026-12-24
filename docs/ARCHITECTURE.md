@@ -10,7 +10,7 @@
 - The UI is an integrated but conceptually independent web app that works only through the management API. **[Agreed]**
 - **One core holds all the rules.** Modules supply storage, identity and access. They never decide what a delivery state means or when a file expires.
 - **Modules depend on the core, never on each other.**
-- **Nothing authoritative lives only in memory.** Leases, sessions and locks belong in the catalogue. This costs little now, and is what would make several server nodes possible later.
+- **Nothing authoritative lives only in memory.** Sessions, locks and who has taken what belong in the catalogue. This costs little now, and is what would make several server nodes possible later.
 
 ## 2. Structure
 
@@ -36,7 +36,7 @@
 
 | Module | Responsibility | Default | Likely alternatives |
 |---|---|---|---|
-| **Catalogue** | Records of channels, publishers, subscriptions, messages, deliveries, leases, accounts, roles, staging, notes and audit log | SQLite | PostgreSQL |
+| **Catalogue** | Records of channels, publishers, subscriptions, messages, deliveries, accounts, roles, staging, notes and audit log | SQLite | PostgreSQL |
 | **Content store** | File content, including partial uploads. Shared by all tenants and deduplicated across them | Local filesystem | S3-compatible storage |
 | **Authentication** | Establishes which account is calling | Basic, client certificates, stated, and browser sessions with local passwords | OIDC, LDAP, signed requests (`docs/SIGNING.md`) |
 | **Transfer interface** | How files get in and out | HTTP | SFTP, or anything else worth adapting |
@@ -63,7 +63,7 @@ Email, chat and ticketing are not modules. The management API offers an **event 
 **The interface is a set of domain operations, not general database access.** For example:
 
 - publish a staged upload to a set of channels, creating every message and delivery
-- take the next available lease
+- take the oldest message from a queue
 - acknowledge a delivery
 - expire messages up to a given time
 

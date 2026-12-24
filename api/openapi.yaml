@@ -1,8 +1,8 @@
-# Panama API description, draft 4. See docs/SPEC.md for behaviour.
+# Panama API description, draft 5. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.4
+  version: 1.0.0-draft.5
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -330,12 +330,12 @@ paths:
       x-panama-role: subscriber
       description: Always sent as a download. Fetching removes nothing.
       parameters:
-      - name: lease
+      - name: worker
         in: query
         required: false
-        description: Required on a shared subscription.
+        description: Which of several workers sharing an account is asking. Needed later if it was given when taking.
         schema:
-          type: string
+          $ref: '#/components/schemas/Name'
       - name: Range
         in: header
         schema:
@@ -387,12 +387,12 @@ paths:
         description: Computed from the file as saved, not copied from the list.
         schema:
           $ref: '#/components/schemas/Fingerprint'
-      - name: lease
+      - name: worker
         in: query
         required: false
-        description: Required on a shared subscription.
+        description: Which of several workers sharing an account is asking. Needed later if it was given when taking.
         schema:
-          type: string
+          $ref: '#/components/schemas/Name'
       responses:
         '200':
           description: Acknowledged, now or previously
@@ -424,31 +424,37 @@ paths:
           $ref: '#/components/responses/Gone'
         '422':
           $ref: '#/components/responses/Unprocessable'
-  /v1/{group}/{channel}/subscriptions/{subscription}/lease:
+  /v1/{group}/{channel}/subscriptions/{subscription}/take:
     parameters:
     - $ref: '#/components/parameters/path_group'
     - $ref: '#/components/parameters/path_channel'
     - $ref: '#/components/parameters/path_subscription'
     post:
-      operationId: takeLease
-      summary: Take the next message from a shared subscription
+      operationId: take
+      summary: Take the oldest message from a queue
       tags:
       - Collection
       x-panama-stage: 4
       x-panama-role: subscriber
       parameters:
       - $ref: '#/components/parameters/wait'
+      - name: worker
+        in: query
+        required: false
+        description: Which of several workers sharing an account is asking. Needed later if it was given when taking.
+        schema:
+          $ref: '#/components/schemas/Name'
       responses:
         '200':
-          description: Leased
+          description: Taken
           content:
             text/plain:
               schema:
                 type: string
-              example: '{lease ID}\t{message ID}\t{fingerprint}\t{time}\t{publisher}\t{name}'
+              example: '{message ID}\t{fingerprint}\t{time}\t{publisher}\t{name}'
             application/json:
               schema:
-                $ref: '#/components/schemas/Lease'
+                $ref: '#/components/schemas/Pending'
         '204':
           description: Nothing available
         '401':
@@ -459,61 +465,70 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
-  /v1/{group}/{channel}/subscriptions/{subscription}/leases/{lease}/renew:
+      description: Moves the message to your own area, so that nobody else can have it. It is yours until you acknowledge
+        it or put it back. If you lose the reply, look at `/v1/~/taken`.
+  /v1/{group}/{channel}/subscriptions/{subscription}/messages/{message}/return:
     parameters:
     - $ref: '#/components/parameters/path_group'
     - $ref: '#/components/parameters/path_channel'
     - $ref: '#/components/parameters/path_subscription'
-    - $ref: '#/components/parameters/path_lease'
+    - $ref: '#/components/parameters/path_message'
     post:
-      operationId: renewLease
-      summary: Extend a lease
+      operationId: putBack
+      summary: Put a message back in the queue
       tags:
       - Collection
       x-panama-stage: 4
-      x-panama-role: subscriber
+      x-panama-role: subscriber who took it, or channel manager
+      description: It becomes the first in the queue again.
+      parameters:
+      - name: worker
+        in: query
+        required: false
+        description: Which of several workers sharing an account is asking. Needed later if it was given when taking.
+        schema:
+          $ref: '#/components/schemas/Name'
+      responses:
+        '204':
+          description: Put back
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /v1/~/taken:
+    get:
+      operationId: listTaken
+      summary: List what you have taken from queues and not finished
+      tags:
+      - Collection
+      x-panama-stage: 4
+      x-panama-role: any account
+      parameters:
+      - name: worker
+        in: query
+        required: false
+        description: Only what this worker has taken
+        schema:
+          $ref: '#/components/schemas/Name'
       responses:
         '200':
-          description: Renewed
+          description: Messages taken, oldest first
           content:
             text/plain:
               schema:
                 type: string
+              example: '{group}/{channel}/{subscription}\t{message ID}\t{fingerprint}\t{time taken}\t{worker}\t{name}'
             application/json:
               schema:
-                $ref: '#/components/schemas/Lease'
+                type: array
+                items:
+                  $ref: '#/components/schemas/Taken'
         '401':
           $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-  /v1/{group}/{channel}/subscriptions/{subscription}/leases/{lease}/release:
-    parameters:
-    - $ref: '#/components/parameters/path_group'
-    - $ref: '#/components/parameters/path_channel'
-    - $ref: '#/components/parameters/path_subscription'
-    - $ref: '#/components/parameters/path_lease'
-    post:
-      operationId: releaseLease
-      summary: Give a message back
-      tags:
-      - Collection
-      x-panama-stage: 4
-      x-panama-role: subscriber
-      responses:
-        '204':
-          description: Released
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
   /public/{group}/{channel}/:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -2719,13 +2734,6 @@ components:
       description: Message ID
       schema:
         type: string
-    path_lease:
-      name: lease
-      in: path
-      required: true
-      description: Lease ID
-      schema:
-        type: string
     path_credential:
       name: credential
       in: path
@@ -3008,25 +3016,33 @@ components:
         published:
           type: string
           format: date-time
-    Lease:
+    Taken:
       type: object
       required:
-      - lease
-      - expires
-      - attempt
+      - subscription
+      - taken
+      - times_taken
       - message
       - fingerprint
       - name
       - publisher
       - published
       properties:
-        lease:
+        subscription:
           type: string
-          description: Lease ID
-        expires:
+          description: '`{group}/{channel}/{subscription}`'
+        taken:
           type: string
           format: date-time
-        attempt:
+        worker:
+          $ref: '#/components/schemas/Name'
+        returns:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When it will be put back automatically. Null means never.
+        times_taken:
           type: integer
           minimum: 1
         message:
@@ -3397,13 +3413,16 @@ components:
         depends:
           type: string
           description: What relies on these files
-        shared:
+        queue:
           type: boolean
-          description: Workers must take leases
+          description: Subscribers compete, and each message goes to only one
           default: false
-        lease_seconds:
-          type: integer
-          default: 3600
+        return_after_seconds:
+          type:
+          - integer
+          - 'null'
+          minimum: 1
+          description: Put a message back in the queue if it is not finished after this long. Null means never.
         review_by:
           type:
           - string
@@ -3445,13 +3464,16 @@ components:
         depends:
           type: string
           description: What relies on these files
-        shared:
+        queue:
           type: boolean
-          description: Workers must take leases
+          description: Subscribers compete, and each message goes to only one
           default: false
-        lease_seconds:
-          type: integer
-          default: 3600
+        return_after_seconds:
+          type:
+          - integer
+          - 'null'
+          minimum: 1
+          description: Put a message back in the queue if it is not finished after this long. Null means never.
         review_by:
           type:
           - string
@@ -3504,6 +3526,9 @@ components:
           format: date-time
         created_by:
           type: string
+        taken_messages:
+          type: integer
+          description: Taken from the queue and not finished. Included in `pending_messages`.
     GroupInput:
       type: object
       required:

@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 11, 2026-12-24. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 12, 2026-12-24. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -64,7 +64,7 @@ An organisation needing both A and B should run two servers, with the public one
 ### 2.1 Patterns
 
 1. Every subscription is owed every message published while it is active.
-2. Workers sharing a subscription split its messages between them.
+2. If a subscription is a queue, its subscribers compete, and each message goes to only one of them.
 3. A public channel can also be read by anyone, and those reads are only counted.
 
 | Pattern **[Agreed]** | Arrangement |
@@ -73,7 +73,7 @@ An organisation needing both A and B should run two servers, with the public one
 | One-to-many | One publisher, several subscriptions |
 | One-to-all | A public channel, or one that any known account may subscribe to |
 | Many-to-one | Several publishers, one subscription |
-| Work queue | One subscription shared by several workers |
+| Work queue **[Agreed]** | One subscription, made a queue, with several subscribers |
 
 ### 2.2 Names
 
@@ -357,17 +357,29 @@ A file must be complete before its upload starts; see 6.5 for streaming.
 
 ### 6.2 Work queues
 
-Workers sharing a subscription take leases. They may all use one account, so a render node needs no enrolment of its own.
+A subscription can be made a **queue**. Its subscribers then compete: each message goes to one of them, and is no longer available to the rest. **[Agreed]** Other subscriptions to the same channel are unaffected, so a channel can feed a queue of workers and an archive at once.
 
-| Operation | Request |
-|---|---|
-| Take a lease | `POST {subscription}/lease`, with optional `?wait=` |
-| Renew it | `POST {subscription}/leases/{lease}/renew` |
-| Give it back | `POST {subscription}/leases/{lease}/release` |
+**Taking a message moves it from the queue to the taker's own area,** beside its staging area. **[Agreed]** The move is a single database transaction, so exactly one subscriber wins, however many try at the same moment. No content moves, so it is quick whatever the size of the file.
 
-Taking a lease returns a lease ID followed by the usual list fields, or `204` if nothing is available. Fetch and acknowledge then require `?lease={lease}`; without a current one they get `409`.
+| Operation | Request | Success |
+|---|---|---|
+| Take the oldest message | `POST {subscription}/take`, with optional `?wait=` | `200`, the message in list format, or `204` if there is none |
+| See what you have taken | `GET /v1/~/taken` | `200`, subscription, message, fingerprint, time taken, worker and filename for each |
+| Finish with it | `POST {subscription}/messages/{id}/ack?fingerprint=`, as for any message | `200` |
+| Put it back | `POST {subscription}/messages/{id}/return` | `204`, and it is again first in the queue |
 
-A lease lasts 1 hour by default and can be renewed until the content expires. If it lapses, the message becomes available again and its attempt count rises.
+Listing a queue shows what is waiting, but only the taker can fetch or acknowledge a message. Anyone else gets `409`.
+
+**Taking is not finishing.** A worker may take a message and then die. If the message simply vanished on being taken, nobody would ever know it was not dealt with. So it stays on record as taken, by whom and when, until it is acknowledged or put back:
+
+- A message taken but not finished counts as pending. It makes the subscription late in the usual way (5.1), and the follow-up page says who has it.
+- A channel manager can put it back on the taker's behalf.
+- A queue can be set to put messages back by itself after a given time. **By default it does not,** because a slow worker looks just like a dead one, and the same job would then be done twice.
+- If a message has been put back, its former taker can no longer acknowledge it. The number of times it has been taken is recorded, to show up a job that defeats every worker.
+
+**A worker that loses the reply to a take** need not guess what happened. It looks at `/v1/~/taken`.
+
+**Many workers may share one account,** so a render node needs no enrolment of its own. Each should then give its own name when taking, with `?worker={name}`. Whatever was taken under a name can only be fetched, acknowledged or put back by giving the same name.
 
 ### 6.3 Public channels
 
@@ -389,7 +401,7 @@ Everywhere in Panama, file content is sent as a download and never displayed as 
 | `401` | Identity missing or invalid, or certificate expired |
 | `403` | Known account without permission |
 | `404` | No such object, or not visible to this account |
-| `409` | Staged file already published differently, offset beyond what is held, or lease not current |
+| `409` | Staged file already published differently, offset beyond what is held, or message not taken by you |
 | `410` | Channel closed, or content expired |
 | `411` | `Content-Length` missing |
 | `413` | Too large, or over the staging quota |
@@ -592,6 +604,8 @@ All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metri
 | `panama_fetched_bytes_total` | counter | channel, subscription |
 | `panama_ack_mismatches_total` | counter | channel, subscription |
 | `panama_subscription_pending_messages` | gauge | channel, subscription |
+| `panama_subscription_taken_messages` | gauge | channel, subscription |
+| `panama_subscription_oldest_taken_timestamp_seconds` | gauge | channel, subscription |
 | `panama_subscription_pending_bytes` | gauge | channel, subscription |
 | `panama_subscription_oldest_pending_timestamp_seconds` | gauge | channel, subscription |
 | `panama_subscription_last_ack_timestamp_seconds` | gauge | channel, subscription |
@@ -636,7 +650,7 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
    5. HTTPS and client certificates
 2. **Visibility:** the full record, notes, naming policies, retention, withdrawal, integrity scan, health, overdue publishers, metrics, the event feed and the rest of the management API.
 3. **Browser UI:** sign-in, roles, records and the follow-up page. *Scenarios B and D are now served.*
-4. **Work queues:** leases and stated identity. *Scenario C.*
+4. **Work queues:** taking, putting back, and stated identity. *Scenario C.*
 5. **Public access:** public channels, private groups and abuse limits. *Scenario A, last because it carries the most risk.*
 
 ## 12. Tentative decisions
@@ -654,6 +668,7 @@ Adopted for now. **[Agreed]** The last column is what would show that a decision
 | 7 | Files expire on schedule even if uncollected | Missed deliveries are regularly needed after all |
 | 8 | Uploads to staging and publishing are separate requests | Staging fills with files that scripts never published |
 | 9 | No signed requests; the design is kept in `docs/SIGNING.md` | Clients must cross an untrusted network but cannot use HTTPS |
+| 10 | Messages taken from a queue are not put back automatically unless that is asked for | Workers often die, and somebody keeps having to put their messages back |
 
 ### 12.1 Expensive to change later
 
@@ -671,7 +686,7 @@ Which licence? The 2024 introduction said open source. This needs an answer befo
 
 ## Appendix A: what has been tested
 
-Tested on 2026-12-23 and 24 against throwaway Go servers, using curl 8.5.0, OpenSSL 3.0.13, `dash` and `bash`. **Nothing has been tested on old systems yet,** which is where it matters most. Leases, waiting, stated identity, sessions, revocation lists, naming policies and public channels have not been tested at all.
+Tested on 2026-12-23 and 24 against throwaway Go servers, using curl 8.5.0, OpenSSL 3.0.13, `dash` and `bash`. **Nothing has been tested on old systems yet,** which is where it matters most. Queues, stated identity, sessions, revocation lists, naming policies and public channels have not been tested at all.
 
 | Test | Result |
 |---|---|
