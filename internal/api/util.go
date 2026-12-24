@@ -102,11 +102,10 @@ func makeFilename(text string) string {
 	if model.CheckName(text) == nil {
 		return text
 	}
-	if s := unacceptable.ReplaceAllString(text, "\x00"); s != text {
-		// Do not leave a gap at the end, or before an extension.
-		s = strings.TrimSuffix(strings.ReplaceAll(s, "\x00.", "."), "\x00")
-		text = strings.ReplaceAll(s, "\x00", "_")
-	}
+	text = unacceptable.ReplaceAllString(text, "\x00")
+	// Do not leave a gap at the end, or before an extension.
+	text = strings.TrimSuffix(strings.ReplaceAll(text, "\x00.", "."), "\x00")
+	text = strings.ReplaceAll(text, "\x00", "_")
 	if model.CheckName(text[:min(1, len(text))]) != nil {
 		text = "_" + text // it was empty, or began with something like "."
 	}

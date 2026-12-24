@@ -5,7 +5,8 @@
 #   panama.sh stage FILE                 upload to staging, continuing any interrupted
 #                                        upload; prints the file's fingerprint
 #   panama.sh publish FP CHANNEL...      publish a staged file; safe to repeat
-#   panama.sh send FILE CHANNEL...       stage, then publish
+#   panama.sh send FILE CHANNEL...       stage, then publish. Sending again publishes
+#                                        again, so if it fails, do as the error says
 #   panama.sh list SUB                   list files waiting to be collected
 #   panama.sh fetch SUB ID OUT           save a file; prints its fingerprint
 #   panama.sh ack SUB ID FP              confirm safe receipt
@@ -15,7 +16,8 @@
 #                                        prints nothing if there is nothing
 #   panama.sh work                       list what you have claimed and not finished
 #   panama.sh get ITEM OUT               save the file; prints its fingerprint
-#   panama.sh done ITEM                  finished; safe to repeat
+#   panama.sh done ITEM [FP]             finished; safe to repeat. With the fingerprint
+#                                        from get, the server checks that it was right
 #   panama.sh working SUB                see who has claimed what
 #   panama.sh requeue SUB ID             put a file back in the queue
 # claim, work and working print one line for each item. ITEM is the first field
@@ -34,6 +36,7 @@
 set -eu
 LC_ALL=C; export LC_ALL                    # so that A-Z means only that
 : "${PANAMA_URL:?}" "${PANAMA_CURL:?}"
+PANAMA_URL=${PANAMA_URL%/}
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 retry="run the same command again"
@@ -53,20 +56,27 @@ call() {
   m=$1 t=$2 o=$3; shift 3
   # -g stops curl from treating brackets in a filename as a pattern.
   code=$(curl -gsS -K "$PANAMA_CURL" -X "$m" -o "$o" -w '%{http_code}' "$@" "$PANAMA_URL$t") ||
-    { echo "panama: transfer failed; $retry" >&2; exit 4; }
-  case $code in 2??) ;; *) echo "panama: HTTP $code: $(cat "$o")" >&2; exit 1 ;; esac
+    { [ "$o" = "$tmp" ] || rm -f "$o"; echo "panama: transfer failed; $retry" >&2; exit 4; }
+  case $code in
+  2??) ;;
+  *) echo "panama: HTTP $code: $(cat "$o")" >&2; [ "$o" = "$tmp" ] || rm -f "$o"; exit 1 ;;
+  esac
 }
 
+# rename replaces $name with something that the server accepts.
+rename() {
+  call GET "/v1/-/util/filename" "$tmp" -G --data-urlencode "text=$name"
+  echo "panama: $name will be called $(cat "$tmp")" >&2
+  name=$(cat "$tmp")
+}
 stage() {
   fp=$(fingerprint "$1")
   call GET "/v1/~/staging/$fp" "$tmp"
   offset=$(cat "$tmp")
-  name=$(basename "$1")
+  name=${1##*/}
   case $name in
-  [!A-Za-z0-9_]* | *[!A-Za-z0-9._~-]*)      # not acceptable, so ask for one that is
-    call GET "/v1/-/util/filename" "$tmp" -G --data-urlencode "text=$name"
-    echo "panama: $name will be called $(cat "$tmp")" >&2
-    name=$(cat "$tmp") ;;
+  [!A-Za-z0-9_]* | *[!A-Za-z0-9._~-]*) rename ;;
+  *) [ ${#name} -le 200 ] || rename ;;
   esac
   target="/v1/~/staging/$fp?name=$name"
   if [ "$offset" = "${fp##*-}" ]; then      # already held, so send no content
@@ -88,7 +98,9 @@ publish() {
 case $1 in
 stage)   stage "$2"; echo "$fp" ;;
 publish) shift; publish "$@" ;;
-send)    shift; stage "$1"; shift; publish "$fp" "$@" ;;
+send)    shift; stage "$1"; shift
+         retry="the file is safely staged, so finish with: panama.sh publish $fp $*"
+         publish "$fp" "$@" ;;
 list)    call GET "$(sub "$2")/messages" "$tmp"; cat "$tmp" ;;
 fetch)   call GET "$(sub "$2")/messages/$3/content" "$4.part"; mv "$4.part" "$4"; fingerprint "$4" ;;
 ack)     call POST "$(sub "$2")/messages/$3/ack?fingerprint=$4" "$tmp"; cat "$tmp" ;;
@@ -96,7 +108,7 @@ claim)   retry="see what you have with: panama.sh work"
          call POST "$(sub "$2")/claim?wait=${3:-0}${4:+&worker=$4}" "$tmp"; cat "$tmp" ;;
 work)    call GET "/v1/~/work" "$tmp"; cat "$tmp" ;;
 get)     call GET "/v1/~/work/$2/content" "$3.part"; mv "$3.part" "$3"; fingerprint "$3" ;;
-done)    call DELETE "/v1/~/work/$2" "$tmp" ;;
+done)    call DELETE "/v1/~/work/$2${3:+?fingerprint=$3}" "$tmp" ;;
 working) call GET "$(sub "$2")/work" "$tmp"; cat "$tmp" ;;
 requeue) call POST "$(sub "$2")/messages/$3/requeue" "$tmp" ;;
 *)       echo "usage: panama.sh stage|publish|send|list|fetch|ack|claim|work|get|done|working|requeue ..." >&2; exit 2 ;;

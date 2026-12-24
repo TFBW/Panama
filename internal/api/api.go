@@ -264,9 +264,20 @@ func explain(err error) (int, problem) {
 	return http.StatusInternalServerError, problem{Code: "internal", Message: "something went wrong in the server; its log has the details"}
 }
 
+// statusGone is for the log only. Other servers use the same number.
+const statusGone = 499
+
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status, p := explain(err)
-	if status == http.StatusInternalServerError && !errors.Is(err, context.Canceled) {
+	if status == http.StatusInternalServerError {
+		if errors.Is(err, context.Canceled) && r.Context().Err() != nil {
+			// The client has gone, so there is nobody to tell. That is normal for
+			// one that was waiting, and must not look like a failure in the log.
+			if l, ok := w.(*loggedWriter); ok {
+				l.status = statusGone
+			}
+			return
+		}
 		s.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 	}
 	if status == http.StatusUnauthorized {

@@ -226,7 +226,7 @@ func applyFile(ctx context.Context, args []string) error {
 	}
 	note := ""
 	if *dry {
-		note = " (nothing was done)"
+		note = " (nothing was done, and the server has not checked the details)"
 	}
 	fmt.Printf("%d created, %d changed, %d unchanged, %d not in the file%s\n", r.Created, r.Changed, r.Unchanged, r.Unlisted, note)
 	return nil

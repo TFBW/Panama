@@ -96,6 +96,24 @@ send_as 'Q3 report (final).csv' Q3_report_final.csv
 send_as 'x[1]{2}#+%41.csv' x_1_2_41.csv
 send_as .hidden _.hidden
 send_as "it's.txt" it_s.txt
+long=$(printf 'n%.0s' $(seq 230))
+send_as "$long.csv" "$(echo "$long" | cut -c1-196).csv"
+echo x >"$dir/-x.csv"
+(repo=$PWD; cd "$dir" && "$repo/client/panama.sh" send -x.csv $channel) 2>"$dir/ignored" | grep -q "_-x.csv" || fail "a name that looks like an option"
+PANAMA_URL="$PANAMA_URL/" client/panama.sh stage "$dir/-x.csv" >"$dir/ignored" 2>&1 || fail "a slash after the address"
+
+# If the reply to publishing is lost, sending again would publish it twice. The
+# client must say how to finish instead. This curl loses the reply to every POST.
+mkdir "$dir/bin"; real=$(command -v curl)
+printf '#!/bin/sh\n"%s" "$@"; s=$?; case "$*" in *"-X POST"*) exit 56 ;; esac; exit $s\n' "$real" >"$dir/bin/curl"; chmod +x "$dir/bin/curl"
+echo once >"$dir/once"
+if (PATH="$dir/bin:$PATH"; client/panama.sh send "$dir/once" $channel) >"$dir/ignored" 2>"$dir/advice"; then fail "a lost reply was not noticed"; fi
+advice=$(sed -n 's/.*finish with: panama.sh //p' "$dir/advice")
+[ -n "$advice" ] || fail "no advice about a lost reply"
+client/panama.sh $advice >"$dir/ignored"
+as loader
+[ "$(client/panama.sh list $channel/billing | grep -c "	once$")" -eq 1 ] || fail "a file was published twice"
+if client/panama.sh fetch $channel/billing nope "$dir/none" 2>"$dir/ignored" || [ -e "$dir/none.part" ]; then fail "a refused fetch left something behind"; fi
 
 # init must not lead to the loss of files that are already there.
 mkdir -m 700 "$dir/old"; mkdir "$dir/old/files"
@@ -130,10 +148,10 @@ worker() {
     fi
     [ -n "$line" ] || return 0
     item=$(echo "$line" | cut -f1)
-    until client/panama.sh get "$item" "$dir/$1.job" >"$dir/ignored.$1" 2>&1; do sleep 0.2; done
+    until fp=$(client/panama.sh get "$item" "$dir/$1.job" 2>"$dir/ignored.$1"); do sleep 0.2; done
     sleep 0.1
     echo "$1" >>"$dir/out/$(sed 's/ /-/' "$dir/$1.job")"
-    until client/panama.sh done "$item" 2>"$dir/ignored.$1"; do sleep 0.2; done
+    until client/panama.sh done "$item" "$fp" 2>"$dir/ignored.$1"; do sleep 0.2; done
   done
 }
 workers=

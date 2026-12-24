@@ -123,13 +123,14 @@ groups:
 func TestRefusedBeforeStarting(t *testing.T) {
 	c, cat := setup(t)
 	for text, want := range map[string]string{
-		"":                          "empty",
-		"# nothing\n":               "empty",
-		"groups:\n":                 "",
-		"group: {a: {}}":            `line 1: expected only "groups"`,
-		"[]":                        "names and values",
-		"groups: {a b: {}}":         "line 1",
-		"groups:\n  a: {}\n  a: {}": "line 3",
+		"":                              "empty",
+		"# nothing\n":                   "empty",
+		"groups:\n":                     "",
+		"groups: {a: &x {title: [*x]}}": "nested too deeply",
+		"group: {a: {}}":                `line 1: expected only "groups"`,
+		"[]":                            "names and values",
+		"groups: {a b: {}}":             "line 1",
+		"groups:\n  a: {}\n  a: {}":     "line 3",
 		"groups:\n  a:\n    title: x\n    title: y":      "line 4",
 		"groups: {a: {name: b}}":                         "already given",
 		"groups: {a: {accounts: [x]}}":                   "accounts must contain names",

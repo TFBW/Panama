@@ -313,6 +313,8 @@ func TestUtilities(t *testing.T) {
 		"%E6%97%A5%E6%9C%AC.csv":          "_.csv",
 		"%E6%97%A5":                       "_",
 		"a%00%0Ab":                        "a_b",
+		"a%00b":                           "a_b",
+		"a%00.b%00":                       "a.b",
 		"%FF":                             "_",
 		strings.Repeat("x", 300) + ".csv": strings.Repeat("x", 196) + ".csv",
 	} {

@@ -41,6 +41,7 @@ func TestSettings(t *testing.T) {
 
 func TestRefused(t *testing.T) {
 	for text, want := range map[string]string{
+		"staging_days: 3\n---\nstaging_days: 4": "one YAML document",
 		"stagingdays: 3":                        "stagingdays",
 		"staging_days: 3\nstaging_days: 4":      "already",
 		"staging_days: 200000":                  "staging_days",

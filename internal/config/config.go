@@ -111,6 +111,9 @@ func Read(r io.Reader) (Config, error) {
 	if err := d.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
 		return c, err
 	}
+	if err := d.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return c, errors.New("the file must have only one YAML document")
+	}
 	return c, c.check()
 }
 

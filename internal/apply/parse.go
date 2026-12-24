@@ -82,7 +82,7 @@ func parseRecords(section string, n *yaml.Node) (out []record, err error) {
 					return nil, err
 				}
 			default:
-				if r.fields[key], err = value(f.value); err != nil {
+				if r.fields[key], err = value(f.value, 0); err != nil {
 					return nil, err
 				}
 			}
@@ -120,11 +120,15 @@ func entries(n *yaml.Node, what string) (out []entry, err error) {
 	return out, nil
 }
 
-// value turns YAML into what the same thing would be in JSON.
-func value(n *yaml.Node) (any, error) {
+// value turns YAML into what the same thing would be in JSON. It counts how deep
+// it is, because an alias can refer to something that contains it.
+func value(n *yaml.Node, depth int) (any, error) {
+	if depth++; depth > 20 {
+		return nil, fmt.Errorf("line %d: this is nested too deeply", n.Line)
+	}
 	switch n.Kind {
 	case yaml.AliasNode:
-		return value(n.Alias)
+		return value(n.Alias, depth)
 	case yaml.MappingNode:
 		es, err := entries(n, "this")
 		if err != nil {
@@ -132,7 +136,7 @@ func value(n *yaml.Node) (any, error) {
 		}
 		out := map[string]any{}
 		for _, e := range es {
-			if out[e.key.Value], err = value(e.value); err != nil {
+			if out[e.key.Value], err = value(e.value, depth); err != nil {
 				return nil, err
 			}
 		}
@@ -140,7 +144,7 @@ func value(n *yaml.Node) (any, error) {
 	case yaml.SequenceNode:
 		out := []any{}
 		for _, c := range n.Content {
-			v, err := value(c)
+			v, err := value(c, depth)
 			if err != nil {
 				return nil, err
 			}

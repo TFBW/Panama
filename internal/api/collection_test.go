@@ -1,6 +1,8 @@
 package api_test
 
 import (
+	"context"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -149,6 +151,23 @@ func TestMissingContent(t *testing.T) {
 	f.want("fetch", f.do(reader, "GET", archive+"/"+id+"/content", nil), 500, "something went wrong")
 	if !strings.Contains(f.log.String(), "is missing") {
 		t.Error("the damage was not logged")
+	}
+}
+
+// Hanging up while waiting is what clients do. It is not a failure.
+func TestHangingUpIsNotAFailure(t *testing.T) {
+	f := newFixture(t)
+	impatient, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	r, err := http.NewRequestWithContext(impatient, "GET", f.server.URL+archive+"?wait=30", nil)
+	f.must(err)
+	r.SetBasicAuth(reader, f.secrets[reader])
+	if _, err := http.DefaultClient.Do(r); err == nil {
+		t.Fatal("something arrived")
+	}
+	f.server.Close() // which waits for the request to end
+	if log := f.log.String(); !strings.Contains(log, "status=499") || strings.Contains(log, "status=500") || strings.Contains(log, "ERROR") {
+		t.Errorf("log is %s", log)
 	}
 }
 
