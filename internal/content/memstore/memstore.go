@@ -50,6 +50,21 @@ func New() *Store {
 
 func (s *Store) Close() error { return nil }
 
+// Space claims a terabyte, none of it ever used.
+func (s *Store) Space(context.Context) (free, total int64, err error) { return 1 << 40, 1 << 40, nil }
+
+func (s *Store) Unfinished(_ context.Context, owner string) ([]content.Unfinished, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []content.Unfinished
+	for id, p := range s.partials {
+		if id.owner == owner {
+			out = append(out, content.Unfinished{Fingerprint: id.fp, Held: int64(len(p.data)), Touched: p.touched})
+		}
+	}
+	return out, nil
+}
+
 func (s *Store) Held(_ context.Context, owner string, fp model.Fingerprint) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

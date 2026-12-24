@@ -125,11 +125,11 @@ func cycle(s *core.Storage, by model.AccountRef, say func(...any)) error {
 		err = s.Catalogue.Unstage(ctx, by, fp)
 	} else {
 		now := time.Now()
-		var out []catalogue.Published
-		out, err = s.Catalogue.Publish(ctx, catalogue.PublishRequest{Account: by, Fingerprint: fp, At: now, RememberUntil: now.Add(time.Second),
+		var p catalogue.Publication
+		p, err = s.Catalogue.Publish(ctx, catalogue.PublishRequest{Account: by, Fingerprint: fp, At: now, RememberUntil: now.Add(time.Second),
 			Targets: []catalogue.Target{{Channel: logs}, {Channel: audit}}})
 		if err == nil {
-			say("published", out[0].Message, out[1].Message)
+			say("published", p.Messages[0].Message, p.Messages[1].Message)
 		}
 	}
 	if errors.Is(err, model.ErrNotFound) && bytes.Equal(data, common) {

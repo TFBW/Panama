@@ -1,0 +1,33 @@
+package core
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+
+	"github.com/TFBW/Panama/internal/catalogue"
+	"github.com/TFBW/Panama/internal/model"
+)
+
+// secretPrefix lets people, and tools that look for leaked secrets, recognise
+// one of ours.
+const secretPrefix = "panama_"
+
+// NewSecret gives an account a new secret and returns it. It cannot be
+// recovered afterwards, because only its hash is kept.
+//
+// The hash is a plain, fast one. That would be wrong for a password, which can
+// be guessed, but these have at least 128 bits of chance in them.
+func (s *Storage) NewSecret(ctx context.Context, a model.AccountRef, title, by string) (string, error) {
+	secret := secretPrefix + rand.Text()
+	now := s.Now()
+	return secret, s.Catalogue.CreateSecret(ctx, catalogue.Secret{
+		Account: a, ID: catalogue.NewID(now), Title: title, Hash: sha256.Sum256([]byte(secret)),
+		Created: catalogue.Created{At: now, By: by},
+	})
+}
+
+// Authenticate checks an account's secret. It fails with model.ErrBadSecret.
+func (s *Storage) Authenticate(ctx context.Context, a model.AccountRef, secret string) error {
+	return s.Catalogue.Authenticate(ctx, a, sha256.Sum256([]byte(secret)))
+}

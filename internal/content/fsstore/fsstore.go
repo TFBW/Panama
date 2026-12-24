@@ -112,9 +112,13 @@ func (s *Store) prepare() error {
 	return nil
 }
 
-func (s *Store) partialPath(owner string, fp model.Fingerprint) string {
+func (s *Store) ownerDir(owner string) string {
 	h := sha256.Sum256([]byte(owner)) // any owner makes a safe name of fixed length
-	return filepath.Join(s.root, "partial", hex.EncodeToString(h[:]), fp.String())
+	return filepath.Join(s.root, "partial", hex.EncodeToString(h[:]))
+}
+
+func (s *Store) partialPath(owner string, fp model.Fingerprint) string {
+	return filepath.Join(s.ownerDir(owner), fp.String())
 }
 
 func (s *Store) contentPath(k content.Key) (string, error) {
@@ -163,6 +167,47 @@ func (s *Store) Held(_ context.Context, owner string, fp model.Fingerprint) (int
 		return 0, err
 	}
 	return info.Size(), nil
+}
+
+func (s *Store) Unfinished(_ context.Context, owner string) ([]content.Unfinished, error) {
+	files, err := os.ReadDir(s.ownerDir(owner))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var out []content.Unfinished
+	for _, f := range files {
+		info, err := f.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // finished since the directory was read
+		} else if err != nil {
+			return nil, err
+		}
+		fp, err := model.ParseFingerprint(f.Name())
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, content.Unfinished{Fingerprint: fp, Held: info.Size(), Touched: info.ModTime()})
+	}
+	return out, nil
+}
+
+func (s *Store) Space(context.Context) (free, total int64, err error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(s.root, &st); err != nil {
+		return 0, 0, err
+	}
+	size := uint64(st.Bsize)
+	return int64(uint64(st.Bavail) * size), int64(uint64(st.Blocks) * size), nil
+}
+
+// full reports a full disk as content.ErrNoSpace.
+func full(err error) error {
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		return fmt.Errorf("%w: %w", content.ErrNoSpace, err)
+	}
+	return err
 }
 
 func (s *Store) Write(ctx context.Context, owner string, fp model.Fingerprint, offset int64, r io.Reader) (int64, content.Key, error) {
@@ -234,7 +279,7 @@ func (s *Store) receive(ctx context.Context, u *upload, a *attempt, f *os.File, 
 		if n > 0 {
 			err := u.do(a, func() error {
 				_, err := f.WriteAt(buf[:n], held)
-				return err
+				return full(err)
 			})
 			if err != nil {
 				return held, err
@@ -267,7 +312,7 @@ func (s *Store) commit(u *upload, a *attempt, f *os.File, path string, fp model.
 	// The content must be on disk before the rename is. Otherwise a power
 	// failure could leave a correctly named file with nothing in it.
 	if err := f.Sync(); err != nil {
-		return "", err
+		return "", full(err)
 	}
 	err = u.do(a, func() error {
 		// Keys reports files by age, so that a file which has only just been

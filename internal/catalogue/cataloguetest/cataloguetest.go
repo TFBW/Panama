@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,7 +101,10 @@ func Run(t *testing.T, open func(t *testing.T) catalogue.Catalogue) {
 	}{
 		{"Names", names},
 		{"Refusals", refusals},
+		{"Secrets", secrets},
+		{"IsPublisher", isPublisher},
 		{"PublishAndCollect", publishAndCollect},
+		{"Fetch", fetch},
 		{"NoBacklog", noBacklog},
 		{"AllOrNothing", allOrNothing},
 		{"PublisherRoles", publisherRoles},
@@ -136,7 +140,7 @@ func want(t *testing.T, what string, got, want error) {
 func file() model.Fingerprint { return contenttest.Fingerprint(contenttest.Data(100)) }
 
 func stageRequest(a model.AccountRef, fp model.Fingerprint, name string) catalogue.StageRequest {
-	return catalogue.StageRequest{Account: a, Fingerprint: fp, Name: name, Expires: now.Add(time.Hour)}
+	return catalogue.StageRequest{Account: a, Fingerprint: fp, Name: name, At: now, Expires: now.Add(time.Hour)}
 }
 
 func stage(t *testing.T, c catalogue.Catalogue, a model.AccountRef, fp model.Fingerprint, name string) content.Key {
@@ -162,10 +166,11 @@ func request(a model.AccountRef, fp model.Fingerprint, channels ...model.Channel
 
 func publish(t *testing.T, c catalogue.Catalogue, r catalogue.PublishRequest) []catalogue.Published {
 	t.Helper()
-	out, err := c.Publish(ctx, r)
+	p, err := c.Publish(ctx, r)
 	if err != nil {
 		t.Fatal(err)
 	}
+	out := p.Messages
 	if len(out) != len(r.Targets) {
 		t.Fatalf("published to %d channels, want %d", len(out), len(r.Targets))
 	}
@@ -298,7 +303,7 @@ func allOrNothing(t *testing.T, c catalogue.Catalogue) {
 	}{{quiet, model.ErrNotPublisher}, {channel("isp/nowhere"), model.ErrNotFound}, {audit, model.ErrAmbiguousPublisher}} {
 		out, err := c.Publish(ctx, request(site1, f, logs, usage, bad.ch))
 		want(t, bad.ch.String(), err, bad.err)
-		if out != nil {
+		if out.Messages != nil {
 			t.Errorf("results %v despite an error", out)
 		}
 	}
@@ -354,6 +359,9 @@ func repeatedPublish(t *testing.T, c catalogue.Catalogue) {
 	first := publish(t, c, r)
 
 	r.At = now.Add(time.Minute)
+	if p, err := c.Publish(ctx, r); err != nil || !p.Repeated {
+		t.Errorf("Repeated = %v, %v; want true", p.Repeated, err)
+	}
 	if again := publish(t, c, r); !slices.Equal(again, first) {
 		t.Errorf("repeating gave %v, want %v", again, first)
 	}
@@ -444,7 +452,7 @@ func staging(t *testing.T, c catalogue.Catalogue) {
 	stage(t, c, site1, f1, "one")
 	stage(t, c, site1, f2, "")
 	r := stageRequest(site1, f1, "renamed")
-	r.Expires = now.Add(2 * time.Hour)
+	r.At, r.Expires = now.Add(time.Minute), now.Add(2*time.Hour)
 	if _, err := c.Stage(ctx, r, content.NewKey(f1)); err != nil {
 		t.Fatal(err)
 	}
@@ -453,7 +461,7 @@ func staging(t *testing.T, c catalogue.Catalogue) {
 	if err != nil || len(got) != 2 {
 		t.Fatalf("Staged = %v, %v; want 2", got, err)
 	}
-	if g := got[0]; g.Fingerprint != f1 || g.Name != "renamed" || !g.Expires.Equal(r.Expires) || g.Published {
+	if g := got[0]; g.Fingerprint != f1 || g.Name != "renamed" || !g.Updated.Equal(r.At) || !g.Expires.Equal(r.Expires) || g.Published {
 		t.Errorf("first is %+v", g)
 	}
 	if g := got[1]; g.Fingerprint != f2 || !g.Published {
@@ -496,6 +504,12 @@ func shortcuts(t *testing.T, c catalogue.Catalogue) {
 	try := func(what string, a model.AccountRef, fp model.Fingerprint, s catalogue.Shortcut, want bool) {
 		t.Helper()
 		before, _ := c.Staged(ctx, a)
+		if held, err := c.IsHeld(ctx, a, fp, s); err != nil || held != want {
+			t.Errorf("%s: IsHeld = %v, %v; want %v", what, held, err, want)
+		}
+		if after, _ := c.Staged(ctx, a); !slices.Equal(after, before) {
+			t.Errorf("%s: IsHeld changed something", what)
+		}
 		held, err := c.StageHeld(ctx, stageRequest(a, fp, ""), s)
 		if err != nil || held != want {
 			t.Errorf("%s: StageHeld = %v, %v; want %v", what, held, err, want)
@@ -631,12 +645,16 @@ func concurrentPublish(t *testing.T, c catalogue.Catalogue) {
 	f := file()
 	stage(t, c, site1, f, "")
 	results := make([][]catalogue.Published, 20)
+	var originals atomic.Int32
 	var wg sync.WaitGroup
 	for i := range results {
 		wg.Go(func() {
-			var err error
-			if results[i], err = c.Publish(ctx, request(site1, f, logs, usage)); err != nil {
+			p, err := c.Publish(ctx, request(site1, f, logs, usage))
+			if err != nil {
 				t.Error(err)
+			}
+			if results[i] = p.Messages; !p.Repeated {
+				originals.Add(1)
 			}
 		})
 	}
@@ -645,6 +663,9 @@ func concurrentPublish(t *testing.T, c catalogue.Catalogue) {
 		if !slices.Equal(r, results[0]) {
 			t.Fatalf("results differ: %v and %v", r, results[0])
 		}
+	}
+	if n := originals.Load(); n != 1 {
+		t.Errorf("%d requests claim to be the original", n)
 	}
 	wantPending(t, c, logsArchive, results[0][0].Message)
 }
@@ -718,4 +739,58 @@ func concurrentStaging(t *testing.T, c catalogue.Catalogue) {
 	if lost, err := c.Forgotten(ctx, all); err != nil || len(lost) != 0 {
 		t.Errorf("copies unaccounted for: %v, %v", lost, err)
 	}
+}
+
+func secrets(t *testing.T, c catalogue.Catalogue) {
+	h1, h2, wrong := [32]byte{1}, [32]byte{2}, [32]byte{3}
+	for i, h := range [][32]byte{h1, h2} { // two at once, so one can replace the other
+		want(t, "create", c.CreateSecret(ctx, catalogue.Secret{Account: site1, ID: fmt.Sprint(i), Hash: h, Created: by}), nil)
+		want(t, "its own secret", c.Authenticate(ctx, site1, h), nil)
+	}
+	want(t, "the first still works", c.Authenticate(ctx, site1, h1), nil)
+	want(t, "wrong secret", c.Authenticate(ctx, site1, wrong), model.ErrBadSecret)
+	want(t, "someone else's secret", c.Authenticate(ctx, site2, h1), model.ErrBadSecret)
+	want(t, "no such account", c.Authenticate(ctx, account("isp/nobody"), h1), model.ErrBadSecret)
+	want(t, "same name in another group", c.Authenticate(ctx, account("billing/site1"), h1), model.ErrBadSecret)
+	want(t, "for no such account", c.CreateSecret(ctx, catalogue.Secret{Account: account("isp/nobody"), ID: "x", Created: by}), model.ErrNotFound)
+}
+
+func isPublisher(t *testing.T, c catalogue.Catalogue) {
+	for a, w := range map[model.AccountRef]bool{site1: true, site2: true, loader: false, stranger: false} {
+		if ok, err := c.IsPublisher(ctx, a); err != nil || ok != w {
+			t.Errorf("%s: %v, %v; want %v", a, ok, err, w)
+		}
+	}
+	_, err := c.IsPublisher(ctx, account("isp/nobody"))
+	want(t, "no such account", err, model.ErrNotFound)
+}
+
+func fetch(t *testing.T, c catalogue.Catalogue) {
+	f := file()
+	k := stage(t, c, site1, f, "x")
+	ms := publish(t, c, request(site1, f, logs, usage))
+	if ps := pending(t, c, logsArchive); !ps[0].Fetched.IsZero() {
+		t.Errorf("fetched at %v before it was", ps[0].Fetched)
+	}
+	for _, at := range []time.Time{now.Add(time.Minute), now.Add(time.Hour)} {
+		p, err := c.Fetch(ctx, site2, logsArchive, ms[0].Message, at)
+		if err != nil || p.Content != k || p.Fingerprint != f || p.Name != "x" || !p.Fetched.Equal(at) {
+			t.Errorf("Fetch = %+v, %v", p, err)
+		}
+	}
+	if ps := pending(t, c, logsArchive); len(ps) != 1 || !ps[0].Fetched.Equal(now.Add(time.Hour)) {
+		t.Errorf("after fetching, pending is %+v", ps)
+	}
+	if ps := pending(t, c, logsBilling); !ps[0].Fetched.IsZero() {
+		t.Error("another subscription is shown as having fetched it")
+	}
+	want(t, "acknowledge", c.Acknowledge(ctx, site2, logsArchive, ms[0].Message, f, now), nil)
+	_, err := c.Fetch(ctx, site2, logsArchive, ms[0].Message, now)
+	want(t, "fetch again after acknowledging", err, nil)
+	wantPending(t, c, logsArchive)
+
+	_, err = c.Fetch(ctx, loader, logsArchive, ms[0].Message, now)
+	want(t, "someone else's subscription", err, model.ErrNotSubscriber)
+	_, err = c.Fetch(ctx, site2, logsArchive, ms[1].Message, now)
+	want(t, "message from another channel", err, model.ErrNotFound)
 }

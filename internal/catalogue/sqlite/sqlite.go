@@ -207,6 +207,38 @@ func (c *Catalogue) CreateSubscription(ctx context.Context, s catalogue.Subscrip
 	return c.createRelation(ctx, "subscription", s.ChannelRef, s.Subscription, "subscription "+s.String(), s.About, s.Accounts, s.Created)
 }
 
+func (c *Catalogue) CreateSecret(ctx context.Context, s catalogue.Secret) error {
+	return c.change(ctx, func(tx *sql.Tx) error {
+		account, err := findAccount(ctx, tx, s.Account)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO secrets (id, account_id, title, hash, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)",
+			s.ID, account, s.Title, s.Hash[:], s.Created.At.UnixMilli(), s.Created.By)
+		return err
+	})
+}
+
+func (c *Catalogue) Authenticate(ctx context.Context, a model.AccountRef, hash [32]byte) error {
+	var ok bool
+	err := c.read.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM secrets s JOIN accounts a ON a.id = s.account_id JOIN groups g ON g.id = a.group_id
+		WHERE g.name = ? AND a.name = ? AND s.hash = ?)`, a.Group, a.Account, hash[:]).Scan(&ok)
+	if err == nil && !ok {
+		err = model.ErrBadSecret
+	}
+	return err
+}
+
+func (c *Catalogue) IsPublisher(ctx context.Context, a model.AccountRef) (ok bool, err error) {
+	account, err := findAccount(ctx, c.read, a)
+	if err != nil {
+		return false, err
+	}
+	err = c.read.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM publisher_accounts WHERE account_id = ?)", account).Scan(&ok)
+	return ok, err
+}
+
 // createRelation adds a publisher or a subscription, whose tables are alike.
 func (c *Catalogue) createRelation(ctx context.Context, kind string, ch model.ChannelRef, name, what string, a catalogue.About, accounts []model.AccountRef, by catalogue.Created) error {
 	return c.change(ctx, func(tx *sql.Tx) error {
@@ -274,10 +306,10 @@ func stage(ctx context.Context, tx *sql.Tx, account int64, r catalogue.StageRequ
 		return err
 	}
 	_, err := tx.ExecContext(ctx,
-		`INSERT INTO staging (account_id, fingerprint, name, uploaded, expires_at) VALUES (?, ?, ?, ?, ?)
+		`INSERT INTO staging (account_id, fingerprint, name, uploaded, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (account_id, fingerprint) DO UPDATE
-		 SET name = excluded.name, uploaded = max(uploaded, excluded.uploaded), expires_at = excluded.expires_at`,
-		account, fp, r.Name, uploaded, r.Expires.UnixMilli())
+		 SET name = excluded.name, uploaded = max(uploaded, excluded.uploaded), updated_at = excluded.updated_at, expires_at = excluded.expires_at`,
+		account, fp, r.Name, uploaded, r.At.UnixMilli(), r.Expires.UnixMilli())
 	return err
 }
 
@@ -290,32 +322,43 @@ func (c *Catalogue) StageHeld(ctx context.Context, r catalogue.StageRequest, s c
 		if err != nil {
 			return err
 		}
-		fp := r.Fingerprint.String()
-		var exists, staged, own, group bool
-		err = tx.QueryRowContext(ctx, `
-			SELECT
-				EXISTS (SELECT 1 FROM blobs WHERE fingerprint = ?1),
-				EXISTS (SELECT 1 FROM staging WHERE fingerprint = ?1 AND account_id = ?2 AND published = 0),
-				EXISTS (SELECT 1 FROM staging WHERE fingerprint = ?1 AND account_id = ?2 AND uploaded = 1)
-				OR EXISTS (SELECT 1 FROM messages WHERE fingerprint = ?1 AND account_id = ?2 AND uploaded = 1),
-				EXISTS (SELECT 1 FROM staging s JOIN accounts a ON a.id = s.account_id JOIN groups g ON g.id = a.group_id
-				        WHERE s.fingerprint = ?1 AND g.name = ?3)
-				OR EXISTS (SELECT 1 FROM messages m JOIN channels c ON c.id = m.channel_id JOIN groups g ON g.id = c.group_id
-				           WHERE m.fingerprint = ?1 AND g.name = ?3)`,
-			fp, account, r.Account.Group).Scan(&exists, &staged, &own, &group)
-		if err != nil {
+		var own bool
+		if held, own, err = isHeld(ctx, tx, account, r.Account.Group, r.Fingerprint, s); err != nil || !held {
 			return err
 		}
-		switch {
-		case !exists:
-			return nil
-		case staged, s == catalogue.ShortcutServer, s == catalogue.ShortcutGroup && (own || group):
-			held = true
-			return stage(ctx, tx, account, r, own)
-		}
-		return nil
+		return stage(ctx, tx, account, r, own)
 	})
 	return held && err == nil, err
+}
+
+func (c *Catalogue) IsHeld(ctx context.Context, a model.AccountRef, fp model.Fingerprint, s catalogue.Shortcut) (bool, error) {
+	account, err := findAccount(ctx, c.read, a)
+	if err != nil {
+		return false, err
+	}
+	held, _, err := isHeld(ctx, c.read, account, a.Group, fp, s)
+	return held, err
+}
+
+// isHeld decides whether an account need not upload a file. It also returns
+// whether the account has uploaded the file itself.
+func isHeld(ctx context.Context, q querier, account int64, group string, fp model.Fingerprint, s catalogue.Shortcut) (held, own bool, err error) {
+	var exists, staged, inGroup bool
+	err = q.QueryRowContext(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM blobs WHERE fingerprint = ?1),
+			EXISTS (SELECT 1 FROM staging WHERE fingerprint = ?1 AND account_id = ?2 AND published = 0),
+			EXISTS (SELECT 1 FROM staging WHERE fingerprint = ?1 AND account_id = ?2 AND uploaded = 1)
+			OR EXISTS (SELECT 1 FROM messages WHERE fingerprint = ?1 AND account_id = ?2 AND uploaded = 1),
+			EXISTS (SELECT 1 FROM staging s JOIN accounts a ON a.id = s.account_id JOIN groups g ON g.id = a.group_id
+			        WHERE s.fingerprint = ?1 AND g.name = ?3)
+			OR EXISTS (SELECT 1 FROM messages m JOIN channels c ON c.id = m.channel_id JOIN groups g ON g.id = c.group_id
+			           WHERE m.fingerprint = ?1 AND g.name = ?3)`,
+		fp.String(), account, group).Scan(&exists, &staged, &own, &inGroup)
+	if err != nil || !exists {
+		return false, own, err
+	}
+	return staged || s == catalogue.ShortcutServer || s == catalogue.ShortcutGroup && (own || inGroup), own, nil
 }
 
 func (c *Catalogue) Staged(ctx context.Context, r model.AccountRef) ([]catalogue.StagedFile, error) {
@@ -325,14 +368,15 @@ func (c *Catalogue) Staged(ctx context.Context, r model.AccountRef) ([]catalogue
 	}
 	return collect(ctx, c.read, func(rows *sql.Rows) (f catalogue.StagedFile, err error) {
 		var fp string
-		var expires int64
-		if err := rows.Scan(&fp, &f.Name, &expires, &f.Published); err != nil {
+		var updated, expires int64
+		if err := rows.Scan(&fp, &f.Name, &updated, &expires, &f.Published); err != nil {
 			return f, err
 		}
+		f.Updated = time.UnixMilli(updated)
 		f.Expires = time.UnixMilli(expires)
 		f.Fingerprint, err = model.ParseFingerprint(fp)
 		return f, err
-	}, "SELECT fingerprint, name, expires_at, published FROM staging WHERE account_id = ? ORDER BY id", account)
+	}, "SELECT fingerprint, name, updated_at, expires_at, published FROM staging WHERE account_id = ? ORDER BY id", account)
 }
 
 func (c *Catalogue) Unstage(ctx context.Context, r model.AccountRef, fp model.Fingerprint) error {
@@ -354,9 +398,9 @@ func (c *Catalogue) Unstage(ctx context.Context, r model.AccountRef, fp model.Fi
 	})
 }
 
-func (c *Catalogue) Publish(ctx context.Context, r catalogue.PublishRequest) (out []catalogue.Published, err error) {
+func (c *Catalogue) Publish(ctx context.Context, r catalogue.PublishRequest) (p catalogue.Publication, err error) {
 	if err := r.Check(); err != nil {
-		return nil, err
+		return p, err
 	}
 	err = c.change(ctx, func(tx *sql.Tx) error {
 		account, err := findAccount(ctx, tx, r.Account)
@@ -380,7 +424,8 @@ func (c *Catalogue) Publish(ctx context.Context, r catalogue.PublishRequest) (ou
 			name = fp
 		}
 		if published {
-			out, err = repeated(ctx, tx, staging, name, r)
+			p.Repeated = true
+			p.Messages, err = repeated(ctx, tx, staging, name, r)
 			return err
 		}
 
@@ -393,7 +438,7 @@ func (c *Catalogue) Publish(ctx context.Context, r catalogue.PublishRequest) (ou
 			if err != nil {
 				return err
 			}
-			id := catalogue.NewMessageID(r.At)
+			id := catalogue.NewID(r.At)
 			res, err := tx.ExecContext(ctx,
 				`INSERT INTO messages (id, channel_id, publisher_id, account_id, staging_id, fingerprint, name, description, uploaded, published_at)
 				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -408,15 +453,15 @@ func (c *Catalogue) Publish(ctx context.Context, r catalogue.PublishRequest) (ou
 			if _, err := tx.ExecContext(ctx, "INSERT INTO deliveries (subscription_id, message_seq) SELECT id, ? FROM subscriptions WHERE channel_id = ?", seq, channel); err != nil {
 				return err
 			}
-			out = append(out, catalogue.Published{Channel: t.Channel, Message: id, Name: name})
+			p.Messages = append(p.Messages, catalogue.Published{Channel: t.Channel, Message: id, Name: name})
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE staging SET published = 1, expires_at = ? WHERE id = ?", r.RememberUntil.UnixMilli(), staging)
+		_, err = tx.ExecContext(ctx, "UPDATE staging SET published = 1, updated_at = ?, expires_at = ? WHERE id = ?", r.At.UnixMilli(), r.RememberUntil.UnixMilli(), staging)
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return catalogue.Publication{}, err
 	}
-	return out, nil
+	return p, nil
 }
 
 // choosePublisher finds which of an account's publisher records to use.
@@ -492,19 +537,70 @@ func (c *Catalogue) Pending(ctx context.Context, by model.AccountRef, s model.Su
 	if err != nil {
 		return nil, err
 	}
-	return collect(ctx, c.read, func(rows *sql.Rows) (p catalogue.Pending, err error) {
-		var fp string
-		var at int64
-		if err := rows.Scan(&p.Message, &fp, &p.Name, &p.Description, &p.Publisher, &at, &p.Content); err != nil {
-			return p, err
-		}
-		p.Published = time.UnixMilli(at)
-		p.Fingerprint, err = model.ParseFingerprint(fp)
+	return collect(ctx, c.read, scanPending, selectPending+"WHERE d.subscription_id = ? AND d.state = 'pending' ORDER BY d.message_seq LIMIT ?", id, limit)
+}
+
+const selectPending = `
+	SELECT m.id, m.fingerprint, m.name, m.description, p.name, m.published_at, coalesce(d.last_fetched, 0), b.key
+	FROM deliveries d JOIN messages m ON m.seq = d.message_seq
+	JOIN publishers p ON p.id = m.publisher_id JOIN blobs b ON b.fingerprint = m.fingerprint
+	`
+
+func scanPending(rows *sql.Rows) (p catalogue.Pending, err error) {
+	var fp string
+	var published, fetched int64
+	if err := rows.Scan(&p.Message, &fp, &p.Name, &p.Description, &p.Publisher, &published, &fetched, &p.Content); err != nil {
 		return p, err
-	}, `SELECT m.id, m.fingerprint, m.name, m.description, p.name, m.published_at, b.key
-	    FROM deliveries d JOIN messages m ON m.seq = d.message_seq
-	    JOIN publishers p ON p.id = m.publisher_id JOIN blobs b ON b.fingerprint = m.fingerprint
-	    WHERE d.subscription_id = ? AND d.state = 'pending' ORDER BY d.message_seq LIMIT ?`, id, limit)
+	}
+	p.Published = time.UnixMilli(published)
+	if fetched != 0 {
+		p.Fetched = time.UnixMilli(fetched)
+	}
+	p.Fingerprint, err = model.ParseFingerprint(fp)
+	return p, err
+}
+
+// findDelivery finds what a subscription was sent.
+func findDelivery(ctx context.Context, tx *sql.Tx, subscription int64, message string) (seq int64, state, fp string, err error) {
+	err = tx.QueryRowContext(ctx,
+		"SELECT m.seq, d.state, m.fingerprint FROM messages m JOIN deliveries d ON d.message_seq = m.seq WHERE m.id = ? AND d.subscription_id = ?", message, subscription).
+		Scan(&seq, &state, &fp)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = fmt.Errorf("%w: message %s", model.ErrNotFound, message)
+	}
+	return seq, state, fp, err
+}
+
+func settled(state string) error { return fmt.Errorf("%w: it was %s", model.ErrSettled, state) }
+
+func (c *Catalogue) Fetch(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, message string, at time.Time) (p catalogue.Pending, err error) {
+	err = c.change(ctx, func(tx *sql.Tx) error {
+		id, err := findSubscription(ctx, tx, by, s)
+		if err != nil {
+			return err
+		}
+		seq, state, _, err := findDelivery(ctx, tx, id, message)
+		if err != nil {
+			return err
+		} else if state != "pending" && state != "acknowledged" {
+			return settled(state)
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE deliveries SET first_fetched = coalesce(first_fetched, ?1), last_fetched = ?1 WHERE subscription_id = ?2 AND message_seq = ?3", at.UnixMilli(), id, seq); err != nil {
+			return err
+		}
+		found, err := collect(ctx, tx, scanPending, selectPending+"WHERE d.subscription_id = ? AND d.message_seq = ?", id, seq)
+		if err != nil {
+			return err
+		} else if len(found) == 0 {
+			return fmt.Errorf("%w: its content is no longer kept", model.ErrSettled)
+		}
+		p = found[0]
+		return nil
+	})
+	if err != nil {
+		return catalogue.Pending{}, err
+	}
+	return p, nil
 }
 
 func (c *Catalogue) Acknowledge(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, message string, fp model.Fingerprint, at time.Time) error {
@@ -513,14 +609,8 @@ func (c *Catalogue) Acknowledge(ctx context.Context, by model.AccountRef, s mode
 		if err != nil {
 			return err
 		}
-		var seq int64
-		var state, actual string
-		err = tx.QueryRowContext(ctx,
-			"SELECT m.seq, d.state, m.fingerprint FROM messages m JOIN deliveries d ON d.message_seq = m.seq WHERE m.id = ? AND d.subscription_id = ?", message, id).
-			Scan(&seq, &state, &actual)
+		seq, state, actual, err := findDelivery(ctx, tx, id, message)
 		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			return fmt.Errorf("%w: message %s", model.ErrNotFound, message)
 		case err != nil:
 			return err
 		case actual != fp.String():
@@ -528,7 +618,7 @@ func (c *Catalogue) Acknowledge(ctx context.Context, by model.AccountRef, s mode
 		case state == "acknowledged":
 			return nil
 		case state != "pending":
-			return fmt.Errorf("%w: it was %s", model.ErrSettled, state)
+			return settled(state)
 		}
 		_, err = tx.ExecContext(ctx, "UPDATE deliveries SET state = 'acknowledged', settled_at = ? WHERE subscription_id = ? AND message_seq = ?", at.UnixMilli(), id, seq)
 		return err

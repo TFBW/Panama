@@ -23,6 +23,16 @@ CREATE TABLE accounts (
 	UNIQUE (group_id, name)
 ) STRICT;
 
+CREATE TABLE secrets (
+	id         TEXT NOT NULL PRIMARY KEY,
+	account_id INTEGER NOT NULL REFERENCES accounts,
+	title      TEXT NOT NULL,
+	hash       BLOB NOT NULL,
+	created_at INTEGER NOT NULL,
+	created_by TEXT NOT NULL,
+	UNIQUE (account_id, hash)
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE channels (
 	id         INTEGER PRIMARY KEY,
 	group_id   INTEGER NOT NULL REFERENCES groups,
@@ -54,6 +64,7 @@ CREATE TABLE publisher_accounts (
 	account_id   INTEGER NOT NULL REFERENCES accounts,
 	PRIMARY KEY (publisher_id, account_id)
 ) STRICT, WITHOUT ROWID;
+CREATE INDEX publisher_accounts_by_account ON publisher_accounts (account_id);
 
 CREATE TABLE subscriptions (
 	id         INTEGER PRIMARY KEY,
@@ -89,6 +100,7 @@ CREATE TABLE staging (
 	fingerprint  TEXT NOT NULL,
 	name         TEXT NOT NULL,
 	uploaded     INTEGER NOT NULL, -- 0 if the account only quoted the fingerprint
+	updated_at   INTEGER NOT NULL,
 	expires_at   INTEGER NOT NULL,
 	published    INTEGER NOT NULL DEFAULT 0,
 	UNIQUE (account_id, fingerprint)
@@ -121,6 +133,8 @@ CREATE TABLE deliveries (
 	state           TEXT NOT NULL DEFAULT 'pending'
 	                CHECK (state IN ('pending', 'acknowledged', 'missed', 'cancelled')),
 	settled_at      INTEGER,
+	first_fetched   INTEGER,
+	last_fetched    INTEGER,
 	PRIMARY KEY (subscription_id, message_seq),
 	CHECK ((state = 'pending') = (settled_at IS NULL))
 ) STRICT, WITHOUT ROWID;

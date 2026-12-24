@@ -24,6 +24,10 @@ var (
 	// by a request that differs from this one.
 	ErrPublishedDifferently = errors.New("already published differently; stage it again")
 
+	// ErrBadSecret means the account does not exist, or the secret is not one of
+	// its own. It does not say which.
+	ErrBadSecret = errors.New("unknown account or wrong secret")
+
 	// ErrSettled means a delivery was missed or cancelled, so it can no longer
 	// be acknowledged.
 	ErrSettled = errors.New("delivery is no longer pending")

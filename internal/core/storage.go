@@ -27,6 +27,8 @@ type Storage struct {
 	Catalogue catalogue.Catalogue
 	Settings  Settings
 	Now       func() time.Time // time.Now, unless testing
+
+	arrivals signal // set off by each publication
 }
 
 // Settings are the limits that Storage applies.
@@ -38,16 +40,33 @@ type Settings struct {
 	// of it, before it is taken for the remains of a crash. It must be much
 	// longer than the moment between storing content and recording it.
 	OrphanLife time.Duration
+
+	// RepeatLife is how long a repeated request to publish is recognised.
+	RepeatLife time.Duration
+
+	// Shortcut is how widely to look for a file that need not be uploaded.
+	Shortcut catalogue.Shortcut
+
+	// MaxFile is the largest file accepted, in bytes. Zero means no limit.
+	MaxFile int64
+
+	// MinFree is the fraction of the disk to leave free.
+	MinFree float64
 }
 
 // DefaultSettings are those of the specification.
-var DefaultSettings = Settings{StagingLife: 7 * 24 * time.Hour, OrphanLife: 24 * time.Hour}
+var DefaultSettings = Settings{
+	StagingLife: 7 * 24 * time.Hour,
+	OrphanLife:  24 * time.Hour,
+	RepeatLife:  7 * 24 * time.Hour,
+	MinFree:     0.10,
+}
 
 // Upload receives content for an account's staging area, starting at offset,
 // and returns how many bytes are now held. A nil error means that the file is
 // complete, matches its fingerprint, and is safely staged.
 func (s *Storage) Upload(ctx context.Context, by model.AccountRef, fp model.Fingerprint, name string, offset int64, r io.Reader) (int64, error) {
-	request := catalogue.StageRequest{Account: by, Fingerprint: fp, Name: name, Expires: s.Now().Add(s.Settings.StagingLife)}
+	request := catalogue.StageRequest{Account: by, Fingerprint: fp, Name: name}
 	if err := request.Check(); err != nil {
 		return 0, err // better now than after receiving the content
 	}
@@ -57,7 +76,8 @@ func (s *Storage) Upload(ctx context.Context, by model.AccountRef, fp model.Fing
 	}
 	// The content has arrived, so record it even if the client has gone.
 	ctx = context.WithoutCancel(ctx)
-	request.Expires = s.Now().Add(s.Settings.StagingLife)
+	request.At = s.Now()
+	request.Expires = request.At.Add(s.Settings.StagingLife)
 	surplus, err := s.Catalogue.Stage(ctx, request, key)
 	if err != nil {
 		return held, err // Tidy will remove the content

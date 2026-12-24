@@ -112,6 +112,15 @@ func firstError(errs ...error) error {
 	return nil
 }
 
+// Secret is what an account uses to prove who it is. Only a hash is kept.
+type Secret struct {
+	Account model.AccountRef
+	ID      string
+	Title   string
+	Hash    [32]byte
+	Created Created
+}
+
 // Shortcut says how widely to look for a file that need not be uploaded
 // because it is already held. See section 4.5 of the specification.
 type Shortcut int
@@ -127,6 +136,7 @@ type StageRequest struct {
 	Account     model.AccountRef
 	Fingerprint model.Fingerprint
 	Name        string // optional
+	At          time.Time
 	Expires     time.Time
 }
 
@@ -143,6 +153,7 @@ func checkOptionalName(s string) error {
 type StagedFile struct {
 	Fingerprint model.Fingerprint
 	Name        string
+	Updated     time.Time // when it was last staged or published
 	Expires     time.Time
 	Published   bool
 }
@@ -196,6 +207,12 @@ type Published struct {
 	Name    string
 }
 
+// Publication is everything that one request published.
+type Publication struct {
+	Messages []Published
+	Repeated bool // it was done earlier, by an identical request
+}
+
 // Pending is a message waiting to be collected.
 type Pending struct {
 	Message     string // ID
@@ -204,6 +221,7 @@ type Pending struct {
 	Description string
 	Publisher   string
 	Published   time.Time
+	Fetched     time.Time // when it was last fetched; zero if it never was
 	Content     content.Key
 }
 
@@ -223,6 +241,14 @@ type Catalogue interface {
 	CreateChannel(context.Context, Channel) error
 	CreatePublisher(context.Context, Publisher) error
 	CreateSubscription(context.Context, Subscription) error
+	CreateSecret(context.Context, Secret) error
+
+	// Authenticate checks that a secret belongs to an account. If not, it
+	// fails with model.ErrBadSecret.
+	Authenticate(ctx context.Context, a model.AccountRef, hash [32]byte) error
+
+	// IsPublisher reports whether an account is a publisher on any channel.
+	IsPublisher(context.Context, model.AccountRef) (bool, error)
 
 	// Stage records that an account has uploaded a file, stored under key.
 	//
@@ -243,6 +269,9 @@ type Catalogue interface {
 	// published counts as held, so that repeating an upload is harmless.
 	StageHeld(ctx context.Context, r StageRequest, s Shortcut) (bool, error)
 
+	// IsHeld returns what StageHeld would, and changes nothing.
+	IsHeld(ctx context.Context, a model.AccountRef, fp model.Fingerprint, s Shortcut) (bool, error)
+
 	// Staged lists an account's staging area, oldest first.
 	Staged(context.Context, model.AccountRef) ([]StagedFile, error)
 
@@ -260,11 +289,17 @@ type Catalogue interface {
 	// It fails with model.ErrNotFound if the file is not staged or a channel
 	// does not exist, model.ErrNotPublisher if the account may not publish to
 	// a channel, and model.ErrAmbiguousPublisher if a target must name one.
-	Publish(context.Context, PublishRequest) ([]Published, error)
+	Publish(context.Context, PublishRequest) (Publication, error)
 
 	// Pending lists what a subscription has yet to acknowledge, oldest first.
 	// It fails with model.ErrNotSubscriber if the account may not collect.
 	Pending(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, limit int) ([]Pending, error)
+
+	// Fetch returns a message so that its content can be collected, and records
+	// the time. Messages already acknowledged can be fetched again while their
+	// content lasts. It fails as Acknowledge does, except that there is no
+	// fingerprint to be wrong.
+	Fetch(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, message string, at time.Time) (Pending, error)
 
 	// Acknowledge records that a message was received. Repeating it is
 	// harmless. It fails with model.ErrMismatch if the fingerprint is not that

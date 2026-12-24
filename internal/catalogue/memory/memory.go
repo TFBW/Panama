@@ -24,6 +24,7 @@ type staged struct {
 	order     int
 	name      string
 	uploaded  bool
+	updated   time.Time
 	expires   time.Time
 	published []*message // nil until published
 }
@@ -40,6 +41,7 @@ type message struct {
 type delivery struct {
 	m            *message
 	acknowledged bool
+	fetched      time.Time
 }
 
 type subscription struct {
@@ -47,11 +49,17 @@ type subscription struct {
 	deliveries []*delivery
 }
 
+type secret struct {
+	account model.AccountRef
+	hash    [32]byte
+}
+
 // Catalogue is a catalogue.Catalogue.
 type Catalogue struct {
 	mu            sync.Mutex
 	groups        map[string]bool
 	accounts      map[model.AccountRef]bool
+	secrets       map[secret]bool
 	channels      map[model.ChannelRef]bool
 	publishers    map[model.PublisherRef][]model.AccountRef
 	subscriptions map[model.SubscriptionRef]*subscription
@@ -68,6 +76,7 @@ func New() *Catalogue {
 	return &Catalogue{
 		groups:        map[string]bool{},
 		accounts:      map[model.AccountRef]bool{},
+		secrets:       map[secret]bool{},
 		channels:      map[model.ChannelRef]bool{},
 		publishers:    map[model.PublisherRef][]model.AccountRef{},
 		subscriptions: map[model.SubscriptionRef]*subscription{},
@@ -159,6 +168,36 @@ func (c *Catalogue) CreateSubscription(_ context.Context, s catalogue.Subscripti
 	return add(c.subscriptions, s.SubscriptionRef, &subscription{accounts: slices.Clone(s.Accounts)})
 }
 
+func (c *Catalogue) CreateSecret(_ context.Context, s catalogue.Secret) error {
+	defer c.lock()()
+	if err := need(c.accounts[s.Account], "account", s.Account); err != nil {
+		return err
+	}
+	c.secrets[secret{s.Account, s.Hash}] = true
+	return nil
+}
+
+func (c *Catalogue) Authenticate(_ context.Context, a model.AccountRef, hash [32]byte) error {
+	defer c.lock()()
+	if !c.secrets[secret{a, hash}] {
+		return model.ErrBadSecret
+	}
+	return nil
+}
+
+func (c *Catalogue) IsPublisher(_ context.Context, a model.AccountRef) (bool, error) {
+	defer c.lock()()
+	if err := need(c.accounts[a], "account", a); err != nil {
+		return false, err
+	}
+	for _, accounts := range c.publishers {
+		if slices.Contains(accounts, a) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (c *Catalogue) stage(r catalogue.StageRequest, uploaded bool) {
 	id := stagingID{r.Account, r.Fingerprint}
 	s := c.staging[id]
@@ -167,7 +206,7 @@ func (c *Catalogue) stage(r catalogue.StageRequest, uploaded bool) {
 		s = &staged{order: c.order}
 		c.staging[id] = s
 	}
-	s.name, s.expires, s.uploaded = r.Name, r.Expires, s.uploaded || uploaded
+	s.name, s.updated, s.expires, s.uploaded = r.Name, r.At, r.Expires, s.uploaded || uploaded
 }
 
 func (c *Catalogue) Stage(_ context.Context, r catalogue.StageRequest, key content.Key) (content.Key, error) {
@@ -196,31 +235,41 @@ func (c *Catalogue) StageHeld(_ context.Context, r catalogue.StageRequest, s cat
 		return false, err
 	}
 	defer c.lock()()
-	if err := need(c.accounts[r.Account], "account", r.Account); err != nil {
-		return false, err
+	held, own, err := c.isHeld(r.Account, r.Fingerprint, s)
+	if held {
+		c.stage(r, own)
 	}
-	if _, ok := c.blobs[r.Fingerprint]; !ok {
-		return false, nil
+	return held, err
+}
+
+func (c *Catalogue) IsHeld(_ context.Context, a model.AccountRef, fp model.Fingerprint, s catalogue.Shortcut) (bool, error) {
+	defer c.lock()()
+	held, _, err := c.isHeld(a, fp, s)
+	return held, err
+}
+
+func (c *Catalogue) isHeld(a model.AccountRef, fp model.Fingerprint, s catalogue.Shortcut) (held, own bool, err error) {
+	if err := need(c.accounts[a], "account", a); err != nil {
+		return false, false, err
 	}
-	var own, group, waiting bool
+	if _, ok := c.blobs[fp]; !ok {
+		return false, false, nil
+	}
+	var waiting, group bool
 	for id, e := range c.staging {
-		if id.fp == r.Fingerprint {
-			own = own || id.account == r.Account && e.uploaded
-			waiting = waiting || id.account == r.Account && e.published == nil
-			group = group || id.account.Group == r.Account.Group
+		if id.fp == fp {
+			own = own || id.account == a && e.uploaded
+			waiting = waiting || id.account == a && e.published == nil
+			group = group || id.account.Group == a.Group
 		}
 	}
 	for _, m := range c.messages {
-		if m.fp == r.Fingerprint {
-			own = own || m.account == r.Account && m.uploaded
-			group = group || m.publisher.Group == r.Account.Group
+		if m.fp == fp {
+			own = own || m.account == a && m.uploaded
+			group = group || m.publisher.Group == a.Group
 		}
 	}
-	if waiting || s == catalogue.ShortcutServer || s == catalogue.ShortcutGroup && (own || group) {
-		c.stage(r, own)
-		return true, nil
-	}
-	return false, nil
+	return waiting || s == catalogue.ShortcutServer || s == catalogue.ShortcutGroup && (own || group), own, nil
 }
 
 func (c *Catalogue) Staged(_ context.Context, a model.AccountRef) ([]catalogue.StagedFile, error) {
@@ -238,7 +287,7 @@ func (c *Catalogue) Staged(_ context.Context, a model.AccountRef) ([]catalogue.S
 	var out []catalogue.StagedFile
 	for _, id := range ids {
 		s := c.staging[id]
-		out = append(out, catalogue.StagedFile{Fingerprint: id.fp, Name: s.name, Expires: s.expires.Truncate(time.Millisecond), Published: s.published != nil})
+		out = append(out, catalogue.StagedFile{Fingerprint: id.fp, Name: s.name, Updated: s.updated.Truncate(time.Millisecond), Expires: s.expires.Truncate(time.Millisecond), Published: s.published != nil})
 	}
 	return out, nil
 }
@@ -256,17 +305,17 @@ func (c *Catalogue) Unstage(_ context.Context, a model.AccountRef, fp model.Fing
 	return nil
 }
 
-func (c *Catalogue) Publish(_ context.Context, r catalogue.PublishRequest) ([]catalogue.Published, error) {
+func (c *Catalogue) Publish(_ context.Context, r catalogue.PublishRequest) (catalogue.Publication, error) {
 	if err := r.Check(); err != nil {
-		return nil, err
+		return catalogue.Publication{}, err
 	}
 	defer c.lock()()
 	if err := need(c.accounts[r.Account], "account", r.Account); err != nil {
-		return nil, err
+		return catalogue.Publication{}, err
 	}
 	s := c.staging[stagingID{r.Account, r.Fingerprint}]
 	if s == nil {
-		return nil, need(false, "staged file", r.Fingerprint)
+		return catalogue.Publication{}, need(false, "staged file", r.Fingerprint)
 	}
 	name := cmp.Or(r.Name, s.name, r.Fingerprint.String())
 	result := func(m *message) catalogue.Published {
@@ -281,18 +330,18 @@ func (c *Catalogue) Publish(_ context.Context, r catalogue.PublishRequest) ([]ca
 					m.name == name && m.description == r.Description
 			})
 			if i < 0 || len(s.published) != len(r.Targets) {
-				return nil, model.ErrPublishedDifferently
+				return catalogue.Publication{}, model.ErrPublishedDifferently
 			}
 			out = append(out, result(s.published[i]))
 		}
-		return out, nil
+		return catalogue.Publication{Messages: out, Repeated: true}, nil
 	}
 
 	// Work everything out before changing anything.
 	var ms []*message
 	for _, t := range r.Targets {
 		if err := need(c.channels[t.Channel], "channel", t.Channel); err != nil {
-			return nil, err
+			return catalogue.Publication{}, err
 		}
 		var found []model.PublisherRef
 		for p, accounts := range c.publishers {
@@ -301,11 +350,11 @@ func (c *Catalogue) Publish(_ context.Context, r catalogue.PublishRequest) ([]ca
 			}
 		}
 		if len(found) == 0 {
-			return nil, fmt.Errorf("%w: %s", model.ErrNotPublisher, t.Channel)
+			return catalogue.Publication{}, fmt.Errorf("%w: %s", model.ErrNotPublisher, t.Channel)
 		} else if len(found) > 1 {
-			return nil, fmt.Errorf("%w: %s", model.ErrAmbiguousPublisher, t.Channel)
+			return catalogue.Publication{}, fmt.Errorf("%w: %s", model.ErrAmbiguousPublisher, t.Channel)
 		}
-		ms = append(ms, &message{id: catalogue.NewMessageID(r.At), name: name, description: r.Description, publisher: found[0],
+		ms = append(ms, &message{id: catalogue.NewID(r.At), name: name, description: r.Description, publisher: found[0],
 			account: r.Account, uploaded: s.uploaded, fp: r.Fingerprint, at: r.At.Truncate(time.Millisecond)})
 	}
 	for _, m := range ms {
@@ -317,8 +366,8 @@ func (c *Catalogue) Publish(_ context.Context, r catalogue.PublishRequest) ([]ca
 		out = append(out, result(m))
 	}
 	c.messages = append(c.messages, ms...)
-	s.published, s.expires = ms, r.RememberUntil
-	return out, nil
+	s.published, s.updated, s.expires = ms, r.At, r.RememberUntil
+	return catalogue.Publication{Messages: out}, nil
 }
 
 func (c *Catalogue) find(by model.AccountRef, ref model.SubscriptionRef) (*subscription, error) {
@@ -342,11 +391,29 @@ func (c *Catalogue) Pending(_ context.Context, by model.AccountRef, ref model.Su
 	var out []catalogue.Pending
 	for _, d := range s.deliveries {
 		if !d.acknowledged && len(out) < limit {
-			out = append(out, catalogue.Pending{Message: d.m.id, Fingerprint: d.m.fp, Name: d.m.name, Description: d.m.description,
-				Publisher: d.m.publisher.Publisher, Published: d.m.at, Content: c.blobs[d.m.fp]})
+			out = append(out, c.pending(d))
 		}
 	}
 	return out, nil
+}
+
+func (c *Catalogue) pending(d *delivery) catalogue.Pending {
+	return catalogue.Pending{Message: d.m.id, Fingerprint: d.m.fp, Name: d.m.name, Description: d.m.description,
+		Publisher: d.m.publisher.Publisher, Published: d.m.at, Fetched: d.fetched, Content: c.blobs[d.m.fp]}
+}
+
+func (c *Catalogue) Fetch(_ context.Context, by model.AccountRef, ref model.SubscriptionRef, id string, at time.Time) (catalogue.Pending, error) {
+	defer c.lock()()
+	s, err := c.find(by, ref)
+	if err != nil {
+		return catalogue.Pending{}, err
+	}
+	i := slices.IndexFunc(s.deliveries, func(d *delivery) bool { return d.m.id == id })
+	if i < 0 {
+		return catalogue.Pending{}, need(false, "message", id)
+	}
+	s.deliveries[i].fetched = at.Truncate(time.Millisecond)
+	return c.pending(s.deliveries[i]), nil
 }
 
 func (c *Catalogue) Acknowledge(_ context.Context, by model.AccountRef, ref model.SubscriptionRef, id string, fp model.Fingerprint, _ time.Time) error {

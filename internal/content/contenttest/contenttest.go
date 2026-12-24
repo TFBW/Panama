@@ -65,6 +65,8 @@ func Run(t *testing.T, open func(t *testing.T) content.Store) {
 		{"MalformedKeys", malformedKeys},
 		{"Keys", keys},
 		{"DiscardStale", discardStale},
+		{"Unfinished", unfinished},
+		{"Space", space},
 	} {
 		t.Run(c.name, func(t *testing.T) { c.fn(t, open(t)) })
 	}
@@ -489,5 +491,44 @@ func discardStale(t *testing.T, s content.Store) {
 	close(r.release)
 	if err := <-result; err != nil {
 		t.Errorf("upload in progress was disturbed: %v", err)
+	}
+}
+
+func unfinished(t *testing.T, s content.Store) {
+	a, b := Data(500), Data(600)
+	fa, fb := Fingerprint(a), Fingerprint(b)
+	start := time.Now().Add(-time.Second) // some filesystems keep coarse times
+	partly(t, s, owner, fa, 0, a[:100])
+	partly(t, s, owner, fb, 0, b[:200])
+	partly(t, s, "someone/else", fa, 0, a[:300])
+	list := func() map[model.Fingerprint]int64 {
+		us, err := s.Unfinished(ctx, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[model.Fingerprint]int64{}
+		for _, u := range us {
+			m[u.Fingerprint] = u.Held
+			if u.Touched.Before(start) || u.Touched.After(time.Now().Add(time.Second)) {
+				t.Errorf("touched at %v", u.Touched)
+			}
+		}
+		return m
+	}
+	if m := list(); len(m) != 2 || m[fa] != 100 || m[fb] != 200 {
+		t.Errorf("Unfinished = %v", m)
+	}
+	write(t, s, owner, fa, 100, a[100:])
+	if m := list(); len(m) != 1 || m[fb] != 200 {
+		t.Errorf("after finishing one, Unfinished = %v", m)
+	}
+	if us, err := s.Unfinished(ctx, "nobody"); err != nil || len(us) != 0 {
+		t.Errorf("for an unknown owner: %v, %v", us, err)
+	}
+}
+
+func space(t *testing.T, s content.Store) {
+	if free, total, err := s.Space(ctx); err != nil || free <= 0 || total < free {
+		t.Errorf("Space = %d, %d, %v", free, total, err)
 	}
 }

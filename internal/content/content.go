@@ -48,6 +48,9 @@ var (
 	// ErrTooLong means there was more input than the fingerprint declared.
 	ErrTooLong = errors.New("content is longer than its fingerprint says")
 
+	// ErrNoSpace means the store is full. What arrived is kept.
+	ErrNoSpace = errors.New("not enough free space")
+
 	// ErrSuperseded means a newer attempt at the same upload has taken over.
 	ErrSuperseded = errors.New("a newer upload of the same file has taken over")
 )
@@ -59,6 +62,13 @@ func (e *OffsetError) Error() string {
 	return fmt.Sprintf("cannot resume at %d: only %d bytes are held", e.Offset, e.Held)
 }
 
+// Unfinished is an upload that is not complete.
+type Unfinished struct {
+	Fingerprint model.Fingerprint
+	Held        int64
+	Touched     time.Time // when content last arrived
+}
+
 // Store keeps file content. Implementations must pass contenttest.Run.
 //
 // The owner of an upload is any non-empty string. Uploads by different owners
@@ -66,6 +76,9 @@ func (e *OffsetError) Error() string {
 type Store interface {
 	// Held returns how many bytes of an unfinished upload are held.
 	Held(ctx context.Context, owner string, fp model.Fingerprint) (int64, error)
+
+	// Unfinished lists an owner's unfinished uploads, in no particular order.
+	Unfinished(ctx context.Context, owner string) ([]Unfinished, error)
 
 	// Write adds content to an upload, starting at offset. Anything already
 	// held beyond offset is discarded. It returns how many bytes are now held.
@@ -101,6 +114,10 @@ type Store interface {
 	// DiscardStale abandons every unfinished upload untouched since the given
 	// time, except any still in progress, and returns how many there were.
 	DiscardStale(ctx context.Context, before time.Time) (int, error)
+
+	// Space returns how many bytes can still be stored, and how many there
+	// would be if the store were empty.
+	Space(ctx context.Context) (free, total int64, err error)
 
 	Close() error
 }
