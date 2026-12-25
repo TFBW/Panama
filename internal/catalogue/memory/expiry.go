@@ -91,6 +91,7 @@ func (c *Catalogue) Shred(_ context.Context, now time.Time) (out catalogue.Remov
 			next = deadline
 		}
 	}
+	c.recordMissed(out, now)
 	return out, next, nil
 }
 
@@ -147,6 +148,10 @@ func (c *Catalogue) Reclaim(_ context.Context, now time.Time, bytes int64) (out 
 			}
 		}
 		c.forget(fp, &out)
+	}
+	if len(out.Files) > 0 {
+		c.recordMissed(out, now)
+		c.record(catalogue.ReclaimedEvent(out, now))
 	}
 	return out, true, nil
 }

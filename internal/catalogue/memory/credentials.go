@@ -39,6 +39,7 @@ func (c *Catalogue) CreateCredential(_ context.Context, k catalogue.Credential) 
 	k.Created = clip(k.Created)
 	k.LastUsed = time.Time{}
 	c.credentials = append(c.credentials, k)
+	c.record(k.Creation())
 	return nil
 }
 
@@ -60,12 +61,13 @@ func (c *Catalogue) ListCredentials(_ context.Context, r model.AccountRef) (out 
 	return out, nil
 }
 
-func (c *Catalogue) RevokeCredential(_ context.Context, r model.AccountRef, id string) error {
+func (c *Catalogue) RevokeCredential(_ context.Context, r model.AccountRef, id string, by catalogue.Created) error {
 	defer c.lock()()
 	i := slices.IndexFunc(c.credentials, func(k catalogue.Credential) bool { return k.Account == r && k.ID == id })
 	if i < 0 {
 		return need(false, "credential", id)
 	}
+	c.record(c.credentials[i].Revocation(by))
 	c.credentials = slices.Delete(c.credentials, i, i+1)
 	return nil
 }

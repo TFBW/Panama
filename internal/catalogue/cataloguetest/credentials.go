@@ -70,8 +70,8 @@ func certificates(t *testing.T, c catalogue.Catalogue) {
 	want(t, "no hash", authenticate(c, site2, [32]byte{}), model.ErrBadSecret)
 	want(t, "the key's hash", authenticate(c, site1, key(1)), model.ErrBadSecret)
 
-	want(t, "revoke somebody else's", c.RevokeCredential(ctx, site2, "s"), model.ErrNotFound)
-	want(t, "revoke", c.RevokeCredential(ctx, site1, "s"), nil)
+	want(t, "revoke somebody else's", c.RevokeCredential(ctx, site2, "s", by), model.ErrNotFound)
+	want(t, "revoke", c.RevokeCredential(ctx, site1, "s", by), nil)
 	try("revoked", catalogue.Presented{KeyHash: key(9), CAs: corp, Subject: "CN=a"}, none, model.ErrUnknownCertificate)
 	want(t, "register it to somebody else", add(site2, "2", catalogue.Certificate{CA: "corp", Subject: "CN=a"}), nil)
 	try("now somebody else's", catalogue.Presented{KeyHash: key(9), CAs: corp, Subject: "CN=a"}, site2, nil)

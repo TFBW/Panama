@@ -132,6 +132,9 @@ func (c *Catalogue) Shred(ctx context.Context, now time.Time) (out catalogue.Rem
 				return err
 			}
 		}
+		if err := recordMissed(ctx, tx, out, now); err != nil {
+			return err
+		}
 		return tx.QueryRowContext(ctx, `
 			SELECT min((SELECT min(published_at) FROM messages WHERE channel_id = c.id AND needs_content = 1) + c.max_days * ?)
 			FROM channels c WHERE c.max_days IS NOT NULL`, dayMilli).Scan(milli{&next})
@@ -209,7 +212,13 @@ func (c *Catalogue) Reclaim(ctx context.Context, now time.Time, bytes int64) (ou
 				return err
 			}
 		}
-		return nil
+		if len(out.Files) == 0 {
+			return nil
+		}
+		if err := recordMissed(ctx, tx, out, now); err != nil {
+			return err
+		}
+		return record(ctx, tx, catalogue.ReclaimedEvent(out, now))
 	})
 	if err != nil {
 		return catalogue.Removed{}, false, err

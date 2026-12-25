@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 19, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 20, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -287,10 +287,24 @@ A channel has two limits. **[Agreed]**
 - A file still waiting when it is deleted counts as **missed.**
 - The same content may be in several channels, but is stored once. It is reclaimed only when all of them allow it. **A deadline applies to a channel, not to the content:** the file is gone from that channel, but if another has the same file, its content remains on the disk. So does a copy in somebody's staging area.
 - **Deleted means deleted, not overwritten.** On solid-state disks and copying filesystems, overwriting a file does not reliably destroy it. Where that matters, encrypt the disk, or the files (section 8).
-- Deadlines are met to within a second or so while the server runs. If it was stopped, they are dealt with when it starts.
+- Deadlines are met to within a second or so while the server runs. If it was stopped, they are dealt with when it starts, unless that was for so long that the clock is in doubt (4.7).
 - Lowering `min_days` deletes nothing by itself. Lowering `max_days` can delete files at once, or within the hour.
 - A public channel may also limit how many messages it keeps, regardless of age.
 - Message and delivery records outlive the content, by default until 400 days after publication (`record_days`). **What was missed, and by whom, stays on record.**
+
+### 4.7 When the clock cannot be trusted
+
+A clock that leaps ahead makes files seem to have reached their deadline. A server that was off for a month sees exactly the same, and then it is true. Panama cannot tell the two apart, so it raises an alert and asks. **[Agreed in principle]**
+
+It keeps a **trusted time**, which moves on with the clock for as long as the clock moves in reasonable steps, and otherwise with the time that Panama has measured itself running. If the two are a day or more apart (`clock_jump_hours`), then until that is settled:
+
+- there is an event, `panama_clock_jump_seconds` is not zero, and `/v1/-/clock` explains
+- **everything is deleted by whichever time is earlier:** deadlines, reclaiming, staging and old records
+- everything else goes by the clock, including who is late
+
+It is settled when an administrator accepts the clock; when the clock comes right by itself; or when Panama has run for 72 hours with nobody saying anything (`clock_wait_hours`). It cannot wait for ever, because deleting files on time can be a duty.
+
+What was published while a clock was wrong keeps the wrong time.
 
 ## 5. Noticing silence
 
@@ -602,7 +616,12 @@ Two consequences for users:
 - **The browser UI** is where most administration happens in scenario B. **[Agreed]** All its assets are built into the server, so it works on an air-gapped network. To upload, it must hash the file first; browsers' built-in hashing needs HTTPS and the whole file in memory, so the UI carries its own.
 - **A file:** `panama apply {file}` creates or updates groups, channels, publishers, subscriptions and accounts. It is a client of the API, so it works from anywhere that can reach the management port. It changes only the fields that the file mentions, so applying the same file twice changes nothing. Whatever is missing from the file is reported and never removed. `--dry-run` says what would happen. `examples/frobnicator.yaml` shows the format.
 
-Every change goes into an audit log with who, what and when, however it was made.
+**Everything that happens is an event,** recorded in the same transaction as the change itself, so neither exists without the other. There is one log, read in two ways:
+
+- **The event feed** (`/v1/-/events`, or `/v1/{group}/-/events`) has all of it, oldest first. A reader keeps its place, and can wait for more. Besides what people do, it has what comes about because time passes: a subscription that is late, or back; a publisher that is overdue; a review that is due. Panama looks for those every minute.
+- **The audit log** (`/v1/-/audit`, or `/v1/{group}/-/audit`) has only what somebody is answerable for, newest first: who, what and when, and what was there before.
+
+Collecting and acknowledging are not events, because there would be too many. The history of each message has them (5.6). Events are kept as long as the records of messages (`record_days`).
 
 ### 9.2 Roles
 
@@ -611,7 +630,7 @@ Access is role-based, with at least these four roles; publisher and subscriber a
 | Role | Applies to | Can |
 |---|---|---|
 | **Administrator** | The server | Everything |
-| **Channel manager** | One group | Create, change and close its channels, add publishers and subscriptions, withdraw messages |
+| **Channel manager** | One group | Create, change and close its channels; add, change and end publishers and subscriptions; silence alerts; withdraw messages; see the group's accounts, roles, events and audit log |
 | **Publisher** | One channel | Publish to it, and withdraw its own messages |
 | **Subscriber** | One channel | Collect from it |
 | **Viewer** | The server, or one group | See channels and their records, and add notes |
@@ -620,7 +639,8 @@ Access is role-based, with at least these four roles; publisher and subscriber a
 - Roles add up. Nothing takes permission away, so "why can this account do that?" always has a direct answer.
 - Permission is checked when each action happens. An upload staged before a role was removed cannot be published afterwards.
 - The first administrator is created on the server itself, with `panama init`. The last one cannot be removed or disabled. If every administrator's secret is lost, `panama secret --data` creates one on the server.
-- Until the other roles are built, in stage 2, only administrators can change anything or see accounts. Everyone who can sign in sees every channel and relation.
+- Only administrators can create accounts, issue credentials, and grant roles. A channel manager cannot make another. Managing a channel does not include collecting from it, though a manager can add itself to a subscription, which leaves a record.
+- Everyone who can sign in sees every channel and relation. The viewer role will matter once groups can be private (stage 5), and cannot be granted until then.
 - Administrators are unrestricted, but their actions still go into the audit log, including reading a file's content.
 
 **Being a publisher or subscriber means having a record (section 3).** Creating the record grants the role, and ending it removes the role. There is no permission without a stated purpose and contact, so no hidden access can accumulate.
@@ -687,6 +707,7 @@ All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metri
 | `panama_staging_expired_total` | counter | account |
 | `panama_integrity_failures_total` | counter | none |
 | `panama_storage_damaged_files` | gauge | none |
+| `panama_clock_jump_seconds` | gauge | none |
 | `panama_auth_failures_total` | counter | reason |
 | `panama_client_certificate_expiry_timestamp_seconds` | gauge | account |
 | `panama_server_certificate_expiry_timestamp_seconds` | gauge | port |
@@ -724,7 +745,7 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
 2. **Visibility,** in four parts:
    1. Noticing silence: retention, health, overdue publishers, notes, reviews, following up, impact and metrics. *Done.*
    2. Endings: withdrawing messages, ending publishers and subscriptions, the stages of a channel, the history of messages, pruning old records, the integrity scan, and a guaranteed minimum and maximum retention. *Done.*
-   3. Control: roles, the audit log and the event feed.
+   3. Control: roles, the audit log and the event feed, noticing when the clock jumps, and dumping and restoring.
    4. Naming policies, and the rest of the management API.
 3. **Browser UI:** sign-in, roles, records and the follow-up page. *Scenarios B and D are now served.*
 4. **Stated identity,** for networks that are themselves the security. *Scenario C.*

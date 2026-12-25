@@ -41,7 +41,9 @@ func (c *Catalogue) AddNote(_ context.Context, about catalogue.Subject, n catalo
 	if err := c.checkSubject(about); err != nil {
 		return catalogue.Note{}, err
 	}
-	return c.addNote(about, n), nil
+	n = c.addNote(about, n)
+	c.record(catalogue.NoteEvent(about, n))
+	return n, nil
 }
 
 func (c *Catalogue) ListNotes(_ context.Context, about catalogue.Subject, before string, limit int) (out []catalogue.Note, err error) {
@@ -77,6 +79,7 @@ func (c *Catalogue) Silence(_ context.Context, ref model.SubscriptionRef, until 
 	}
 	c.subscriptions[ref].SilencedUntil = until.Truncate(time.Millisecond)
 	c.addNote(about, why)
+	c.record(catalogue.SilenceEvent(ref, until, why))
 	return nil
 }
 
@@ -95,6 +98,7 @@ func (c *Catalogue) Reconfirm(_ context.Context, by model.AccountRef, ref model.
 	s.ReviewBy = reviewBy
 	s.Version++
 	c.addNote(catalogue.Subject{Channel: ref.ChannelRef, Subscription: ref.Subscription}, n)
+	c.record(catalogue.ReconfirmationEvent(ref, n))
 	return nil
 }
 

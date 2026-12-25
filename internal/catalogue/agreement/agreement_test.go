@@ -205,6 +205,11 @@ func (w *world) step() (string, func(*side) string) {
 			r, ok, err := s.Reclaim(ctx, at, bytes)
 			return fmt.Sprint(removed(s, r), ok, failure(err))
 		}
+	case x < 178:
+		return "announce", func(s *side) string {
+			n, err := s.Announce(ctx, at)
+			return fmt.Sprint(n, failure(err))
+		}
 	case x < 180:
 		return "garbage", func(s *side) string {
 			ks, err := s.TakeGarbage(ctx, 1000)
@@ -277,6 +282,8 @@ func (w *world) describe(s *side) string {
 		ns, err2 := s.ListNotes(ctx, catalogue.Subject{Channel: ch}, "", 5)
 		fmt.Fprintln(&b, ns, failure(err), failure(err2))
 	}
+	es, err := s.Events(ctx, catalogue.EventQuery{Newest: true, Limit: 20})
+	fmt.Fprintln(&b, es, failure(err))
 	for _, r := range w.subs {
 		x, err := s.GetSubscription(ctx, r)
 		fmt.Fprintf(&b, "%v %+v %+v %v %v %v %v\n", r, x.Backlog, x.Activity, x.Ended, x.Health(w.now), x.FirstLoss(), failure(err))
@@ -309,6 +316,7 @@ func run(t *testing.T, seed uint64, steps int) {
 	for range 8 {
 		w.files = append(w.files, contenttest.Fingerprint(contenttest.Data(50+w.IntN(100))))
 	}
+	gap := 20.0
 	about, made := catalogue.About{Purpose: "P", Team: "T"}, catalogue.Created{At: w.now, By: "test"}
 	for _, a := range []string{"boss", "one", "two"} {
 		w.accounts = append(w.accounts, model.AccountRef{Group: "g", Account: a})
@@ -326,12 +334,12 @@ func run(t *testing.T, seed uint64, steps int) {
 		for _, a := range w.accounts {
 			errs = append(errs, s.CreateAccount(ctx, catalogue.Account{AccountRef: a, Kind: catalogue.System, Created: made}))
 		}
-		errs = append(errs, s.MakeAdministrator(ctx, w.accounts[0]))
+		errs = append(errs, s.MakeAdministrator(ctx, w.accounts[0], made))
 		for _, ch := range w.channels {
 			errs = append(errs, s.CreateChannel(ctx, catalogue.Channel{ChannelRef: ch, About: about, Retention: catalogue.Retention{MinDays: 2, EarlyRelease: true}, Created: made}))
 		}
 		for i, p := range w.pubs {
-			errs = append(errs, s.CreatePublisher(ctx, catalogue.Publisher{PublisherRef: p, About: about, Accounts: []model.AccountRef{w.accounts[i%2]}, Created: made}))
+			errs = append(errs, s.CreatePublisher(ctx, catalogue.Publisher{PublisherRef: p, About: about, ExpectedGapHours: &gap, Accounts: []model.AccountRef{w.accounts[i%2]}, Created: made}))
 		}
 		for _, x := range w.subs {
 			errs = append(errs, s.CreateSubscription(ctx, catalogue.Subscription{SubscriptionRef: x, About: about, Queue: x.Subscription == "queue", Accounts: w.accounts[1:], Created: made}))

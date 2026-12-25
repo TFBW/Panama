@@ -8,7 +8,7 @@ package sqlite
 // of misunderstood.
 //
 // Times are in milliseconds since 1970, UTC.
-const baseline = 6
+const baseline = 7
 
 var migrations = []string{`
 CREATE TABLE groups (
@@ -102,6 +102,7 @@ CREATE TABLE publishers (
 	messages   INTEGER NOT NULL DEFAULT 0, -- ever published
 	bytes      INTEGER NOT NULL DEFAULT 0,
 	ended_at   INTEGER,
+	announced_overdue INTEGER NOT NULL DEFAULT 0, -- what the event feed last said
 	created_at INTEGER NOT NULL,
 	created_by TEXT NOT NULL,
 	version    INTEGER NOT NULL DEFAULT 1,
@@ -134,6 +135,8 @@ CREATE TABLE subscriptions (
 	acknowledgements INTEGER NOT NULL DEFAULT 0,
 	misses           INTEGER NOT NULL DEFAULT 0,
 	ended_at         INTEGER,
+	announced_health TEXT NOT NULL DEFAULT '', -- what the event feed last said
+	announced_review INTEGER,
 	created_at INTEGER NOT NULL,
 	created_by TEXT NOT NULL,
 	version    INTEGER NOT NULL DEFAULT 1,
@@ -247,5 +250,40 @@ CREATE TABLE notes (
 	text            TEXT NOT NULL,
 	CHECK (publisher_id IS NULL OR subscription_id IS NULL)
 ) STRICT;
+-- What is known about the time, in a single row.
+CREATE TABLE clock (
+	id          INTEGER PRIMARY KEY CHECK (id = 1),
+	trusted_at  INTEGER NOT NULL,
+	detected_at INTEGER,
+	waited      INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE grants (
+	seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+	id         TEXT NOT NULL UNIQUE,
+	account_id INTEGER NOT NULL REFERENCES accounts,
+	group_id   INTEGER NOT NULL REFERENCES groups,
+	role       TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	created_by TEXT NOT NULL,
+	UNIQUE (account_id, group_id, role)
+) STRICT;
+CREATE INDEX grants_by_group ON grants (group_id);
+
+-- What happened. Names are kept as they were, so that nothing can change it.
+CREATE TABLE events (
+	seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+	at         INTEGER NOT NULL,
+	type       TEXT NOT NULL,
+	group_name TEXT, -- NULL if it is about the server
+	subject    TEXT NOT NULL,
+	actor      TEXT NOT NULL,
+	audited    INTEGER NOT NULL,
+	data       TEXT NOT NULL -- JSON
+) STRICT;
+CREATE INDEX events_by_group ON events (group_name, seq);
+CREATE INDEX events_audited ON events (group_name, seq) WHERE audited = 1;
+CREATE INDEX events_by_time ON events (at);
+
 CREATE INDEX notes_by_subject ON notes (channel_id, publisher_id, subscription_id, id);
 `}

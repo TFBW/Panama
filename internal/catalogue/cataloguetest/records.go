@@ -102,7 +102,7 @@ func records(t *testing.T, c catalogue.Catalogue) {
 		t.Error("an account was created as an administrator")
 	}
 	for range 2 {
-		want(t, "make administrator", c.MakeAdministrator(ctx, boss.AccountRef), nil)
+		want(t, "make administrator", c.MakeAdministrator(ctx, boss.AccountRef, by), nil)
 	}
 	if a, _ := c.GetAccount(ctx, boss.AccountRef); !a.Administrator || a.Version != 2 {
 		t.Errorf("after MakeAdministrator: %+v", a)
@@ -115,12 +115,12 @@ func records(t *testing.T, c catalogue.Catalogue) {
 		return c.UpdateAccount(ctx, a, by)
 	}
 	want(t, "disable the only administrator", disable("g/boss", true), model.ErrLastAdministrator)
-	want(t, "second administrator", c.MakeAdministrator(ctx, fullAccount.AccountRef), nil)
+	want(t, "second administrator", c.MakeAdministrator(ctx, fullAccount.AccountRef, by), nil)
 	want(t, "disable one of two", disable("g/boss", true), nil)
 	want(t, "disable the other", disable("g/a", true), model.ErrLastAdministrator)
 	want(t, "enable the first", disable("g/boss", false), nil)
 	want(t, "disable the other now", disable("g/a", true), nil)
-	want(t, "make nobody administrator", c.MakeAdministrator(ctx, account("g/x")), model.ErrNotFound)
+	want(t, "make nobody administrator", c.MakeAdministrator(ctx, account("g/x"), by), model.ErrNotFound)
 }
 
 func lists(t *testing.T, c catalogue.Catalogue) {
@@ -302,9 +302,9 @@ func secretList(t *testing.T, c catalogue.Catalogue) {
 	if got, err := c.ListCredentials(ctx, site2); err != nil || len(got) != 0 {
 		t.Errorf("another account's secrets: %v, %v", got, err)
 	}
-	want(t, "revoke someone else's", c.RevokeCredential(ctx, site2, "b"), model.ErrNotFound)
-	want(t, "revoke", c.RevokeCredential(ctx, site1, "b"), nil)
-	want(t, "revoke again", c.RevokeCredential(ctx, site1, "b"), model.ErrNotFound)
+	want(t, "revoke someone else's", c.RevokeCredential(ctx, site2, "b", by), model.ErrNotFound)
+	want(t, "revoke", c.RevokeCredential(ctx, site1, "b", by), nil)
+	want(t, "revoke again", c.RevokeCredential(ctx, site1, "b", by), model.ErrNotFound)
 	want(t, "use the one revoked", authenticate(c, site1, [32]byte{0}), model.ErrBadSecret)
 	want(t, "use the other", authenticate(c, site1, [32]byte{1}), nil)
 	list(1)

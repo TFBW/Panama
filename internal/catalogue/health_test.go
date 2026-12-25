@@ -109,8 +109,8 @@ func TestLimitsAreChecked(t *testing.T) {
 
 func TestLongValuesInNotes(t *testing.T) {
 	old := Channel{About: About{Purpose: strings.Repeat("é", 5000), Title: "a\n\"b\""}, Content: strings.Repeat("x", 5000)}
-	n, ok := Channel{}.Change(old, Created{By: "x/y"})
-	if !ok || len(n.Text) > MaxNote || n.Check() != nil || strings.Contains(n.Text, "\n") || !strings.Contains(n.Text, "(and more)") {
+	n := Channel{}.Change(old, Created{By: "x/y"}).Note
+	if len(n.Text) > MaxNote || n.Check() != nil || strings.Contains(n.Text, "\n") || !strings.Contains(n.Text, "(and more)") {
 		t.Errorf("%d bytes: %.200s", len(n.Text), n.Text)
 	}
 }
@@ -141,8 +141,8 @@ func TestChangeOfRetention(t *testing.T) {
 		`Changed by x: alert after days was empty.`: {MinDays: 14, AlertAfterDays: &one, EarlyRelease: true},
 		`Changed by x: early release was "true".`:   {MinDays: 14},
 	} {
-		if n, ok := (Channel{Retention: r}).Change(old, Created{By: "x"}); !ok || n.Text != want {
-			t.Errorf("%+v: %q, want %q", r, n.Text, want)
+		if x := (Channel{Retention: r}).Change(old, Created{By: "x"}); x == nil || x.Note.Text != want {
+			t.Errorf("%+v: %+v, want %q", r, x, want)
 		}
 	}
 }

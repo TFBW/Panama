@@ -1,8 +1,8 @@
-# Panama API description, draft 12. See docs/SPEC.md for behaviour.
+# Panama API description, draft 13. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.12
+  version: 1.0.0-draft.13
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -2486,7 +2486,6 @@ paths:
       tags:
       - Groups and accounts
       x-panama-stage: 2
-      x-panama-planned: true
       x-panama-role: channel manager
       responses:
         '200':
@@ -2509,7 +2508,6 @@ paths:
       tags:
       - Groups and accounts
       x-panama-stage: 2
-      x-panama-planned: true
       x-panama-role: administrator
       requestBody:
         required: true
@@ -2524,6 +2522,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Role'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -2544,7 +2544,6 @@ paths:
       tags:
       - Groups and accounts
       x-panama-stage: 2
-      x-panama-planned: true
       x-panama-role: administrator
       responses:
         '204':
@@ -2564,9 +2563,10 @@ paths:
       tags:
       - Observation
       x-panama-stage: 2
-      x-panama-planned: true
       x-panama-role: channel manager
-      description: '`next` is never null: keep it, and pass it as `after` to continue later.'
+      description: Keep `next`, which is never null here, and pass it as `after` to continue later. Without `after`,
+        it starts from the oldest event kept; `after=latest` starts from now. With `wait`, it waits for something
+        to happen.
       parameters:
       - $ref: '#/components/parameters/after'
       - $ref: '#/components/parameters/limit'
@@ -2587,14 +2587,16 @@ paths:
                     items:
                       $ref: '#/components/schemas/Event'
                   next:
-                    type:
-                    - string
-                    - 'null'
-                    description: Pass as `after` to get the next page. Null on the last page.
+                    type: string
+                    description: Where to continue from
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /v1/{group}/-/audit:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -2604,7 +2606,6 @@ paths:
       tags:
       - Observation
       x-panama-stage: 2
-      x-panama-planned: true
       x-panama-role: channel manager
       parameters:
       - $ref: '#/components/parameters/limit'
@@ -2623,16 +2624,21 @@ paths:
                   items:
                     type: array
                     items:
-                      $ref: '#/components/schemas/AuditEntry'
+                      $ref: '#/components/schemas/Event'
                   next:
                     type:
                     - string
                     - 'null'
                     description: Pass as `after` to get the next page. Null on the last page.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      description: The events that somebody is answerable for
   /v1/-/events:
     get:
       operationId: followServerEvents
@@ -2640,9 +2646,10 @@ paths:
       tags:
       - Observation
       x-panama-stage: 2
-      x-panama-planned: true
       x-panama-role: administrator
-      description: '`next` is never null: keep it, and pass it as `after` to continue later.'
+      description: Keep `next`, which is never null here, and pass it as `after` to continue later. Without `after`,
+        it starts from the oldest event kept; `after=latest` starts from now. With `wait`, it waits for something
+        to happen.
       parameters:
       - $ref: '#/components/parameters/after'
       - $ref: '#/components/parameters/limit'
@@ -2663,10 +2670,10 @@ paths:
                     items:
                       $ref: '#/components/schemas/Event'
                   next:
-                    type:
-                    - string
-                    - 'null'
-                    description: Pass as `after` to get the next page. Null on the last page.
+                    type: string
+                    description: Where to continue from
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -2678,7 +2685,6 @@ paths:
       tags:
       - Observation
       x-panama-stage: 2
-      x-panama-planned: true
       x-panama-role: administrator
       parameters:
       - $ref: '#/components/parameters/limit'
@@ -2697,16 +2703,62 @@ paths:
                   items:
                     type: array
                     items:
-                      $ref: '#/components/schemas/AuditEntry'
+                      $ref: '#/components/schemas/Event'
                   next:
                     type:
                     - string
                     - 'null'
                     description: Pass as `after` to get the next page. Null on the last page.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+      description: The events that somebody is answerable for
+  /v1/-/clock:
+    get:
+      operationId: getClock
+      summary: See whether the clock can be trusted
+      tags:
+      - Server
+      x-panama-stage: 2
+      x-panama-role: administrator
+      description: If the clock jumps, or the server was off for long, Panama does not delete anything on account
+        of that until it is accepted, or put right.
+      responses:
+        '200':
+          description: The state of the clock
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Clock'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /v1/-/clock/accept:
+    post:
+      operationId: acceptClock
+      summary: Accept that the clock is right
+      tags:
+      - Server
+      x-panama-stage: 2
+      x-panama-role: administrator
+      description: Files whose deadlines have passed by the new time are deleted within the hour.
+      responses:
+        '200':
+          description: The state of the clock
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Clock'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /v1/{group}/-/metrics:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -2757,7 +2809,6 @@ paths:
       tags:
       - Server
       x-panama-stage: 2
-      x-panama-planned: true
       x-panama-role: administrator
       responses:
         '200':
@@ -2778,7 +2829,6 @@ paths:
       tags:
       - Server
       x-panama-stage: 2
-      x-panama-planned: true
       x-panama-role: administrator
       requestBody:
         required: true
@@ -2794,6 +2844,8 @@ paths:
       responses:
         '204':
           description: Done
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -2810,7 +2862,6 @@ paths:
       tags:
       - Server
       x-panama-stage: 2
-      x-panama-planned: true
       x-panama-role: administrator
       description: The last one cannot be removed.
       responses:
@@ -4053,6 +4104,7 @@ components:
           enum:
           - channel_manager
           - viewer
+          description: '`viewer` will matter once groups can be private. Until then it is refused.'
     Role:
       type: object
       required:
@@ -4197,6 +4249,8 @@ components:
       - time
       - type
       - subject
+      - account
+      - data
       properties:
         id:
           type: string
@@ -4205,37 +4259,30 @@ components:
           format: date-time
         type:
           type: string
+          description: More types may be added, so ignore those that you do not know.
           examples:
           - message.published
+          - message.withdrawn
           - subscription.late
+          - subscription.missing_data
+          - subscription.current
+          - subscription.missed
+          - subscription.review_due
           - publisher.overdue
+          - publisher.current
+          - channel.changed
+          - storage.reclaimed
+          - clock.jumped
+          - content.damaged
         subject:
           type: string
-          description: Full name of what it concerns
-        data:
-          type: object
-    AuditEntry:
-      type: object
-      required:
-      - id
-      - time
-      - account
-      - action
-      - subject
-      properties:
-        id:
-          type: string
-        time:
-          type: string
-          format: date-time
+          description: Full name of what it concerns, or `server`
         account:
           type: string
-        action:
-          type: string
-        subject:
-          type: string
-        detail:
+          description: Who did it, or `panama` if nobody did
+        data:
           type: object
+          description: Details, which depend on the type
     Policy:
       type: object
       description: As they apply to the calling account.
@@ -4337,6 +4384,39 @@ components:
         free_space_floor_percent:
           type: integer
           default: 10
+    Clock:
+      type: object
+      required:
+      - time
+      - trusted_time
+      - jump_seconds
+      - detected
+      - accepted_at
+      properties:
+        time:
+          type: string
+          format: date-time
+          description: By the clock
+        trusted_time:
+          type: string
+          format: date-time
+          description: What Panama goes by when deleting things
+        jump_seconds:
+          type: integer
+          description: How far the clock is ahead of what the time ought to be, or if negative, behind. 0 if all
+            is well.
+        detected:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When that was found, by the clock
+        accepted_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When Panama will accept the clock, if it goes on running and nobody says anything
   headers:
     Notice:
       description: Sent once for each channel that is `deprecated`, `closed` or `archived`. In ASCII; the channel's

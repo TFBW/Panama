@@ -48,7 +48,7 @@ func cancel(ctx context.Context, tx *sql.Tx, at time.Time, which string, args ..
 }
 
 // end ends a relation.
-func (k kind) end(ctx context.Context, tx *sql.Tx, id int64, what string, about subject, why catalogue.Note) error {
+func (k kind) end(ctx context.Context, tx *sql.Tx, id int64, about subject, s catalogue.Subject, what string, why catalogue.Note) error {
 	if err := k.lasting(ctx, tx, id, what); err != nil {
 		return err
 	}
@@ -59,17 +59,20 @@ func (k kind) end(ctx context.Context, tx *sql.Tx, id int64, what string, about 
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("UPDATE %ss SET ended_at = ?, version = version + 1 WHERE id = ?", k), why.At.UnixMilli(), id); err != nil {
 		return err
 	}
-	_, err = addNote(ctx, tx, about, n)
-	return err
+	if _, err := addNote(ctx, tx, about, n); err != nil {
+		return err
+	}
+	return record(ctx, tx, catalogue.EndingEvent(s, why))
 }
 
 func (c *Catalogue) EndPublisher(ctx context.Context, p model.PublisherRef, why catalogue.Note) error {
 	return c.change(ctx, func(tx *sql.Tx) error {
-		s, err := findSubject(ctx, tx, catalogue.Subject{Channel: p.ChannelRef, Publisher: p.Publisher})
+		about := catalogue.Subject{Channel: p.ChannelRef, Publisher: p.Publisher}
+		s, err := findSubject(ctx, tx, about)
 		if err != nil {
 			return err
 		}
-		return publisher.end(ctx, tx, s.publisher, p.String(), s, why)
+		return publisher.end(ctx, tx, s.publisher, s, about, p.String(), why)
 	})
 }
 
@@ -78,11 +81,12 @@ func (c *Catalogue) EndSubscription(ctx context.Context, by model.AccountRef, re
 		if _, err := findSubscriptionFor(ctx, tx, by, ref, true); err != nil {
 			return err
 		}
-		s, err := findSubject(ctx, tx, catalogue.Subject{Channel: ref.ChannelRef, Subscription: ref.Subscription})
+		about := catalogue.Subject{Channel: ref.ChannelRef, Subscription: ref.Subscription}
+		s, err := findSubject(ctx, tx, about)
 		if err != nil {
 			return err
 		}
-		if err := subscribing.end(ctx, tx, s.subscription, ref.String(), s, why); err != nil {
+		if err := subscribing.end(ctx, tx, s.subscription, s, about, ref.String(), why); err != nil {
 			return err
 		}
 		return cancel(ctx, tx, why.At, "d.subscription_id = ?", s.subscription)
@@ -106,15 +110,17 @@ func (c *Catalogue) Withdraw(ctx context.Context, by model.AccountRef, ch model.
 			SELECT seq, name, withdrawn_at IS NOT NULL,
 				EXISTS (SELECT 1 FROM publisher_accounts x JOIN publishers p ON p.id = x.publisher_id
 				        WHERE x.publisher_id = messages.publisher_id AND x.account_id = ?1 AND p.ended_at IS NULL)
-				OR EXISTS (SELECT 1 FROM accounts WHERE id = ?1 AND administrator)
 			FROM messages WHERE id = ?2 AND channel_id = ?3`, account, message, channel).Scan(&seq, &name, &withdrawn, &allowed)
+		if err == nil && !allowed {
+			allowed, err = manages(ctx, tx, account, ch.Group)
+		}
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			return fmt.Errorf("%w: message %s", model.ErrNotFound, message)
 		case err != nil:
 			return err
 		case !allowed:
-			return fmt.Errorf("%w: only the publisher of a message can withdraw it, or an administrator", model.ErrNotPublisher)
+			return fmt.Errorf("%w: only the publisher of a message can withdraw it, or whoever manages the channel", model.ErrNotPublisher)
 		case withdrawn:
 			return fmt.Errorf("%w: message %s was withdrawn", model.ErrEnded, message)
 		}
@@ -130,6 +136,9 @@ func (c *Catalogue) Withdraw(ctx context.Context, by model.AccountRef, ch model.
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE channels SET withdrawals = withdrawals + 1 WHERE id = ?", channel); err != nil {
+			return err
+		}
+		if err := record(ctx, tx, catalogue.WithdrawalEvent(ch, message, name, why)); err != nil {
 			return err
 		}
 		return cancel(ctx, tx, why.At, "d.message_seq = ?", seq)

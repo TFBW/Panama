@@ -39,7 +39,8 @@ var (
 // clients can set.
 type kind[R, I any] struct {
 	what   string
-	secret bool // whether only administrators may see these
+	read   limiter // who may see these; nil for everybody
+	write  limiter // who may create and change them
 	list   func(context.Context, *http.Request, catalogue.Page) ([]R, error)
 	get    func(ctx context.Context, r *http.Request, name string) (R, error)
 	create func(context.Context, R) error
@@ -72,14 +73,30 @@ func administrator(h accountHandler) accountHandler {
 	}
 }
 
+// limiter limits who may use a handler.
+type limiter func(accountHandler) accountHandler
+
+// manager limits a handler to those who manage the group in the path.
+func (s *Server) manager(h accountHandler) accountHandler {
+	return func(w http.ResponseWriter, r *http.Request, by caller) error {
+		group := r.PathValue("group")
+		if ok, err := s.Storage.Catalogue.Manages(r.Context(), by.AccountRef, group); err != nil {
+			return err
+		} else if !ok {
+			return fmt.Errorf("%w: only a channel manager of %s, or an administrator, can do this", model.ErrForbidden, group)
+		}
+		return h(w, r, by)
+	}
+}
+
 type registrar func(pattern string, h accountHandler)
 
 // register adds the handlers for a kind of record. Its list and its items may
 // belong to different multiplexers.
 func register[R, I any](s *Server, k kind[R, I], lists registrar, list string, items registrar, item string) {
 	reader := func(h accountHandler) accountHandler {
-		if k.secret {
-			return administrator(h)
+		if k.read != nil {
+			return k.read(h)
 		}
 		return h
 	}
@@ -116,7 +133,7 @@ func register[R, I any](s *Server, k kind[R, I], lists registrar, list string, i
 		return nil
 	}))
 
-	lists("POST "+list, administrator(func(w http.ResponseWriter, r *http.Request, by caller) error {
+	lists("POST "+list, k.write(func(w http.ResponseWriter, r *http.Request, by caller) error {
 		body, err := readObject(w, r, "application/json")
 		if err != nil {
 			return err
@@ -154,7 +171,7 @@ func register[R, I any](s *Server, k kind[R, I], lists registrar, list string, i
 		return nil
 	}))
 
-	items("PATCH "+item, administrator(func(w http.ResponseWriter, r *http.Request, by caller) error {
+	items("PATCH "+item, k.write(func(w http.ResponseWriter, r *http.Request, by caller) error {
 		match := r.Header.Get("If-Match")
 		if match == "" {
 			return errNoVersion
@@ -411,7 +428,8 @@ func pathChannel(r *http.Request) model.ChannelRef {
 func (s *Server) groups() kind[catalogue.Group, groupInput] {
 	c := s.Storage.Catalogue
 	return kind[catalogue.Group, groupInput]{
-		what: "group",
+		what:  "group",
+		write: administrator,
 		list: func(ctx context.Context, _ *http.Request, p catalogue.Page) ([]catalogue.Group, error) {
 			return c.ListGroups(ctx, p)
 		},
@@ -443,8 +461,9 @@ func (s *Server) accounts() kind[catalogue.Account, accountInput] {
 		return accountInput{a.Account, a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.Disabled}
 	}
 	return kind[catalogue.Account, accountInput]{
-		what:   "account",
-		secret: true,
+		what:  "account",
+		write: administrator,
+		read:  s.manager,
 		list: func(ctx context.Context, r *http.Request, p catalogue.Page) ([]catalogue.Account, error) {
 			return c.ListAccounts(ctx, r.PathValue("group"), p)
 		},
@@ -481,6 +500,7 @@ func (s *Server) channels() kind[catalogue.Channel, channelInput] {
 	}
 	return kind[catalogue.Channel, channelInput]{
 		what:     "channel",
+		write:    s.manager,
 		defaults: channelInput{Retention: retentionJSON(catalogue.DefaultRetention), Stage: catalogue.Active},
 		list: func(ctx context.Context, r *http.Request, p catalogue.Page) ([]catalogue.Channel, error) {
 			return c.ListChannels(ctx, r.PathValue("group"), p)
@@ -579,7 +599,8 @@ func parseDate(s *string) (time.Time, error) {
 func (s *Server) publishers() kind[catalogue.Publisher, publisherInput] {
 	c := s.Storage.Catalogue
 	return kind[catalogue.Publisher, publisherInput]{
-		what: "publisher",
+		what:  "publisher",
+		write: s.manager,
 		list: func(ctx context.Context, r *http.Request, p catalogue.Page) ([]catalogue.Publisher, error) {
 			return c.ListPublishers(ctx, pathChannel(r), p)
 		},
@@ -605,7 +626,8 @@ func (s *Server) publishers() kind[catalogue.Publisher, publisherInput] {
 func (s *Server) subscriptions() kind[catalogue.Subscription, subscriptionInput] {
 	c := s.Storage.Catalogue
 	return kind[catalogue.Subscription, subscriptionInput]{
-		what: "subscription",
+		what:  "subscription",
+		write: s.manager,
 		list: func(ctx context.Context, r *http.Request, p catalogue.Page) ([]catalogue.Subscription, error) {
 			return c.ListSubscriptions(ctx, pathChannel(r), p)
 		},
@@ -701,7 +723,7 @@ func accountInPath(r *http.Request, _ caller) model.AccountRef {
 
 // credentials adds the handlers for the credentials of the account that whose
 // returns.
-func (s *Server) credentials(add registrar, path string, limit func(accountHandler) accountHandler, whose func(*http.Request, caller) model.AccountRef) {
+func (s *Server) credentials(add registrar, path string, limit limiter, whose func(*http.Request, caller) model.AccountRef) {
 	add("GET "+path, limit(func(w http.ResponseWriter, r *http.Request, by caller) error {
 		credentials, err := s.Storage.Catalogue.ListCredentials(r.Context(), whose(r, by))
 		if err != nil {
@@ -760,7 +782,7 @@ func (s *Server) credentials(add registrar, path string, limit func(accountHandl
 		return nil
 	}))
 	add("DELETE "+path+"/{credential}", limit(func(w http.ResponseWriter, r *http.Request, by caller) error {
-		if err := s.Storage.Catalogue.RevokeCredential(r.Context(), whose(r, by), r.PathValue("credential")); err != nil {
+		if err := s.Storage.Catalogue.RevokeCredential(r.Context(), whose(r, by), r.PathValue("credential"), s.now(by)); err != nil {
 			return err
 		}
 		w.WriteHeader(http.StatusNoContent)

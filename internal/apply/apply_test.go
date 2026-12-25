@@ -39,7 +39,7 @@ func setup(t *testing.T) (*client.Client, catalogue.Catalogue) {
 	if err := cat.CreateAccount(ctx, catalogue.Account{AccountRef: boss, Kind: catalogue.Person}); err != nil {
 		t.Fatal(err)
 	}
-	if err := cat.MakeAdministrator(ctx, boss); err != nil {
+	if err := cat.MakeAdministrator(ctx, boss, catalogue.By(time.Now())); err != nil {
 		t.Fatal(err)
 	}
 	_, secret, err := s.NewSecret(ctx, boss, "x", "x")

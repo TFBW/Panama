@@ -45,7 +45,10 @@ func (c *Catalogue) CreateCredential(ctx context.Context, k catalogue.Credential
 			INSERT INTO credentials (id, account_id, title, hash, certificate, key_hash, ca, subject, dns_name, expires_at, created_at, created_by)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			k.ID, account, k.Title, hash, pinned, keyHash, orNull(t.CA), orNull(t.Subject), orNull(t.DNSName), expires, k.Created.At.UnixMilli(), k.Created.By)
-		return err
+		if err != nil {
+			return err
+		}
+		return record(ctx, tx, k.Creation())
 	})
 }
 
@@ -75,22 +78,24 @@ func (c *Catalogue) ListCredentials(ctx context.Context, r model.AccountRef) ([]
 	    FROM credentials WHERE account_id = ? ORDER BY created_at, id`, account)
 }
 
-func (c *Catalogue) RevokeCredential(ctx context.Context, r model.AccountRef, id string) error {
+func (c *Catalogue) RevokeCredential(ctx context.Context, r model.AccountRef, id string, by catalogue.Created) error {
 	return c.change(ctx, func(tx *sql.Tx) error {
 		account, err := findAccount(ctx, tx, r)
 		if err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx, "DELETE FROM credentials WHERE account_id = ? AND id = ?", account, id)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil {
-			return err
-		} else if n == 0 {
+		k := catalogue.Credential{Account: r, ID: id}
+		var secret bool
+		err = tx.QueryRowContext(ctx, "DELETE FROM credentials WHERE account_id = ? AND id = ? RETURNING title, hash IS NOT NULL", account, id).Scan(&k.Title, &secret)
+		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: credential %s", model.ErrNotFound, id)
+		} else if err != nil {
+			return err
 		}
-		return nil
+		if !secret {
+			k.Certificate = &catalogue.Certificate{}
+		}
+		return record(ctx, tx, k.Revocation(by))
 	})
 }
 

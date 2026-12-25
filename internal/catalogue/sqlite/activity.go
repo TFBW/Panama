@@ -54,8 +54,10 @@ func (c *Catalogue) AddNote(ctx context.Context, about catalogue.Subject, n cata
 		if err != nil {
 			return err
 		}
-		n, err = addNote(ctx, tx, s, n)
-		return err
+		if n, err = addNote(ctx, tx, s, n); err != nil {
+			return err
+		}
+		return record(ctx, tx, catalogue.NoteEvent(about, n))
 	})
 	if err != nil {
 		return catalogue.Note{}, err
@@ -98,8 +100,10 @@ func (c *Catalogue) Silence(ctx context.Context, ref model.SubscriptionRef, unti
 		if _, err := tx.ExecContext(ctx, "UPDATE subscriptions SET silenced_until = ? WHERE id = ?", orNever(until), s.subscription); err != nil {
 			return err
 		}
-		_, err = addNote(ctx, tx, s, why)
-		return err
+		if _, err := addNote(ctx, tx, s, why); err != nil {
+			return err
+		}
+		return record(ctx, tx, catalogue.SilenceEvent(ref, until, why))
 	})
 }
 
@@ -122,8 +126,10 @@ func (c *Catalogue) Reconfirm(ctx context.Context, by model.AccountRef, ref mode
 		if err != nil {
 			return err
 		}
-		_, err = addNote(ctx, tx, subject{channel: channel, subscription: id}, n)
-		return err
+		if _, err := addNote(ctx, tx, subject{channel: channel, subscription: id}, n); err != nil {
+			return err
+		}
+		return record(ctx, tx, catalogue.ReconfirmationEvent(ref, n))
 	})
 }
 

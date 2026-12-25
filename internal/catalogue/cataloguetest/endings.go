@@ -262,7 +262,7 @@ func withdraw(t *testing.T, c catalogue.Catalogue) {
 	// Repeating the request must not look like success.
 	_, err = c.Publish(ctx, r)
 	want(t, "publish again", err, model.ErrPublishedDifferently)
-	want(t, "an administrator", c.MakeAdministrator(ctx, site2), nil)
+	want(t, "an administrator", c.MakeAdministrator(ctx, site2, by), nil)
 	want(t, "withdraw the other", c.Withdraw(ctx, site2, usage, other, because("x")), nil)
 	if ks := takeGarbage(t, c, 9); !slices.Equal(ks, []content.Key{k}) {
 		t.Errorf("took %v, want %s", ks, k)

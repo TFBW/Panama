@@ -357,7 +357,15 @@ func (c *Catalogue) Publish(ctx context.Context, r catalogue.PublishRequest) (p 
 				r.At.UnixMilli(), r.Fingerprint.Length, publisher); err != nil {
 				return err
 			}
-			p.Messages = append(p.Messages, catalogue.Published{Channel: t.Channel, Message: id, Name: name})
+			m := catalogue.Published{Channel: t.Channel, Message: id, Name: name}
+			p.Messages = append(p.Messages, m)
+			var as string
+			if err := tx.QueryRowContext(ctx, "SELECT name FROM publishers WHERE id = ?", publisher).Scan(&as); err != nil {
+				return err
+			}
+			if err := record(ctx, tx, catalogue.PublicationEvent(m, r.Account, as, r.Fingerprint.Length, r.At)); err != nil {
+				return err
+			}
 		}
 		_, err = tx.ExecContext(ctx, "UPDATE staging SET published = 1, updated_at = ?, expires_at = ? WHERE id = ?", r.At.UnixMilli(), r.RememberUntil.UnixMilli(), staging)
 		return err
@@ -433,9 +441,9 @@ func findSubscription(ctx context.Context, q querier, by model.AccountRef, s mod
 	return findOpen(ctx, q, by, s, false)
 }
 
-// findOpen does the same, and can also let administrators in.
-func findOpen(ctx context.Context, q querier, by model.AccountRef, s model.SubscriptionRef, administrators bool) (int64, error) {
-	id, err := findSubscriptionFor(ctx, q, by, s, administrators)
+// findOpen does the same, and can also let managers in.
+func findOpen(ctx context.Context, q querier, by model.AccountRef, s model.SubscriptionRef, managers bool) (int64, error) {
+	id, err := findSubscriptionFor(ctx, q, by, s, managers)
 	if err != nil {
 		return 0, err
 	}
@@ -453,7 +461,7 @@ func findOpen(ctx context.Context, q querier, by model.AccountRef, s model.Subsc
 
 // findSubscriptionFor is findOpen, except that it does not mind if the
 // subscription has ended or its channel is archived.
-func findSubscriptionFor(ctx context.Context, q querier, by model.AccountRef, s model.SubscriptionRef, administrators bool) (int64, error) {
+func findSubscriptionFor(ctx context.Context, q querier, by model.AccountRef, s model.SubscriptionRef, managers bool) (int64, error) {
 	account, err := findAccount(ctx, q, by)
 	if err != nil {
 		return 0, err
@@ -467,9 +475,10 @@ func findSubscriptionFor(ctx context.Context, q querier, by model.AccountRef, s 
 		return 0, err
 	}
 	var allowed bool
-	err = q.QueryRowContext(ctx, `
-		SELECT EXISTS (SELECT 1 FROM subscription_accounts WHERE subscription_id = ?1 AND account_id = ?2)
-		OR ?3 AND EXISTS (SELECT 1 FROM accounts WHERE id = ?2 AND administrator)`, id, account, administrators).Scan(&allowed)
+	err = q.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM subscription_accounts WHERE subscription_id = ? AND account_id = ?)", id, account).Scan(&allowed)
+	if err == nil && !allowed && managers {
+		allowed, err = manages(ctx, q, account, s.Group)
+	}
 	if err == nil && !allowed {
 		err = fmt.Errorf("%w: %s", model.ErrNotSubscriber, s)
 	}

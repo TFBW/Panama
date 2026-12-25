@@ -86,6 +86,14 @@ groups:
         annotations:
           summary: "{{ $labels.instance }}: within a day, Panama must refuse uploads"
 
+      # Either the clock is wrong, or the server was off for days. Until somebody
+      # says which, files stay beyond their channel's max_days.
+      - alert: PanamaClockJumped
+        expr: panama_clock_jump_seconds != 0
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }}: the clock jumped by {{ $value | humanizeDuration }}. If it is right, accept it with POST /v1/-/clock/accept"
+
       - alert: PanamaFilesDamaged
         expr: panama_storage_damaged_files > 0
         labels: {severity: critical}

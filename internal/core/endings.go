@@ -53,10 +53,17 @@ func (s *Storage) CheckContent(ctx context.Context, every time.Duration) (time.D
 	}
 	// It may have been deleted meanwhile, which is no fault.
 	found, err := s.Catalogue.Checked(ctx, key, s.Now(), fault == nil)
-	if err == nil && found && fault != nil && s.Damaged != nil {
-		s.Damaged(key, fault)
+	if err == nil && found && fault != nil {
+		err = s.reportDamage(ctx, key, fault)
 	}
 	return 0, err
+}
+
+func (s *Storage) reportDamage(ctx context.Context, key content.Key, fault error) error {
+	if s.Damaged != nil {
+		s.Damaged(key, fault)
+	}
+	return s.Catalogue.Record(ctx, catalogue.DamageEvent(key, fault, s.Now()))
 }
 
 // verify reads a file, and returns what is wrong with it.

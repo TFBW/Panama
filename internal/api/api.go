@@ -107,7 +107,7 @@ func (s *Server) Handler(port Port, certificates Certificates) http.Handler {
 	handle(self, "DELETE /v1/~/work/{item}", s.finishWork)
 
 	on(self)("GET /v1/~", s.whoAmI)
-	anyone := func(h accountHandler) accountHandler { return h }
+	anyone := limiter(func(h accountHandler) accountHandler { return h })
 	s.credentials(on(self), "/v1/~/credentials", anyone, myself)
 	server.HandleFunc("GET /v1/-/util/time", s.clock)
 	on(server)("GET /v1/-/util/policy", s.listPolicies)
@@ -127,13 +127,25 @@ func (s *Server) Handler(port Port, certificates Certificates) http.Handler {
 		}
 		on(channel)("GET /v1/{group}/{channel}/impact", s.impact)
 		on(channel)("GET "+subscription+"/follow-up", s.followUp)
-		on(channel)("POST "+subscription+"/silence", administrator(s.silence))
+		on(channel)("POST "+subscription+"/silence", s.manager(s.silence))
 		on(channel)("POST "+subscription+"/reconfirm", s.reconfirm)
 		on(group)("GET /v1/{group}/-/metrics", s.groupMetrics)
 		on(channel)("GET /v1/{group}/{channel}/messages", s.listMessages)
+		on(group)("GET /v1/{group}/-/roles", s.manager(s.listRoles))
+		on(group)("POST /v1/{group}/-/roles", administrator(s.grantRole))
+		on(group)("DELETE /v1/{group}/-/roles/{role}", administrator(s.revokeRole))
+		on(group)("GET /v1/{group}/-/events", s.manager(s.followEvents))
+		on(group)("GET /v1/{group}/-/audit", s.manager(s.listAudit))
+		on(server)("GET /v1/-/events", administrator(s.followEvents))
+		on(server)("GET /v1/-/audit", administrator(s.listAudit))
+		on(server)("GET /v1/-/administrators", administrator(s.listAdministrators))
+		on(server)("POST /v1/-/administrators", administrator(s.addAdministrator))
+		on(server)("DELETE /v1/-/administrators/{group}/{account}", administrator(s.removeAdministrator))
+		on(server)("GET /v1/-/clock", administrator(s.clockState))
+		on(server)("POST /v1/-/clock/accept", administrator(s.acceptClock))
 		on(channel)("GET /v1/{group}/{channel}/messages/{message}", s.getMessage)
 		on(channel)("POST /v1/{group}/{channel}/messages/{message}/withdraw", s.withdraw)
-		on(channel)("POST /v1/{group}/{channel}/publishers/{publisher}/end", administrator(s.endPublisher))
+		on(channel)("POST /v1/{group}/{channel}/publishers/{publisher}/end", s.manager(s.endPublisher))
 		on(channel)("POST "+subscription+"/end", s.endSubscription)
 	}
 

@@ -80,7 +80,10 @@ func (c *Catalogue) CreateGroup(ctx context.Context, g catalogue.Group) error {
 		_, err := insert(ctx, tx, "group "+g.Name,
 			"INSERT INTO groups (name, title, team, contact, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)",
 			g.Name, g.Title, g.Team, g.Contact, g.Created.At.UnixMilli(), g.Created.By)
-		return err
+		if err != nil {
+			return err
+		}
+		return record(ctx, tx, g.Creation())
 	})
 }
 
@@ -92,7 +95,7 @@ func (c *Catalogue) ListGroups(ctx context.Context, p catalogue.Page) ([]catalog
 	return collect(ctx, c.read, scanGroup, selectGroup+"WHERE name > ? ORDER BY name LIMIT ?", p.After, p.Limit)
 }
 
-func (c *Catalogue) UpdateGroup(ctx context.Context, g catalogue.Group, _ catalogue.Created) error {
+func (c *Catalogue) UpdateGroup(ctx context.Context, g catalogue.Group, by catalogue.Created) error {
 	if err := g.Check(); err != nil {
 		return err
 	}
@@ -101,7 +104,14 @@ func (c *Catalogue) UpdateGroup(ctx context.Context, g catalogue.Group, _ catalo
 		if err != nil {
 			return err
 		}
-		return update(ctx, tx, "group "+g.Name, "groups", "title = ?, team = ?, contact = ?", id, g.Version, g.Title, g.Team, g.Contact)
+		old, err := one(ctx, tx, "group "+g.Name, scanGroup, selectGroup+"WHERE id = ?", id)
+		if err != nil {
+			return err
+		}
+		if err := update(ctx, tx, "group "+g.Name, "groups", "title = ?, team = ?, contact = ?", id, g.Version, g.Title, g.Team, g.Contact); err != nil {
+			return err
+		}
+		return changed(ctx, tx, nil, g.Change(old, by))
 	})
 }
 
@@ -133,7 +143,10 @@ func (c *Catalogue) CreateAccount(ctx context.Context, a catalogue.Account) erro
 			`INSERT INTO accounts (group_id, name, title, kind, team, contact, staging_quota, disabled, created_at, created_by)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			group, a.Account, a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.Disabled, a.Created.At.UnixMilli(), a.Created.By)
-		return err
+		if err != nil {
+			return err
+		}
+		return record(ctx, tx, a.Creation())
 	})
 }
 
@@ -149,7 +162,7 @@ func (c *Catalogue) ListAccounts(ctx context.Context, group string, p catalogue.
 	return collect(ctx, c.read, scanAccount, selectAccount+"WHERE a.group_id = ? AND a.name > ? ORDER BY a.name LIMIT ?", id, p.After, p.Limit)
 }
 
-func (c *Catalogue) UpdateAccount(ctx context.Context, a catalogue.Account, _ catalogue.Created) error {
+func (c *Catalogue) UpdateAccount(ctx context.Context, a catalogue.Account, by catalogue.Created) error {
 	if err := a.Check(); err != nil {
 		return err
 	}
@@ -158,30 +171,31 @@ func (c *Catalogue) UpdateAccount(ctx context.Context, a catalogue.Account, _ ca
 		if err != nil {
 			return err
 		}
+		old, err := one(ctx, tx, "account "+a.String(), scanAccount, selectAccount+"WHERE a.id = ?", id)
+		if err != nil {
+			return err
+		}
 		if err := update(ctx, tx, "account "+a.String(), "accounts", "title = ?, kind = ?, team = ?, contact = ?, staging_quota = ?, disabled = ?",
 			id, a.Version, a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.Disabled); err != nil {
 			return err
 		}
-		var last bool
-		err = tx.QueryRowContext(ctx, `
-			SELECT administrator AND disabled AND NOT EXISTS (SELECT 1 FROM accounts WHERE administrator AND NOT disabled)
-			FROM accounts WHERE id = ?`, id).Scan(&last)
-		if err == nil && last {
-			err = model.ErrLastAdministrator
+		if err := notLast(ctx, tx); err != nil {
+			return err
 		}
-		return err
+		return changed(ctx, tx, nil, a.Change(old, by))
 	})
 }
 
-func (c *Catalogue) MakeAdministrator(ctx context.Context, r model.AccountRef) error {
-	return c.change(ctx, func(tx *sql.Tx) error {
-		id, err := findAccount(ctx, tx, r)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, "UPDATE accounts SET administrator = 1, version = version + 1 WHERE id = ? AND administrator = 0", id)
-		return err
-	})
+// notLast fails if nobody is left who is an administrator and can sign in. A
+// server that never had one is no worse off.
+func notLast(ctx context.Context, tx *sql.Tx) error {
+	var last bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM accounts WHERE administrator) AND NOT EXISTS (SELECT 1 FROM accounts WHERE administrator AND NOT disabled)`).Scan(&last)
+	if err == nil && last {
+		err = model.ErrLastAdministrator
+	}
+	return err
 }
 
 func (c *Catalogue) Roles(ctx context.Context, r model.AccountRef) ([]catalogue.Role, error) {
@@ -190,6 +204,8 @@ func (c *Catalogue) Roles(ctx context.Context, r model.AccountRef) ([]catalogue.
 		return nil, err
 	}
 	return collect(ctx, c.read, func(rows *sql.Rows) (r catalogue.Role, err error) { return r, rows.Scan(&r.Role, &r.On) }, `
+		SELECT x.role, g.name FROM grants x JOIN groups g ON g.id = x.group_id WHERE x.account_id = ?1
+		UNION ALL
 		SELECT DISTINCT 'publisher', g.name || '/' || c.name
 		FROM publisher_accounts x JOIN publishers p ON p.id = x.publisher_id JOIN channels c ON c.id = p.channel_id JOIN groups g ON g.id = c.group_id
 		WHERE x.account_id = ?1 AND p.ended_at IS NULL
@@ -235,7 +251,10 @@ func (c *Catalogue) CreateChannel(ctx context.Context, ch catalogue.Channel) err
 			`INSERT INTO channels (group_id, name, title, purpose, team, contact, content, min_days, max_days, alert_after_days, early_release, stage, notice, created_at, created_by)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			group, ch.Channel, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.EarlyRelease, ch.Stage, ch.Notice, ch.Created.At.UnixMilli(), ch.Created.By)
-		return err
+		if err != nil {
+			return err
+		}
+		return record(ctx, tx, ch.Creation())
 	})
 }
 
@@ -268,10 +287,8 @@ func (c *Catalogue) UpdateChannel(ctx context.Context, ch catalogue.Channel, by 
 			id, ch.Version, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.EarlyRelease, ch.Stage, ch.Notice); err != nil {
 			return err
 		}
-		if n, ok := ch.Change(old, by); ok {
-			if _, err := addNote(ctx, tx, subject{channel: id}, n); err != nil {
-				return err
-			}
+		if err := changed(ctx, tx, &subject{channel: id}, ch.Change(old, by)); err != nil {
+			return err
 		}
 		if ch.Stage.Collecting() {
 			return nil
@@ -364,7 +381,13 @@ func (k kind) create(ctx context.Context, c *Catalogue, ch model.ChannelRef, wha
 		if err != nil {
 			return err
 		}
-		return k.setAccounts(ctx, tx, id, r.accounts)
+		if err := k.setAccounts(ctx, tx, id, r.accounts); err != nil {
+			return err
+		}
+		if k == subscribing {
+			return record(ctx, tx, r.toSubscription().Creation())
+		}
+		return record(ctx, tx, r.toPublisher().Creation())
 	})
 }
 
@@ -408,13 +431,9 @@ func (k kind) update(ctx context.Context, c *Catalogue, ch model.ChannelRef, wha
 			return err
 		}
 		if k == subscribing {
-			if n, ok := r.toSubscription().Change(old[0].toSubscription(), by); ok {
-				_, err = addNote(ctx, tx, subject{channel: channel, subscription: id}, n)
-			}
-		} else if n, ok := r.toPublisher().Change(old[0].toPublisher(), by); ok {
-			_, err = addNote(ctx, tx, subject{channel: channel, publisher: id}, n)
+			return changed(ctx, tx, &subject{channel: channel, subscription: id}, r.toSubscription().Change(old[0].toSubscription(), by))
 		}
-		return err
+		return changed(ctx, tx, &subject{channel: channel, publisher: id}, r.toPublisher().Change(old[0].toPublisher(), by))
 	})
 }
 

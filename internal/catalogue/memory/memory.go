@@ -121,6 +121,11 @@ type Catalogue struct {
 	subscriptions map[model.SubscriptionRef]*subscription
 	blobs         map[model.Fingerprint]*blob
 	notes         []note
+	clock         catalogue.Clock
+	events        []catalogue.Event
+	lastEvent     int
+	grants        []catalogue.Grant
+	announced     map[string]catalogue.Announced // by full name of a relation
 	staging       map[stagingID]*staged
 	messages      []*message
 	order         int
@@ -140,6 +145,7 @@ func New() *Catalogue {
 		subscriptions: map[model.SubscriptionRef]*subscription{},
 		blobs:         map[model.Fingerprint]*blob{},
 		staging:       map[stagingID]*staged{},
+		announced:     map[string]catalogue.Announced{},
 	}
 }
 
@@ -344,6 +350,7 @@ func (c *Catalogue) Publish(_ context.Context, r catalogue.PublishRequest) (cata
 		p.Messages++
 		p.Bytes += m.fp.Length
 		out = append(out, result(m))
+		c.record(catalogue.PublicationEvent(result(m), r.Account, m.publisher.Publisher, m.fp.Length, r.At))
 	}
 	c.messages = append(c.messages, ms...)
 	s.published, s.updated, s.expires = ms, r.At, r.RememberUntil
@@ -375,9 +382,9 @@ func (c *Catalogue) find(by model.AccountRef, ref model.SubscriptionRef) (*subsc
 	return c.findOpen(by, ref, false)
 }
 
-// findOpen can also let administrators in.
-func (c *Catalogue) findOpen(by model.AccountRef, ref model.SubscriptionRef, administrators bool) (*subscription, error) {
-	s, err := c.findFor(by, ref, administrators)
+// findOpen can also let managers in.
+func (c *Catalogue) findOpen(by model.AccountRef, ref model.SubscriptionRef, managers bool) (*subscription, error) {
+	s, err := c.findFor(by, ref, managers)
 	if err != nil {
 		return nil, err
 	} else if !s.Ended.IsZero() {
@@ -386,13 +393,13 @@ func (c *Catalogue) findOpen(by model.AccountRef, ref model.SubscriptionRef, adm
 	return s, c.allows(ref.ChannelRef, catalogue.Stage.Collecting)
 }
 
-func (c *Catalogue) findFor(by model.AccountRef, ref model.SubscriptionRef, administrators bool) (*subscription, error) {
+func (c *Catalogue) findFor(by model.AccountRef, ref model.SubscriptionRef, managers bool) (*subscription, error) {
 	s := c.subscriptions[ref]
 	if err := need(c.accounts[by] != nil, "account", by); err != nil {
 		return nil, err
 	} else if err := need(s != nil, "subscription", ref); err != nil {
 		return nil, err
-	} else if !slices.Contains(s.Accounts, by) && !(administrators && c.accounts[by].Administrator) {
+	} else if !slices.Contains(s.Accounts, by) && !(managers && c.manages(by, ref.Group)) {
 		return nil, fmt.Errorf("%w: %s", model.ErrNotSubscriber, ref)
 	}
 	return s, nil

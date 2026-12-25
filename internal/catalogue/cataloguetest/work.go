@@ -151,7 +151,7 @@ func requeue(t *testing.T, c catalogue.Catalogue) {
 	want(t, "requeue as nobody much", c.Requeue(ctx, boss, jobs, ids[0], at), model.ErrNotSubscriber)
 	_, err = c.Claimed(ctx, boss, jobs, 9)
 	want(t, "look as nobody much", err, model.ErrNotSubscriber)
-	want(t, "administrator", c.MakeAdministrator(ctx, boss), nil)
+	want(t, "administrator", c.MakeAdministrator(ctx, boss, by), nil)
 	ws, err := c.Claimed(ctx, boss, jobs, 9)
 	if err != nil || len(ws) != 2 || ws[0].Item != again.Item || ws[0].Account != site2 || ws[1].Account != loader {
 		t.Errorf("Claimed = %+v, %v", ws, err)

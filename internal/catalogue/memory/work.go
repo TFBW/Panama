@@ -137,6 +137,7 @@ func (c *Catalogue) Requeue(_ context.Context, by model.AccountRef, ref model.Su
 	if w != nil {
 		w.ended = true
 	}
+	c.record(catalogue.RequeueEvent(ref, id, by, at))
 	d.state, d.settled, d.requeued = catalogue.Waiting, time.Time{}, at.Truncate(time.Millisecond)
 	return nil
 }

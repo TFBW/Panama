@@ -450,6 +450,13 @@ type CertificateExpiry struct {
 	Expires time.Time
 }
 
+// Clock is what is known about the time. See core.Storage.WatchClock.
+type Clock struct {
+	Trusted  time.Time     // what the time was when this was recorded, as far as can be told
+	Detected time.Time     // when the clock was found to disagree, by that clock; zero if it does not
+	Waited   time.Duration // for how long the server has run since then
+}
+
 // Catalogue keeps the records. Implementations must pass cataloguetest.Run.
 //
 // Every method either does all that it describes or, if it returns an error,
@@ -505,15 +512,15 @@ type Catalogue interface {
 
 	// EndPublisher and EndSubscription end a relation, and add a note that says
 	// why. The record remains, and its name cannot be used again. Whatever a
-	// subscription is still owed is cancelled. by must be a subscriber or an
-	// administrator; if not, EndSubscription fails with model.ErrNotSubscriber.
+	// subscription is still owed is cancelled. by must be a subscriber or a
+	// manager (see Manages); if not, EndSubscription fails with model.ErrNotSubscriber.
 	EndPublisher(ctx context.Context, p model.PublisherRef, why Note) error
 	EndSubscription(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, why Note) error
 
 	// Withdraw takes back a message. Nobody can collect it any longer, whoever
 	// has not is no longer owed it, and it lets go of its content. A note on
 	// the channel says why. by must be an account of the message's publisher or
-	// an administrator; if not, it fails with model.ErrNotPublisher. It fails
+	// a manager; if not, it fails with model.ErrNotPublisher. It fails
 	// with model.ErrEnded if that was done already.
 	Withdraw(ctx context.Context, by model.AccountRef, ch model.ChannelRef, message string, why Note) error
 
@@ -562,7 +569,7 @@ type Catalogue interface {
 	Silence(ctx context.Context, s model.SubscriptionRef, until time.Time, why Note) error
 
 	// Reconfirm changes when a subscription is next to be reviewed, and adds a
-	// note. by must be a subscriber or an administrator. If not, it fails with
+	// note. by must be a subscriber or a manager (see Manages). If not, it fails with
 	// model.ErrNotSubscriber.
 	Reconfirm(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, reviewBy time.Time, n Note) error
 
@@ -579,11 +586,54 @@ type Catalogue interface {
 	// subscriptions that have ended, and those of archived channels.
 	Statistics(ctx context.Context, group string, now time.Time) (Statistics, error)
 
-	// MakeAdministrator lets an account do anything.
-	MakeAdministrator(context.Context, model.AccountRef) error
+	// MakeAdministrator lets an account do anything. RemoveAdministrator stops
+	// that; it fails with model.ErrNotFound if the account was not one, and with
+	// model.ErrLastAdministrator rather than leave nobody who can sign in.
+	MakeAdministrator(ctx context.Context, a model.AccountRef, by Created) error
+	RemoveAdministrator(ctx context.Context, a model.AccountRef, by Created) error
 
-	// Roles lists the channels an account publishes to, and the subscriptions
-	// it collects from.
+	// Administrators lists them, in order of name.
+	Administrators(context.Context) ([]model.AccountRef, error)
+
+	// GrantRole gives an account, of any group, a role in a group. It fails with
+	// model.ErrExists if the account has that already, and otherwise as the
+	// Create methods do.
+	GrantRole(context.Context, Grant) error
+
+	// RevokeRole takes it away again. It fails with model.ErrNotFound if the
+	// group has no such grant.
+	RevokeRole(ctx context.Context, group, id string, by Created) error
+
+	// ListGrants lists the roles granted in a group, oldest first.
+	ListGrants(ctx context.Context, group string) ([]Grant, error)
+
+	// Manages reports whether an account may look after the channels of a group:
+	// as its channel manager, or an administrator.
+	Manages(ctx context.Context, a model.AccountRef, group string) (bool, error)
+
+	// Clock returns what SetClock last recorded, or zero.
+	Clock(context.Context) (Clock, error)
+	SetClock(context.Context, Clock) error
+
+	// Record adds an event that no other method records.
+	Record(context.Context, Event) error
+
+	// Events returns part of the log. It fails with model.ErrNotFound if the
+	// group does not exist, and with model.ErrInvalid if After makes no sense.
+	// If After is Latest, it returns only the newest event.
+	Events(context.Context, EventQuery) ([]Event, error)
+
+	// Announce looks for what has come about because time passed, such as a
+	// subscription that is late, and records an event for each that was not
+	// announced before. It returns how many.
+	Announce(ctx context.Context, now time.Time) (int, error)
+
+	// PruneEvents deletes up to limit events from before the given time, and
+	// returns how many there were.
+	PruneEvents(ctx context.Context, before time.Time, limit int) (int, error)
+
+	// Roles lists the groups whose channels an account manages, the channels it
+	// publishes to, and the subscriptions it collects from.
 	Roles(context.Context, model.AccountRef) ([]Role, error)
 
 	// CreateCredential fails as the other Create methods do. ErrExists means
@@ -595,7 +645,7 @@ type Catalogue interface {
 
 	// RevokeCredential deletes a credential. It fails with model.ErrNotFound if the
 	// account has none with that ID.
-	RevokeCredential(ctx context.Context, a model.AccountRef, id string) error
+	RevokeCredential(ctx context.Context, a model.AccountRef, id string, by Created) error
 
 	// Authenticate returns the account that a secret belongs to. It fails with
 	// model.ErrBadSecret if that is not a, or if the account is disabled. It
@@ -689,7 +739,7 @@ type Catalogue interface {
 	Work(ctx context.Context, by model.AccountRef, limit int) ([]Work, error)
 
 	// Claimed lists the unfinished work of a subscription, whoever has it,
-	// oldest claim first. Subscribers and administrators may ask. For anyone
+	// oldest claim first. Subscribers and managers may ask. For anyone
 	// else it fails with model.ErrNotSubscriber.
 	Claimed(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, limit int) ([]Work, error)
 
@@ -711,7 +761,7 @@ type Catalogue interface {
 	// original place. Normally that is the front. Whoever had claimed it no
 	// longer has. If it is in the queue already, nothing happens.
 	//
-	// Subscribers and administrators may do so. It fails with
+	// Subscribers and managers may do so. It fails with
 	// model.ErrNotQueue if the subscription is not a queue, unless the message
 	// was claimed when it was; with model.ErrSettled if the delivery was missed
 	// or cancelled, or the content was given up; and otherwise as Claimed does.

@@ -70,7 +70,9 @@ func (c *Catalogue) EndPublisher(_ context.Context, ref model.PublisherRef, why 
 	}
 	p.Ended = why.At.Truncate(time.Millisecond)
 	p.Version++
-	c.addNote(catalogue.Subject{Channel: ref.ChannelRef, Publisher: ref.Publisher}, n)
+	about := catalogue.Subject{Channel: ref.ChannelRef, Publisher: ref.Publisher}
+	c.addNote(about, n)
+	c.record(catalogue.EndingEvent(about, why))
 	return nil
 }
 
@@ -90,7 +92,9 @@ func (c *Catalogue) EndSubscription(_ context.Context, by model.AccountRef, ref 
 	s.Ended = why.At.Truncate(time.Millisecond)
 	s.Version++
 	s.cancel(why.At, func(*delivery) bool { return true })
-	c.addNote(catalogue.Subject{Channel: ref.ChannelRef, Subscription: ref.Subscription}, n)
+	about := catalogue.Subject{Channel: ref.ChannelRef, Subscription: ref.Subscription}
+	c.addNote(about, n)
+	c.record(catalogue.EndingEvent(about, why))
 	return nil
 }
 
@@ -104,8 +108,7 @@ func (c *Catalogue) findMessage(ch model.ChannelRef, id string) (int, error) {
 
 func (c *Catalogue) Withdraw(_ context.Context, by model.AccountRef, ch model.ChannelRef, id string, why catalogue.Note) error {
 	defer c.lock()()
-	a, err := get(c.accounts, by, "account")
-	if err != nil {
+	if _, err := get(c.accounts, by, "account"); err != nil {
 		return err
 	}
 	i, err := c.findMessage(ch, id)
@@ -114,8 +117,8 @@ func (c *Catalogue) Withdraw(_ context.Context, by model.AccountRef, ch model.Ch
 	}
 	m := c.messages[i]
 	p := c.publishers[m.publisher]
-	if !a.Administrator && !(p.Ended.IsZero() && slices.Contains(p.Accounts, by)) {
-		return fmt.Errorf("%w: only the publisher of a message can withdraw it, or an administrator", model.ErrNotPublisher)
+	if !c.manages(by, ch.Group) && !(p.Ended.IsZero() && slices.Contains(p.Accounts, by)) {
+		return fmt.Errorf("%w: only the publisher of a message can withdraw it, or whoever manages the channel", model.ErrNotPublisher)
 	}
 	if !m.withdrawal.At.IsZero() {
 		return fmt.Errorf("%w: message %s was withdrawn", model.ErrEnded, id)
@@ -127,6 +130,7 @@ func (c *Catalogue) Withdraw(_ context.Context, by model.AccountRef, ch model.Ch
 	c.addNote(catalogue.Subject{Channel: ch}, n)
 	m.done, m.withdrawal = true, catalogue.Withdrawal{At: why.At.Truncate(time.Millisecond), By: why.Author, Reason: why.Text}
 	c.channels[ch].Withdrawals++
+	c.record(catalogue.WithdrawalEvent(ch, id, m.name, why))
 	for _, s := range c.subscriptions {
 		s.cancel(why.At, func(d *delivery) bool { return d.m == m })
 	}

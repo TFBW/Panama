@@ -31,7 +31,7 @@ func withAdmin(t *testing.T) *fixture {
 	c := f.storage.Catalogue
 	f.must(c.CreateGroup(ctx, catalogue.Group{Name: "it"}))
 	f.must(c.CreateAccount(ctx, catalogue.Account{Kind: catalogue.Person, AccountRef: account(admin)}))
-	f.must(c.MakeAdministrator(ctx, account(admin)))
+	f.must(c.MakeAdministrator(ctx, account(admin), catalogue.By(time.Now())))
 	_, secret, err := f.storage.NewSecret(ctx, account(admin), "x", "test")
 	f.must(err)
 	f.secrets[admin] = secret

@@ -193,6 +193,9 @@ func (c *Catalogue) Requeue(ctx context.Context, by model.AccountRef, s model.Su
 			return err
 		}
 		_, err = tx.ExecContext(ctx, "UPDATE deliveries SET state = 'pending', settled_at = NULL, requeued_at = ? WHERE subscription_id = ? AND message_seq = ?", at.UnixMilli(), id, seq)
-		return err
+		if err != nil {
+			return err
+		}
+		return record(ctx, tx, catalogue.RequeueEvent(s, message, by, at))
 	})
 }

@@ -442,7 +442,7 @@ func silenceAndReviews(t *testing.T, c catalogue.Catalogue) {
 	if s := get(t, c, logsArchive); !s.ReviewBy.Equal(review) || s.Version != 2 || s.ReviewDue(review.Add(-time.Second)) || !s.ReviewDue(review) {
 		t.Errorf("reconfirmed: %+v", s)
 	}
-	want(t, "administrator", c.MakeAdministrator(ctx, stranger), nil)
+	want(t, "administrator", c.MakeAdministrator(ctx, stranger, by), nil)
 	want(t, "reconfirm as an administrator", c.Reconfirm(ctx, stranger, logsArchive, time.Time{}, n("no more reviews")), nil)
 	if s := get(t, c, logsArchive); !s.ReviewBy.IsZero() || s.ReviewDue(review) {
 		t.Errorf("not to be reviewed: %+v", s)

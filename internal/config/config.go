@@ -38,6 +38,8 @@ type Config struct {
 	ReviewMonths    int      `yaml:"review_months"`
 	RecordDays      int      `yaml:"record_days"`
 	ScanDays        int      `yaml:"integrity_scan_days"`
+	ClockJump       int      `yaml:"clock_jump_hours"`
+	ClockWait       int      `yaml:"clock_wait_hours"`
 	FreeSpaceFloor  float64  `yaml:"free_space_floor_percent"`
 
 	networks []netip.Prefix
@@ -138,6 +140,13 @@ review_months: 12
 # and when. It is kept in any case while the file itself is.
 record_days: 400
 
+# If the clock jumps by this much, or the server was off for as long, Panama raises
+# an alert. It then deletes nothing that is due only by the new time, until an
+# administrator accepts it, or for as long as clock_wait_hours. 0 turns off the
+# first, and makes the second for ever.
+clock_jump_hours: 24
+clock_wait_hours: 72
+
 # How often to read every stored file, to see that the disk has not damaged it. 0
 # means never.
 integrity_scan_days: 30
@@ -166,6 +175,8 @@ func Default() Config {
 	c.ReviewMonths = 12
 	c.RecordDays = 400
 	c.ScanDays = 30
+	c.ClockJump = 24
+	c.ClockWait = 72
 	c.UploadShortcut = "group"
 	c.FreeSpaceFloor = 10
 	c.Transfer.ClientCertificates, c.Management.ClientCertificates = "off", "off"
@@ -261,6 +272,10 @@ func (c *Config) check() error {
 		return fmt.Errorf("record_days must be from 1 to %d", catalogue.MaxRetentionDays)
 	case c.ScanDays < 0 || c.ScanDays > catalogue.MaxRetentionDays:
 		return fmt.Errorf("integrity_scan_days must be from 0 to %d", catalogue.MaxRetentionDays)
+	case c.ClockJump < 0 || c.ClockJump > 24*catalogue.MaxRetentionDays:
+		return fmt.Errorf("clock_jump_hours must be from 0 to %d", 24*catalogue.MaxRetentionDays)
+	case c.ClockWait < 0 || c.ClockWait > 24*catalogue.MaxRetentionDays:
+		return fmt.Errorf("clock_wait_hours must be from 0 to %d", 24*catalogue.MaxRetentionDays)
 	case !(c.FreeSpaceFloor >= 0 && c.FreeSpaceFloor <= 100):
 		return errors.New("free_space_floor_percent must be from 0 to 100")
 	}
@@ -320,6 +335,8 @@ func (c Config) Settings() core.Settings {
 	s.StagingLife = time.Duration(c.StagingDays) * 24 * time.Hour
 	s.StagingQuota = c.StagingQuota
 	s.ReviewMonths = c.ReviewMonths
+	s.ClockJump = time.Duration(c.ClockJump) * time.Hour
+	s.ClockWait = time.Duration(c.ClockWait) * time.Hour
 	s.RecordLife = time.Duration(c.RecordDays) * 24 * time.Hour
 	s.Shortcut = shortcuts[c.UploadShortcut]
 	s.MinFree = c.FreeSpaceFloor / 100

@@ -28,7 +28,8 @@ type Storage struct {
 	Content   content.Store
 	Catalogue catalogue.Catalogue
 	Settings  Settings
-	Now       func() time.Time // time.Now, unless testing
+	Now       func() time.Time     // time.Now, unless testing
+	Running   func() time.Duration // for testing; nil to use the real thing
 
 	// Reclaimed, if not nil, is told what was removed to make room.
 	Reclaimed func(catalogue.Removed)
@@ -36,6 +37,10 @@ type Storage struct {
 	// Damaged, if not nil, is told of content that is damaged, and how.
 	Damaged func(content.Key, error)
 
+	// ClockEvent, if not nil, is told when the clock jumps, and when that is over.
+	ClockEvent func(catalogue.Event)
+
+	clock      clock
 	reclaiming sync.Mutex
 	arrivals   signal // set off by each publication
 	arriving   uploads
@@ -58,6 +63,14 @@ type Settings struct {
 	// RecordLife is how long the record of a message is kept, counting from when
 	// it was published. It stays for as long as there is content.
 	RecordLife time.Duration
+
+	// ClockJump is how far the clock may be from the trusted time before that
+	// is taken seriously. Zero means that nothing is too far.
+	ClockJump time.Duration
+
+	// ClockWait is for how long to run with a clock that disagrees, before
+	// accepting it. Zero means until somebody does.
+	ClockWait time.Duration
 
 	// Shortcut is how widely to look for a file that need not be uploaded.
 	Shortcut catalogue.Shortcut
@@ -84,6 +97,8 @@ var DefaultSettings = Settings{
 	RepeatLife:   7 * 24 * time.Hour,
 	RecordLife:   400 * 24 * time.Hour,
 	ReviewMonths: 12,
+	ClockJump:    24 * time.Hour,
+	ClockWait:    72 * time.Hour,
 	MinFree:      0.10,
 }
 
@@ -130,7 +145,7 @@ type Tidied struct {
 	Orphans     int                           // files that the catalogue did not know of
 	Pruned      int                           // records of old messages
 
-	Next time.Time // the next deadline, by which to call Tidy again; zero if there is none
+	Next time.Time // the next deadline, by TrustedNow, when to call Tidy again; zero if there is none
 }
 
 // deleteAll deletes files that the catalogue has forgotten.
@@ -182,7 +197,7 @@ func (s *Storage) makeRoom(ctx context.Context, bytes int64) (bool, error) {
 	} else if short <= 0 {
 		return true, nil
 	}
-	removed, ok, err := s.Catalogue.Reclaim(ctx, s.Now(), short)
+	removed, ok, err := s.Catalogue.Reclaim(ctx, s.TrustedNow(), short)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -209,7 +224,7 @@ const batch = 500
 // needed. It does not reclaim space; Accept does, when somebody needs it. It is
 // safe to run at any time, and to interrupt.
 func (s *Storage) Tidy(ctx context.Context) (t Tidied, err error) {
-	now := s.Now()
+	now := s.TrustedNow()
 	// Deadlines come first, so that no other failure can get in their way.
 	shredded, next, err := s.Catalogue.Shred(ctx, now)
 	if err != nil {
@@ -234,6 +249,13 @@ func (s *Storage) Tidy(ctx context.Context) (t Tidied, err error) {
 			return t, err
 		}
 		if t.Pruned += n; n < batch {
+			break
+		}
+	}
+	for {
+		if n, err := s.Catalogue.PruneEvents(ctx, now.Add(-s.Settings.RecordLife), batch); err != nil {
+			return t, err
+		} else if n < batch {
 			break
 		}
 	}

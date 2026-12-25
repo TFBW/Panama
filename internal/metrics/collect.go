@@ -34,6 +34,7 @@ func NewEvents() *Events {
 
 // Server is what to report about the server as a whole.
 type Server struct {
+	ClockJump    time.Duration // zero if all is well
 	FreeBytes    int64
 	FloorBytes   int64                // of free space, below which uploads are refused
 	Certificates map[string]time.Time // when that of each port expires
@@ -152,6 +153,7 @@ func All(ctx context.Context, c catalogue.Catalogue, e *Events, server Server, n
 	}
 	gauge("panama_storage_used_bytes", "Size of the content held. Each file counts once, however many need it.", float64(s.HeldBytes))
 	gauge("panama_storage_free_bytes", "Free space on the disk that holds the content.", float64(server.FreeBytes))
+	gauge("panama_clock_jump_seconds", "How far the clock is ahead of what the time ought to be, or if negative, behind. Zero if that is within reason, or an administrator accepted it.", server.ClockJump.Seconds())
 	gauge("panama_storage_damaged_files", "Files that are damaged, and cannot be collected until they are uploaded again.", float64(s.Damaged))
 	gauge("panama_storage_floor_bytes", "How much space must stay free. If an upload would leave less, and not enough can be reclaimed, it is refused.", float64(server.FloorBytes))
 	out = append(out, Family{Name: "panama_storage_reclaimable_bytes", Type: "gauge", Labels: []string{"collected"},

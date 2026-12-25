@@ -23,10 +23,11 @@ import (
 )
 
 const (
-	idleTimeout = 2 * time.Minute  // for a transfer making no progress
-	grace       = 20 * time.Second // for transfers to finish when stopping
-	tidyEvery   = time.Hour
-	seenEvery   = 30 * time.Second
+	idleTimeout   = 2 * time.Minute  // for a transfer making no progress
+	grace         = 20 * time.Second // for transfers to finish when stopping
+	tidyEvery     = time.Hour
+	seenEvery     = 30 * time.Second
+	announceEvery = time.Minute
 )
 
 func serve(ctx context.Context, args []string) (err error) {
@@ -114,7 +115,7 @@ func serve(ctx context.Context, args []string) (err error) {
 		servers = append(servers, &http.Server{
 			Handler: handlers.MetricsHandler(func(ctx context.Context) (metrics.Server, error) {
 				free, total, err := storage.Content.Space(ctx)
-				return metrics.Server{FreeBytes: free, FloorBytes: storage.Floor(total), Certificates: files.ServerExpiry()}, err
+				return metrics.Server{ClockJump: storage.Clock().Jump, FreeBytes: free, FloorBytes: storage.Floor(total), Certificates: files.ServerExpiry()}, err
 			}),
 			ReadHeaderTimeout: 30 * time.Second,
 			WriteTimeout:      time.Minute,
@@ -138,10 +139,15 @@ func serve(ctx context.Context, args []string) (err error) {
 		log.Warn("management is over plain HTTP, so anyone watching the network can steal an administrator's secret")
 	}
 
+	storage.ClockEvent = func(e catalogue.Event) { log.Warn(e.Type, "by", e.Actor, "details", e.Data.Text()) }
+	if err := storage.WatchClock(ctx); err != nil {
+		return err
+	}
 	chores, stopChores := context.WithCancel(ctx)
 	var done sync.WaitGroup
 	done.Go(func() { tidy(chores, storage, events, log) })
 	done.Go(func() { recordSeen(chores, storage, log) })
+	done.Go(func() { announce(chores, storage, log) })
 	if every := conf.IntegrityScan(); every > 0 {
 		done.Go(func() { checkContent(chores, storage, every, log) })
 	}
@@ -197,7 +203,7 @@ func tidy(ctx context.Context, s *core.Storage, events *metrics.Events, log *slo
 		if t.Next.IsZero() {
 			return tidyEvery
 		}
-		return min(tidyEvery, max(time.Until(t.Next), time.Second))
+		return min(tidyEvery, max(t.Next.Sub(s.TrustedNow()), time.Second))
 	})
 }
 
@@ -207,13 +213,27 @@ func logMissed(log *slog.Logger, what string, missed map[model.SubscriptionRef]i
 	}
 }
 
-// recordSeen keeps writing down who was seen.
+// recordSeen keeps writing down who was seen, and what the time is.
 func recordSeen(ctx context.Context, s *core.Storage, log *slog.Logger) {
 	repeat(ctx, func() time.Duration {
 		if err := s.RecordSeen(ctx); err != nil && ctx.Err() == nil {
 			log.Error("the latest activity was not recorded", "error", err)
 		}
+		if err := s.WatchClock(ctx); err != nil && ctx.Err() == nil {
+			log.Error("watching the clock failed", "error", err)
+		}
 		return seenEvery
+	})
+}
+
+// announce keeps looking for whoever has become late or overdue, for the event
+// feed.
+func announce(ctx context.Context, s *core.Storage, log *slog.Logger) {
+	repeat(ctx, func() time.Duration {
+		if _, err := s.Catalogue.Announce(ctx, s.Now()); err != nil && ctx.Err() == nil {
+			log.Error("looking for what to announce failed", "error", err)
+		}
+		return announceEvery
 	})
 }
 

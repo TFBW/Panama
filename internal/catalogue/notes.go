@@ -21,11 +21,21 @@ type Subject struct {
 func (s Subject) String() string {
 	switch {
 	case s.Publisher != "":
-		return "publisher " + model.PublisherRef{ChannelRef: s.Channel, Publisher: s.Publisher}.String()
+		return "publisher " + s.name()
 	case s.Subscription != "":
-		return "subscription " + model.SubscriptionRef{ChannelRef: s.Channel, Subscription: s.Subscription}.String()
+		return "subscription " + s.name()
 	}
-	return "channel " + s.Channel.String()
+	return "channel " + s.name()
+}
+
+func (s Subject) name() string {
+	switch {
+	case s.Publisher != "":
+		return model.PublisherRef{ChannelRef: s.Channel, Publisher: s.Publisher}.String()
+	case s.Subscription != "":
+		return model.SubscriptionRef{ChannelRef: s.Channel, Subscription: s.Subscription}.String()
+	}
+	return s.Channel.String()
 }
 
 // Note is a comment on a record. Notes are never changed or deleted, so that the
@@ -117,15 +127,56 @@ func date(t time.Time) string {
 	return t.UTC().Format(time.DateOnly)
 }
 
-// note returns an automatic note about a change, and whether there was one.
-func (d differences) note(by Created) (Note, bool) {
-	return Note{At: by.At, Author: Automatic, Text: "Changed by " + by.By + ": " + strings.Join(d, "; ") + "."}, len(d) > 0
+// Change is what somebody changed about a record.
+type Change struct {
+	Note  Note // for the record, unless it is a group or an account
+	Event Event
+}
+
+// by returns nil if nothing that matters was different.
+func (d differences) by(kind, group, subject string, by Created) *Change {
+	if len(d) == 0 {
+		return nil
+	}
+	var changes []any
+	for _, x := range d {
+		changes = append(changes, x)
+	}
+	return &Change{
+		Note{At: by.At, Author: Automatic, Text: "Changed by " + by.By + ": " + strings.Join(d, "; ") + "."},
+		audited(kind+".changed", group, subject, by, Data{"changes": changes}),
+	}
 }
 
 // The Change methods describe the change from an older version of a record. They
-// return false if nothing that matters is different.
+// return nil if nothing that matters is different.
 
-func (c Channel) Change(old Channel, by Created) (Note, bool) {
+func (g Group) Change(old Group, by Created) *Change {
+	var d differences
+	d.add("title", old.Title, g.Title)
+	d.add("team", old.Team, g.Team)
+	d.add("contact", old.Contact, g.Contact)
+	return d.by("group", g.Name, g.Name, by)
+}
+
+func (a Account) Change(old Account, by Created) *Change {
+	quota := func(n *int64) string {
+		if n == nil {
+			return ""
+		}
+		return strconv.FormatInt(*n, 10)
+	}
+	var d differences
+	d.add("title", old.Title, a.Title)
+	d.add("kind", string(old.Kind), string(a.Kind))
+	d.add("team", old.Team, a.Team)
+	d.add("contact", old.Contact, a.Contact)
+	d.add("staging quota", quota(old.StagingQuota), quota(a.StagingQuota))
+	d.add("disabled", strconv.FormatBool(old.Disabled), strconv.FormatBool(a.Disabled))
+	return d.by("account", a.Group, a.String(), by)
+}
+
+func (c Channel) Change(old Channel, by Created) *Change {
 	var d differences
 	d.about(old.About, c.About)
 	d.add("content", old.Content, c.Content)
@@ -135,23 +186,23 @@ func (c Channel) Change(old Channel, by Created) (Note, bool) {
 	d.add("stage", string(old.Stage), string(c.Stage))
 	d.add("notice", old.Notice, c.Notice)
 	d.add("early release", strconv.FormatBool(old.Retention.EarlyRelease), strconv.FormatBool(c.Retention.EarlyRelease))
-	return d.note(by)
+	return d.by("channel", c.Group, c.String(), by)
 }
 
-func (p Publisher) Change(old Publisher, by Created) (Note, bool) {
+func (p Publisher) Change(old Publisher, by Created) *Change {
 	var d differences
 	d.about(old.About, p.About)
 	d.add("expected gap in hours", number(old.ExpectedGapHours), number(p.ExpectedGapHours))
 	d.accounts(old.Accounts, p.Accounts)
-	return d.note(by)
+	return d.by("publisher", p.Group, p.String(), by)
 }
 
-func (s Subscription) Change(old Subscription, by Created) (Note, bool) {
+func (s Subscription) Change(old Subscription, by Created) *Change {
 	var d differences
 	d.about(old.About, s.About)
 	d.add("what depends on it", old.Depends, s.Depends)
 	d.add("queue", strconv.FormatBool(old.Queue), strconv.FormatBool(s.Queue))
 	d.add("review date", date(old.ReviewBy), date(s.ReviewBy))
 	d.accounts(old.Accounts, s.Accounts)
-	return d.note(by)
+	return d.by("subscription", s.Group, s.String(), by)
 }

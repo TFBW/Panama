@@ -129,7 +129,7 @@ func firstAdministrator(ctx context.Context, cat catalogue.Catalogue, admin mode
 	if err := cat.CreateAccount(ctx, catalogue.Account{AccountRef: admin, Kind: catalogue.Person, Created: by}); err != nil {
 		return "", err
 	}
-	if err := cat.MakeAdministrator(ctx, admin); err != nil {
+	if err := cat.MakeAdministrator(ctx, admin, by); err != nil {
 		return "", err
 	}
 	_, secret, err := (&core.Storage{Catalogue: cat, Now: time.Now}).NewSecret(ctx, admin, "from panama init", local)

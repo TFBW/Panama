@@ -232,8 +232,8 @@ func (s *Storage) open(ctx context.Context, p catalogue.Pending, again func() (c
 	if _, err := s.Catalogue.Checked(ctx, now.Content, s.Now(), false); err != nil {
 		return nil, err
 	}
-	if s.Damaged != nil {
-		s.Damaged(now.Content, errors.New("it is missing"))
+	if err := s.reportDamage(ctx, now.Content, errors.New("it is missing")); err != nil {
+		return nil, err
 	}
 	return nil, model.ErrDamaged
 }
