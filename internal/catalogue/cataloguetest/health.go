@@ -170,30 +170,49 @@ func limits(t *testing.T, c catalogue.Catalogue, ref model.ChannelRef, least, mo
 	})
 }
 
-// Whatever is nearest to its deadline goes first, as long as its guarantee is
-// over.
+// What somebody is owed goes in the order of the deadlines, once its guarantee is
+// over, but after everything that nobody is owed.
 func reclaimingByDeadline(t *testing.T, c catalogue.Catalogue) {
 	limits(t, c, logs, 0, 40)
 	limits(t, c, usage, 5, 20)
-	collected, k1, m := publishAt(t, c, logs, now)     // deadline on day 40
-	_, k2, _ := publishAt(t, c, logs, now.Add(day))    // 41
-	_, k3, _ := publishAt(t, c, usage, now.Add(2*day)) // 22
-	_, k4, _ := publishAt(t, c, usage, now.Add(6*day)) // 26, but guaranteed until day 11
-	both := file()                                     // 41 and 21, so what counts is 41
-	k6 := stage(t, c, site1, both, "")
+	fp1, k1, m1 := publishAt(t, c, logs, now.Add(9*day)) // due on day 9, because everybody has it
+	_, k2, _ := publishAt(t, c, logs, now.Add(day))      // 41
+	_, k3, _ := publishAt(t, c, usage, now.Add(2*day))   // 22
+	_, k4, _ := publishAt(t, c, usage, now.Add(6*day))   // 26, but guaranteed until day 11
+	both := file()                                       // 41 and 21, so what counts is 41
+	k5 := stage(t, c, site1, both, "")
 	r := request(site1, both, logs, usage)
 	r.At = now.Add(day)
 	publish(t, c, r)
-	collect(t, c, m, collected)
+	collect(t, c, m1, fp1)
+	fp6, k6, m6 := publishAt(t, c, logs, now.Add(8*day)) // only one of the two has it, so 48
+	want(t, "acknowledge", c.Acknowledge(ctx, site2, logsArchive, m6, fp6, now), nil)
 
 	at := now.Add(10 * day)
-	// Whoever is still owed one makes no difference.
-	reclaim(t, c, at, 1, missed{usageLoad: 1}, k3)
 	reclaim(t, c, at, 1, nil, k1)
-	reclaim(t, c, at, 101, missed{logsArchive: 2, logsBilling: 2, usageLoad: 1}, k2, k6)
-	cannotReclaim(t, c, at, 1)
-	publishAt(t, c, logs, now.Add(8*day)) // 48
+	reclaim(t, c, at, 1, missed{usageLoad: 1}, k3)
+	reclaim(t, c, at, 101, missed{logsArchive: 2, logsBilling: 2, usageLoad: 1}, k2, k5)
 	reclaim(t, c, now.Add(11*day), 1, missed{usageLoad: 1}, k4)
+	reclaim(t, c, now.Add(11*day), 1, missed{logsBilling: 1}, k6)
+
+	// The same file can be done with in one channel, and owed in another.
+	both = file()
+	k7 := stage(t, c, site1, both, "") // due on day 0 in one, and 20 in the other
+	ms := publish(t, c, request(site1, both, logs, usage))
+	collect(t, c, ms[0].Message, both)
+	_, k8, _ := publishAt(t, c, usage, now.Add(-day)) // 19
+	reclaim(t, c, at, 1, missed{usageLoad: 1}, k8)
+	reclaim(t, c, at, 1, missed{usageLoad: 1}, k7)
+
+	// Work that is queued again is owed again.
+	makeQueue(t, c)
+	fp9, k9, m9 := publishAt(t, c, logs, now) // due on day 40, and not 0
+	collect(t, c, m9, fp9)
+	want(t, "finish", c.FinishWork(ctx, loader, claim(t, c, loader, "", m9).Item, nil, now), nil)
+	_, k10, _ := publishAt(t, c, usage, now)
+	want(t, "requeue", c.Requeue(ctx, loader, jobs, m9, now), nil)
+	reclaim(t, c, at, 1, missed{usageLoad: 1}, k10)
+	reclaim(t, c, at, 1, missed{jobs: 1}, k9)
 }
 
 // collect acknowledges a message in the logs channel for both of its

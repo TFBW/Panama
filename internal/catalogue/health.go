@@ -49,13 +49,14 @@ func (r Retention) Deadline(published time.Time) time.Time {
 }
 
 // Due is when a file ought to go, which decides the order in which files make
-// room for others. Without a deadline, that is as soon as its guarantee is over.
+// room for others. If nobody is owed it any longer, that is as soon as its
+// guarantee is over; or else it is at its deadline, if there is one.
 //
 // It would be wrong to compare the days since then with the days left to some
 // other file, however alike they look. One rises as time passes, and the other
 // falls, so the longer a file had been of no use, the safer it would be.
-func (r Retention) Due(published time.Time) time.Time {
-	if d := r.Deadline(published); !d.IsZero() {
+func (r Retention) Due(published time.Time, owed bool) time.Time {
+	if d := r.Deadline(published); owed && !d.IsZero() {
 		return d
 	}
 	return published.Add(r.Min())

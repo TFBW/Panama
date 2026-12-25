@@ -68,8 +68,7 @@ groups:
 
       # Files past their channel's min_days make way for new ones. These say when
       # there will be too few that everybody has collected, and then when there
-      # will be none at all. A channel's files can be lost before the first of
-      # these fires, if it has a max_days; PanamaFilesAboutToBeLost covers that.
+      # will be none at all.
       - alert: PanamaMustLoseFiles
         expr: |
           predict_linear((panama_storage_free_bytes - panama_storage_floor_bytes

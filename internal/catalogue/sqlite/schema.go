@@ -8,7 +8,7 @@ package sqlite
 // of misunderstood.
 //
 // Times are in milliseconds since 1970, UTC.
-const baseline = 9
+const baseline = 10
 
 var migrations = []string{`
 CREATE TABLE groups (
@@ -198,6 +198,7 @@ CREATE TABLE messages (
 	uploaded     INTEGER NOT NULL, -- as in staging
 	published_at INTEGER NOT NULL,
 	needs_content INTEGER NOT NULL DEFAULT 1, -- 0 once its content was given up
+	owed         INTEGER NOT NULL DEFAULT 0, -- deliveries that are not settled; triggers keep it right
 	withdrawn_at INTEGER,
 	withdrawn_by TEXT,
 	withdrawn_why TEXT
@@ -209,6 +210,8 @@ CREATE INDEX messages_by_channel ON messages (channel_id, seq);
 CREATE INDEX messages_by_time ON messages (published_at);
 CREATE INDEX messages_with_content ON messages (seq) WHERE needs_content = 1;
 CREATE INDEX messages_to_shred ON messages (channel_id, published_at) WHERE needs_content = 1;
+CREATE INDEX messages_done ON messages (channel_id, published_at) WHERE needs_content = 1 AND owed = 0;
+CREATE INDEX messages_owed ON messages (channel_id, published_at) WHERE needs_content = 1 AND owed > 0;
 
 CREATE TABLE deliveries (
 	subscription_id INTEGER NOT NULL REFERENCES subscriptions,
@@ -225,6 +228,16 @@ CREATE TABLE deliveries (
 CREATE INDEX deliveries_pending ON deliveries (subscription_id, message_seq) WHERE state = 'pending';
 CREATE INDEX deliveries_owed ON deliveries (subscription_id, message_seq) WHERE settled_at IS NULL;
 CREATE INDEX deliveries_by_message ON deliveries (message_seq);
+
+-- Making room starts with what nobody is owed, and must not have to search
+-- through a great many messages for that. A delivery is only ever deleted with its
+-- message.
+CREATE TRIGGER deliveries_added AFTER INSERT ON deliveries WHEN new.settled_at IS NULL
+	BEGIN UPDATE messages SET owed = owed + 1 WHERE seq = new.message_seq; END;
+CREATE TRIGGER deliveries_settled AFTER UPDATE OF settled_at ON deliveries WHEN old.settled_at IS NULL AND new.settled_at IS NOT NULL
+	BEGIN UPDATE messages SET owed = owed - 1 WHERE seq = new.message_seq; END;
+CREATE TRIGGER deliveries_revived AFTER UPDATE OF settled_at ON deliveries WHEN old.settled_at IS NOT NULL AND new.settled_at IS NULL
+	BEGIN UPDATE messages SET owed = owed + 1 WHERE seq = new.message_seq; END;
 
 -- Claims, past and present. One that has not ended is an item in the account's
 -- work area, and its delivery is in the state "claimed".

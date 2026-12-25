@@ -112,8 +112,8 @@ func (c *Catalogue) unguarded(m *message, now time.Time) bool {
 	return c.free(m, now) && !slices.ContainsFunc(c.deliveries(m), func(d *delivery) bool { return d.owed() && d.since().After(limit) })
 }
 
-// ripe reports whether it is unguarded, and either has a deadline, or nobody
-// would miss it.
+// ripe reports whether it is unguarded, and either nobody would miss it, or it
+// has a deadline.
 func (c *Catalogue) ripe(m *message, now time.Time) bool {
 	return c.unguarded(m, now) && (c.channels[m.publisher.ChannelRef].MaxDays != nil || c.unmissed(m, now))
 }
@@ -156,7 +156,7 @@ func (c *Catalogue) Reclaim(_ context.Context, now time.Time, bytes int64) (out 
 		var holders []candidate
 		for i, m := range c.messages {
 			if m.fp == fp && !m.done {
-				holders = append(holders, candidate{fp, class, c.channels[m.publisher.ChannelRef].Due(m.at), i})
+				holders = append(holders, candidate{fp, class, c.channels[m.publisher.ChannelRef].Due(m.at, slices.ContainsFunc(c.deliveries(m), (*delivery).owed)), i})
 			}
 		}
 		all = append(all, slices.MaxFunc(holders, compare))

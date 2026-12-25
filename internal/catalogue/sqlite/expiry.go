@@ -152,21 +152,19 @@ func (c *Catalogue) Shred(ctx context.Context, now time.Time) (out catalogue.Rem
 // parameters are the time, and the length of a day.
 const (
 	// unmissed is true if it has no guarantee, and nobody would miss it.
-	unmissed = `(
-		m.published_at <= ?1 - c.min_days * ?2
-		AND NOT EXISTS (SELECT 1 FROM deliveries WHERE message_seq = m.seq AND settled_at IS NULL))`
+	unmissed = `(m.published_at <= ?1 - c.min_days * ?2 AND m.owed = 0)`
 
 	// unguarded is true if it has no guarantee, whoever would miss it.
 	unguarded = `(
 		m.published_at <= ?1 - c.min_days * ?2
-		AND NOT EXISTS (
+		AND (m.owed = 0 OR NOT EXISTS (
 			SELECT 1 FROM deliveries d WHERE d.message_seq = m.seq AND d.settled_at IS NULL AND ?1 - c.min_days * ?2 < coalesce(
 				(SELECT claimed_at FROM work w WHERE w.subscription_id = d.subscription_id AND w.message_seq = d.message_seq AND w.ended_at IS NULL),
-				d.requeued_at, m.published_at)))`
+				d.requeued_at, m.published_at))))`
 
-	// ripe is true if it is unguarded, and either has a deadline, or nobody
-	// would miss it.
-	ripe = `(` + unguarded + ` AND (c.max_days IS NOT NULL OR NOT EXISTS (SELECT 1 FROM deliveries WHERE message_seq = m.seq AND settled_at IS NULL)))`
+	// ripe is true if it is unguarded, and either nobody would miss it, or it has
+	// a deadline.
+	ripe = `(` + unguarded + ` AND (m.owed = 0 OR c.max_days IS NOT NULL))`
 )
 
 // giveable selects messages whose content can go, because the condition is true
@@ -191,12 +189,15 @@ func reclaimable(ctx context.Context, q querier, now time.Time, condition string
 const last = `NOT EXISTS (
 	SELECT 1 FROM messages o JOIN channels oc ON oc.id = o.channel_id
 	WHERE o.fingerprint = m.fingerprint AND o.needs_content = 1 AND o.seq <> m.seq
-	AND (o.published_at + coalesce(oc.max_days, oc.min_days) * ?2, o.seq) > (m.published_at + coalesce(c.max_days, c.min_days) * ?2, m.seq))`
+	AND (o.published_at + iif(o.owed > 0, coalesce(oc.max_days, oc.min_days), oc.min_days) * ?2, o.seq)
+	  > (m.published_at + iif(m.owed > 0, coalesce(c.max_days, c.min_days), c.min_days) * ?2, m.seq))`
 
 // A lane is the messages of one channel that can be given up, in the order in
-// which they are due, which is that in which they were published.
+// which they are due, which is that in which they were published. There are two
+// for each channel, because it makes a difference whether somebody is owed one.
 type lane struct {
 	channel  int64
+	owed     bool
 	lifetime int64 // from being published to being due, in milliseconds
 	ready    []held
 	at, seq  int64 // of the first that is ready; or if there is none, all others come after this
@@ -217,10 +218,14 @@ func byDueDate(ctx context.Context, tx *sql.Tx, now time.Time, condition string,
 	const few = 100
 	lanes, err := collect(ctx, tx, func(rows *sql.Rows) (*lane, error) {
 		l := &lane{seq: -1}
-		return l, rows.Scan(&l.channel, &l.lifetime, &l.at)
-	}, `SELECT id, lifetime, first FROM (
-			SELECT id, min_days, coalesce(max_days, min_days) * ?2 AS lifetime,
-				(SELECT min(published_at) FROM messages WHERE channel_id = c.id AND needs_content = 1) AS first
+		return l, rows.Scan(&l.channel, &l.owed, &l.lifetime, &l.at)
+	}, `SELECT id, owed, lifetime, first FROM (
+			SELECT id, 0 AS owed, min_days, min_days * ?2 AS lifetime,
+				(SELECT min(published_at) FROM messages WHERE channel_id = c.id AND needs_content = 1 AND owed = 0) AS first
+			FROM channels c
+			UNION ALL
+			SELECT id, 1, min_days, coalesce(max_days, min_days) * ?2,
+				(SELECT min(published_at) FROM messages WHERE channel_id = c.id AND needs_content = 1 AND owed > 0)
 			FROM channels c)
 		WHERE first <= ?1 - min_days * ?2`, now.UnixMilli(), dayMilli)
 	if err != nil {
@@ -229,7 +234,11 @@ func byDueDate(ctx context.Context, tx *sql.Tx, now time.Time, condition string,
 	for len(lanes) > 0 {
 		l := slices.MinFunc(lanes, (*lane).compare)
 		if len(l.ready) == 0 && !l.ended {
-			l.ready, err = collect(ctx, tx, scanHeld, "SELECT m.seq, m.fingerprint, m.length, m.published_at "+giveable(condition)+" AND "+last+`
+			which := " AND m.owed = 0"
+			if l.owed {
+				which = " AND m.owed > 0"
+			}
+			l.ready, err = collect(ctx, tx, scanHeld, "SELECT m.seq, m.fingerprint, m.length, m.published_at "+giveable(condition)+" AND "+last+which+`
 				AND m.channel_id = ?3 AND m.published_at <= ?1 - c.min_days * ?2 AND (m.published_at, m.seq) > (?4, ?5)
 				ORDER BY m.published_at, m.seq LIMIT ?6`, now.UnixMilli(), dayMilli, l.channel, l.at, l.seq, few)
 			if err != nil {

@@ -836,11 +836,10 @@ type Catalogue interface {
 	// collected it. For a delivery in a queue, that starts again when it is
 	// claimed, and when it is queued again.
 	//
-	// Beyond that, they go in the order in which they are due: at their
-	// deadline, or if there is none, at the end of their minimum retention.
-	// Those that have a deadline go whether or not somebody is still owed them.
-	// Those that have none, and that somebody is still owed, come after all
-	// others.
+	// Beyond that, they go in the order in which they are due. One that nobody
+	// is owed any longer is due at the end of its minimum retention, and one that
+	// somebody is still owed at its deadline. If it has no deadline, it comes
+	// after all others.
 	//
 	// Content goes only if everything that needs it can be given up. That
 	// includes messages in other channels, and staging areas. It is due when

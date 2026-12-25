@@ -153,9 +153,9 @@ integrity_scan_days: 30
 
 # How much of the disk to leave free. When an upload would leave less, Panama
 # removes files that are older than their channel's min_days to make room,
-# starting with the nearest to its max_days. In a channel without that, files
-# that everybody has collected go first of all, and the others last. If that is
-# not enough, it removes nothing, and refuses the upload.
+# starting with those that everybody has collected. Of the others, the nearest to
+# its channel's max_days goes first. If that is not enough, it removes nothing,
+# and refuses the upload.
 #
 # So the disk will fill up to this point, and stay there. Give Panama a disk or
 # partition of its own, or leave enough here for whatever shares it.

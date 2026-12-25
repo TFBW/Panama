@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 24, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 25, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -285,13 +285,13 @@ A channel has two limits. **[Agreed]**
 
 - **Space is reclaimed when an upload would leave less free than the floor** (default 10% of the disk). **[Agreed]** Files past their guarantee go in the order in which they are **due:**
 
-  | The channel | A file is due |
+  | The file | Is due |
   |---|---|
-  | has a `max_days` | at that deadline, **whether or not somebody is still waiting for it** |
-  | has none, and nobody is waiting for the file | as soon as its guarantee is over, so the furthest past it goes first |
-  | has none, and somebody is waiting | after all others, and then in the same order |
+  | Nobody is waiting for it | as soon as its guarantee is over, so the furthest past it goes first |
+  | Somebody is waiting, and the channel has a `max_days` | at that deadline, so the nearest to it goes first |
+  | Somebody is waiting, and there is no `max_days` | after all others |
 
-- So a file that everybody has, in a channel without a maximum, always makes way before one that has days left. **A channel that should keep its files for longer needs a longer `min_days`.**
+- So **nothing that somebody waits for is reclaimed while something else will do.** A channel that should keep its files for longer once they are collected needs a longer `min_days`; a `max_days` only ever makes files go sooner.
 - **If that would not free enough, nothing is deleted,** and the upload is refused with `507`. No file is lost for nothing.
 - **So the disk must have room for everything that is guaranteed.** With the default, that is 14 days of all that is published. A channel whose files are of no use once collected can have `min_days: 0`, with `max_days` as the longest that a file may wait.
 - **A disk filled up to the floor is normal,** and no cause for alarm. The metrics say how much of it could be reclaimed. It also means that Panama should have a disk or partition of its own.
