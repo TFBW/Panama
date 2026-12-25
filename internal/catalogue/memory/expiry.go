@@ -112,6 +112,12 @@ func (c *Catalogue) unguarded(m *message, now time.Time) bool {
 	return c.free(m, now) && !slices.ContainsFunc(c.deliveries(m), func(d *delivery) bool { return d.owed() && d.since().After(limit) })
 }
 
+// ripe reports whether it is unguarded, and either has a deadline, or nobody
+// would miss it.
+func (c *Catalogue) ripe(m *message, now time.Time) bool {
+	return c.unguarded(m, now) && (c.channels[m.publisher.ChannelRef].MaxDays != nil || c.unmissed(m, now))
+}
+
 // giveable reports whether content could go, if messages of some kind gave it up.
 func (c *Catalogue) giveable(fp model.Fingerprint, kind func(*message) bool) bool {
 	some := false
@@ -128,41 +134,34 @@ func (c *Catalogue) giveable(fp model.Fingerprint, kind func(*message) bool) boo
 func (c *Catalogue) Reclaim(_ context.Context, now time.Time, bytes int64) (out catalogue.Removed, ok bool, _ error) {
 	defer c.lock()()
 	now = now.Truncate(time.Millisecond)
-	// First whatever has a deadline, by that; then what nobody would miss, and
-	// then the rest, by age.
 	type candidate struct {
 		fp    model.Fingerprint
-		class int
-		at    time.Time
+		class int // 0 if it is ripe, or else 1
+		due   time.Time
 		order int
+	}
+	compare := func(a, b candidate) int {
+		return cmp.Or(cmp.Compare(a.class, b.class), a.due.Compare(b.due), cmp.Compare(a.order, b.order))
 	}
 	var all []candidate
 	for fp := range c.blobs {
 		if !c.giveable(fp, func(m *message) bool { return c.unguarded(m, now) }) {
 			continue
 		}
+		class := 1
+		if c.giveable(fp, func(m *message) bool { return c.ripe(m, now) }) {
+			class = 0
+		}
 		// It is there until the last message lets go of it.
-		x := candidate{fp: fp}
+		var holders []candidate
 		for i, m := range c.messages {
-			if m.fp != fp || m.done {
-				continue
-			}
-			y := candidate{fp, 0, c.channels[m.publisher.ChannelRef].Deadline(m.at), i}
-			if y.at.IsZero() {
-				y.class, y.at = 1, m.at
-			}
-			if y.class > x.class || y.class == x.class && !y.at.Before(x.at) {
-				x = y
+			if m.fp == fp && !m.done {
+				holders = append(holders, candidate{fp, class, c.channels[m.publisher.ChannelRef].Due(m.at), i})
 			}
 		}
-		if x.class == 1 && !c.giveable(fp, func(m *message) bool { return c.unmissed(m, now) }) {
-			x.class = 2
-		}
-		all = append(all, x)
+		all = append(all, slices.MaxFunc(holders, compare))
 	}
-	slices.SortFunc(all, func(a, b candidate) int {
-		return cmp.Or(cmp.Compare(a.class, b.class), a.at.Compare(b.at), cmp.Compare(a.order, b.order))
-	})
+	slices.SortFunc(all, compare)
 	var chosen []model.Fingerprint
 	found := int64(0)
 	for _, x := range all {

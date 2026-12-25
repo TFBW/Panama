@@ -112,6 +112,7 @@ func Run(t *testing.T, open func(t *testing.T) catalogue.Catalogue) {
 		{"MinimumRetention", minimumRetention},
 		{"ReclaimingOrder", reclaimingOrder},
 		{"ReclaimingByDeadline", reclaimingByDeadline},
+		{"ReclaimingWithoutDeadline", reclaimingWithoutDeadline},
 		{"ReclaimingShared", reclaimingShared},
 		{"Deadlines", deadlines},
 		{"RetentionOfWork", retentionOfWork},

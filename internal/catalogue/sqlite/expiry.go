@@ -163,6 +163,10 @@ const (
 			SELECT 1 FROM deliveries d WHERE d.message_seq = m.seq AND d.settled_at IS NULL AND ?1 - c.min_days * ?2 < coalesce(
 				(SELECT claimed_at FROM work w WHERE w.subscription_id = d.subscription_id AND w.message_seq = d.message_seq AND w.ended_at IS NULL),
 				d.requeued_at, m.published_at)))`
+
+	// ripe is true if it is unguarded, and either has a deadline, or nobody
+	// would miss it.
+	ripe = `(` + unguarded + ` AND (c.max_days IS NOT NULL OR NOT EXISTS (SELECT 1 FROM deliveries WHERE message_seq = m.seq AND settled_at IS NULL)))`
 )
 
 // giveable selects messages whose content can go, because the condition is true
@@ -183,17 +187,17 @@ func reclaimable(ctx context.Context, q querier, now time.Time, condition string
 }
 
 // last is true of the message that lets go of its content last, among all that
-// have the same: the one whose deadline is the latest.
+// have the same: the one that is due the latest.
 const last = `NOT EXISTS (
 	SELECT 1 FROM messages o JOIN channels oc ON oc.id = o.channel_id
 	WHERE o.fingerprint = m.fingerprint AND o.needs_content = 1 AND o.seq <> m.seq
-	AND (oc.max_days IS NULL, o.published_at + coalesce(oc.max_days, 0) * ?2, o.seq) > (c.max_days IS NULL, m.published_at + coalesce(c.max_days, 0) * ?2, m.seq))`
+	AND (o.published_at + coalesce(oc.max_days, oc.min_days) * ?2, o.seq) > (m.published_at + coalesce(c.max_days, c.min_days) * ?2, m.seq))`
 
-// A lane is the messages of one channel that can be given up, in the order of
-// their deadlines, which is that in which they were published.
+// A lane is the messages of one channel that can be given up, in the order in
+// which they are due, which is that in which they were published.
 type lane struct {
 	channel  int64
-	lifetime int64 // max_days in milliseconds, or 0 if there is none
+	lifetime int64 // from being published to being due, in milliseconds
 	ready    []held
 	at, seq  int64 // of the first that is ready; or if there is none, all others come after this
 	ended    bool  // there are no more to read
@@ -204,22 +208,21 @@ func (l *lane) compare(o *lane) int {
 	return cmp.Or(cmp.Compare(l.at+l.lifetime, o.at+o.lifetime), cmp.Compare(l.seq, o.seq))
 }
 
-// byDeadline passes content that can be given up to more, from the nearest
-// deadline on, until more returns false. It takes either only channels that have
-// a max_days, or only those that have none, and there goes by age.
+// byDueDate passes content that meets a condition to more, in the order in which
+// it is due, until more returns false. See catalogue.Retention.Due.
 //
 // It reads a little of each channel at a time, because there can be a great many
 // messages, and usually the first few are enough.
-func byDeadline(ctx context.Context, tx *sql.Tx, now time.Time, deadlines bool, condition string, more func(held) bool) error {
+func byDueDate(ctx context.Context, tx *sql.Tx, now time.Time, condition string, more func(held) bool) error {
 	const few = 100
 	lanes, err := collect(ctx, tx, func(rows *sql.Rows) (*lane, error) {
 		l := &lane{seq: -1}
 		return l, rows.Scan(&l.channel, &l.lifetime, &l.at)
 	}, `SELECT id, lifetime, first FROM (
-			SELECT id, min_days, coalesce(max_days, 0) * ?2 AS lifetime,
+			SELECT id, min_days, coalesce(max_days, min_days) * ?2 AS lifetime,
 				(SELECT min(published_at) FROM messages WHERE channel_id = c.id AND needs_content = 1) AS first
-			FROM channels c WHERE (max_days IS NOT NULL) = ?3)
-		WHERE first <= ?1 - min_days * ?2`, now.UnixMilli(), dayMilli, deadlines)
+			FROM channels c)
+		WHERE first <= ?1 - min_days * ?2`, now.UnixMilli(), dayMilli)
 	if err != nil {
 		return err
 	}
@@ -253,14 +256,11 @@ func (c *Catalogue) Reclaim(ctx context.Context, now time.Time, bytes int64) (ou
 		var chosen []string
 		seen := map[string]bool{}
 		found := int64(0)
-		for _, x := range []struct {
-			deadlines bool
-			condition string
-		}{{true, unguarded}, {false, unmissed}, {false, unguarded}} {
+		for _, condition := range []string{ripe, unguarded} {
 			if found >= bytes {
 				break
 			}
-			err := byDeadline(ctx, tx, now, x.deadlines, x.condition, func(h held) bool {
+			err := byDueDate(ctx, tx, now, condition, func(h held) bool {
 				if !seen[h.fingerprint] {
 					seen[h.fingerprint] = true
 					chosen = append(chosen, h.fingerprint)

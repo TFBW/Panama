@@ -1,8 +1,8 @@
-# Panama API description, draft 16. See docs/SPEC.md for behaviour.
+# Panama API description, draft 17. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.16
+  version: 1.0.0-draft.17
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -3615,7 +3615,8 @@ components:
     Retention:
       type: object
       description: Between `min_days` and `max_days`, a file stays for as long as there is room. When space is needed,
-        the file nearest to its `max_days` goes first.
+        the file nearest to its `max_days` goes first. Without a `max_days`, a file that everybody has collected
+        is due as soon as its `min_days` is over, and one that somebody still waits for goes last.
       properties:
         min_days:
           type: integer

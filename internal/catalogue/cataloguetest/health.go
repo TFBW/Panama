@@ -160,32 +160,31 @@ func reclaimingOrder(t *testing.T, c catalogue.Catalogue) {
 	wantPending(t, c, logsArchive, m5)
 }
 
-// Whatever is nearest to its deadline goes first, as long as its guarantee is
-// over, and before anything that has no deadline.
-func reclaimingByDeadline(t *testing.T, c catalogue.Catalogue) {
-	set := func(ref model.ChannelRef, least, most int) {
-		t.Helper()
-		ch, err := c.GetChannel(ctx, ref)
-		want(t, "get channel", err, nil)
+// limits changes the retention of a channel. With a most of 0, there is no limit.
+func limits(t *testing.T, c catalogue.Catalogue, ref model.ChannelRef, least, most int) {
+	t.Helper()
+	changeChannel(t, c, ref, func(ch *catalogue.Channel) {
 		if ch.Retention = (catalogue.Retention{MinDays: least}); most > 0 {
 			ch.MaxDays = &most
 		}
-		want(t, "set retention", c.UpdateChannel(ctx, ch, by), nil)
-	}
-	set(logs, 0, 40)
-	set(usage, 5, 20)
+	})
+}
+
+// Whatever is nearest to its deadline goes first, as long as its guarantee is
+// over.
+func reclaimingByDeadline(t *testing.T, c catalogue.Catalogue) {
+	limits(t, c, logs, 0, 40)
+	limits(t, c, usage, 5, 20)
 	collected, k1, m := publishAt(t, c, logs, now)     // deadline on day 40
 	_, k2, _ := publishAt(t, c, logs, now.Add(day))    // 41
 	_, k3, _ := publishAt(t, c, usage, now.Add(2*day)) // 22
 	_, k4, _ := publishAt(t, c, usage, now.Add(6*day)) // 26, but guaranteed until day 11
-	_, k5, _ := publishAt(t, c, usage, now.Add(7*day)) // 27, but guaranteed until day 12
 	both := file()                                     // 41 and 21, so what counts is 41
 	k6 := stage(t, c, site1, both, "")
 	r := request(site1, both, logs, usage)
 	r.At = now.Add(day)
 	publish(t, c, r)
-	want(t, "acknowledge", c.Acknowledge(ctx, site2, logsArchive, m, collected, now), nil)
-	want(t, "acknowledge", c.Acknowledge(ctx, loader, logsBilling, m, collected, now), nil)
+	collect(t, c, m, collected)
 
 	at := now.Add(10 * day)
 	// Whoever is still owed one makes no difference.
@@ -193,41 +192,89 @@ func reclaimingByDeadline(t *testing.T, c catalogue.Catalogue) {
 	reclaim(t, c, at, 1, nil, k1)
 	reclaim(t, c, at, 101, missed{logsArchive: 2, logsBilling: 2, usageLoad: 1}, k2, k6)
 	cannotReclaim(t, c, at, 1)
-	fp, k7, m := publishAt(t, c, logs, now.Add(8*day)) // 48
-	want(t, "acknowledge", c.Acknowledge(ctx, site2, logsArchive, m, fp, at), nil)
-	want(t, "acknowledge", c.Acknowledge(ctx, loader, logsBilling, m, fp, at), nil)
+	publishAt(t, c, logs, now.Add(8*day)) // 48
 	reclaim(t, c, now.Add(11*day), 1, missed{usageLoad: 1}, k4)
+}
 
-	// Without a deadline it is last, though nobody will miss it.
-	set(logs, 0, 0)
-	reclaim(t, c, now.Add(12*day), 1, missed{usageLoad: 1}, k5)
-	reclaim(t, c, now.Add(12*day), 1, nil, k7)
+// collect acknowledges a message in the logs channel for both of its
+// subscriptions.
+func collect(t *testing.T, c catalogue.Catalogue, m string, fp model.Fingerprint) {
+	t.Helper()
+	want(t, "acknowledge", c.Acknowledge(ctx, site2, logsArchive, m, fp, now), nil)
+	want(t, "acknowledge", c.Acknowledge(ctx, loader, logsBilling, m, fp, now), nil)
+}
 
-	// The same goes for what has a deadline in one channel only.
-	for _, first := range []model.ChannelRef{usage, logs} {
-		fp := file()
-		k := stage(t, c, site1, fp, "")
-		publish(t, c, request(site1, fp, logs, usage))
-		_, k8, _ := publishAt(t, c, usage, now.Add(day))
-		reclaim(t, c, now.Add(12*day), 1, missed{usageLoad: 1}, k8)
-		reclaim(t, c, now.Add(12*day), 1, missed{logsArchive: 1, logsBilling: 1, usageLoad: 1}, k)
+// Without a deadline, a file that everybody has is due when its guarantee ends,
+// and one that somebody waits for is the last to go.
+func reclaimingWithoutDeadline(t *testing.T, c catalogue.Catalogue) {
+	limits(t, c, logs, 10, 0)
+	limits(t, c, usage, 1, 60)
+	fp1, k1, m1 := publishAt(t, c, logs, now.Add(8*day)) // due on day 18
+	fp2, k2, m2 := publishAt(t, c, logs, now)            // 10
+	_, k3, _ := publishAt(t, c, logs, now)               // 10, but it is waited for
+	fp4, k4, m4 := publishAt(t, c, logs, now.Add(9*day)) // 19
+	_, k5, _ := publishAt(t, c, usage, now.Add(-41*day)) // 19 as well, and waited for
+	_, k6, _ := publishAt(t, c, usage, now.Add(-40*day)) // 20
+	collect(t, c, m1, fp1)
+	collect(t, c, m2, fp2)
+	collect(t, c, m4, fp4)
 
-		// Of those with the same deadline, the first to be published goes first.
-		set(logs, 0, 20)
-		second := usage
-		if first == usage {
-			second = logs
-		}
-		_, k9, _ := publishAt(t, c, first, now)
-		_, k10, _ := publishAt(t, c, second, now)
-		for i, k := range []content.Key{k9, k10} {
+	at := now.Add(18*day + time.Hour)
+	reclaim(t, c, at, 1, nil, k2) // 8 days past its minimum, which beats 1 day before a maximum
+	reclaim(t, c, at, 1, nil, k1)
+	reclaim(t, c, at, 1, missed{usageLoad: 1}, k5)
+	reclaim(t, c, at.Add(day), 1, nil, k4)
+	reclaim(t, c, at.Add(day), 1, missed{usageLoad: 1}, k6)
+	reclaim(t, c, at.Add(day), 1, missed{logsArchive: 1, logsBilling: 1}, k3)
+
+	// How long it has been due is what counts, and not how old it is.
+	limits(t, c, usage, 1, 0)
+	_, k7, _ := publishAt(t, c, logs, now)             // due on day 10, and waited for
+	_, k8, _ := publishAt(t, c, usage, now.Add(5*day)) // due on day 6
+	reclaim(t, c, now.Add(11*day), 1, missed{usageLoad: 1}, k8)
+	reclaim(t, c, now.Add(11*day), 1, missed{logsArchive: 1, logsBilling: 1}, k7)
+
+	limits(t, c, usage, 1, 60)
+	// If anybody waits for it in a channel without a deadline, it is the last.
+	both := file()
+	k9 := stage(t, c, site1, both, "")
+	publish(t, c, request(site1, both, logs, usage))
+	fp, k10, m10 := publishAt(t, c, logs, now.Add(5*day))
+	collect(t, c, m10, fp)
+	_, k11, _ := publishAt(t, c, usage, now.Add(5*day))
+	reclaim(t, c, now.Add(15*day), 101, missed{usageLoad: 1}, k10, k11)
+	reclaim(t, c, now.Add(15*day), 1, missed{logsArchive: 1, logsBilling: 1, usageLoad: 1}, k9)
+
+	// Otherwise it is due when the later of the two is.
+	both = file()
+	k12 := stage(t, c, site1, both, "")
+	ms := publish(t, c, request(site1, both, logs, usage))
+	collect(t, c, ms[0].Message, both)
+	_, k13, _ := publishAt(t, c, usage, now.Add(-day))
+	reclaim(t, c, now.Add(15*day), 1, missed{usageLoad: 1}, k13)
+	reclaim(t, c, now.Add(15*day), 1, missed{usageLoad: 1}, k12)
+	limits(t, c, usage, 1, 8)
+	both = file()
+	k12 = stage(t, c, site1, both, "") // due on day 8 in one, and 10 in the other
+	ms = publish(t, c, request(site1, both, logs, usage))
+	collect(t, c, ms[0].Message, both)
+	_, k13, _ = publishAt(t, c, usage, now.Add(day)) // 9
+	reclaim(t, c, now.Add(10*day), 1, missed{usageLoad: 1}, k13)
+	reclaim(t, c, now.Add(10*day), 1, missed{usageLoad: 1}, k12)
+
+	// Of those due at the same moment, the first to be published goes first.
+	limits(t, c, logs, 0, 20)
+	limits(t, c, usage, 0, 20)
+	for _, order := range [][2]model.ChannelRef{{logs, usage}, {usage, logs}} {
+		_, k14, _ := publishAt(t, c, order[0], now)
+		_, k15, _ := publishAt(t, c, order[1], now)
+		for i, k := range []content.Key{k14, k15} {
 			lost := missed{usageLoad: 1}
-			if (first == logs) == (i == 0) {
+			if order[i] == logs {
 				lost = missed{logsArchive: 1, logsBilling: 1}
 			}
 			reclaim(t, c, now.Add(12*day), 1, lost, k)
 		}
-		set(logs, 0, 0)
 	}
 }
 

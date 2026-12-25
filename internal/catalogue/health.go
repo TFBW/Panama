@@ -48,6 +48,19 @@ func (r Retention) Deadline(published time.Time) time.Time {
 	return published.Add(time.Duration(*r.MaxDays) * day)
 }
 
+// Due is when a file ought to go, which decides the order in which files make
+// room for others. Without a deadline, that is as soon as its guarantee is over.
+//
+// It would be wrong to compare the days since then with the days left to some
+// other file, however alike they look. One rises as time passes, and the other
+// falls, so the longer a file had been of no use, the safer it would be.
+func (r Retention) Due(published time.Time) time.Time {
+	if d := r.Deadline(published); !d.IsZero() {
+		return d
+	}
+	return published.Add(r.Min())
+}
+
 // AlertAfter is how long a file may wait before it is late.
 func (r Retention) AlertAfter() time.Duration {
 	switch {

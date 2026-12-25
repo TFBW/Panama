@@ -836,14 +836,15 @@ type Catalogue interface {
 	// collected it. For a delivery in a queue, that starts again when it is
 	// claimed, and when it is queued again.
 	//
-	// Beyond that, first to go is whatever is nearest to its deadline, whether
-	// or not somebody is still owed it. After those come the ones without a
-	// deadline, from the oldest: first those that nobody will miss, and then
-	// the rest.
+	// Beyond that, they go in the order in which they are due: at their
+	// deadline, or if there is none, at the end of their minimum retention.
+	// Those that have a deadline go whether or not somebody is still owed them.
+	// Those that have none, and that somebody is still owed, come after all
+	// others.
 	//
 	// Content goes only if everything that needs it can be given up. That
-	// includes messages in other channels, and staging areas. Its deadline is
-	// the latest among them.
+	// includes messages in other channels, and staging areas. It is due when
+	// the last of them is.
 	Reclaim(ctx context.Context, now time.Time, bytes int64) (Removed, bool, error)
 
 	// TakeGarbage forgets up to limit files that no message or staging area
