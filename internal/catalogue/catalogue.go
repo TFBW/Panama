@@ -79,6 +79,9 @@ type Channel struct {
 	About
 	Content string // what is in the files, and their format
 	Retention
+	Naming  Naming
+	Open    bool   // whether any account may subscribe itself
+	MaxFile *int64 // the largest file to accept, in bytes; nil for no limit
 	Stage   Stage  // empty means Active when creating
 	Notice  string // shown to users of a deprecated channel
 	Created Created
@@ -87,6 +90,7 @@ type Channel struct {
 	// These are ignored when creating or updating.
 	Readers     int   // subscriptions that have not ended
 	Withdrawals int64 // messages that were ever withdrawn
+	Published   int64 // messages that ever were
 }
 
 // Publisher is a standing arrangement to send files to a channel.
@@ -172,8 +176,15 @@ func (a Account) Check() error {
 	return nil
 }
 
+func checkLimit(bytes *int64) error {
+	if bytes != nil && *bytes < 1 {
+		return model.InvalidField("max_file_bytes", "max_file_bytes must be more than 0, or null for no limit")
+	}
+	return nil
+}
+
 func (c Channel) Check() error {
-	return firstError(model.AtField("name", c.ChannelRef.Check()), c.About.check(), c.Retention.check(), c.Stage.check(), checkNotice(c.Notice))
+	return firstError(model.AtField("name", c.ChannelRef.Check()), c.About.check(), c.Retention.check(), c.Naming.check(), checkLimit(c.MaxFile), c.Stage.check(), checkNotice(c.Notice))
 }
 
 func (p Publisher) Check() error {
@@ -332,7 +343,7 @@ type PublishRequest struct {
 	Account     model.AccountRef
 	Fingerprint model.Fingerprint
 	Targets     []Target // at least one, on different channels
-	Name        string   // if empty, the name it was staged under, or else its fingerprint
+	Name        string   // if empty, the name it was staged under, or else its fingerprint; each channel's policy can change it
 	Description string
 	At          time.Time
 
@@ -340,13 +351,15 @@ type PublishRequest struct {
 	RememberUntil time.Time
 }
 
+func (t Target) Check() error { return firstError(t.Channel.Check(), checkOptionalName(t.Publisher)) }
+
 func (r PublishRequest) Check() error {
 	if len(r.Targets) == 0 {
 		return fmt.Errorf("%w: at least one channel is required", model.ErrInvalid)
 	}
 	seen := map[model.ChannelRef]bool{}
 	for _, t := range r.Targets {
-		if err := firstError(t.Channel.Check(), checkOptionalName(t.Publisher)); err != nil {
+		if err := t.Check(); err != nil {
 			return err
 		}
 		if seen[t.Channel] {
@@ -733,9 +746,14 @@ type Catalogue interface {
 	// does not exist, model.ErrNotPublisher if the account may not publish to
 	// a channel, and model.ErrAmbiguousPublisher if a target must name one; with
 	// model.ErrClosed if a channel or the only suitable publisher is at an end;
-	// and with model.ErrDamaged. Repeating a request also fails with
+	// with model.ErrTooLarge or model.ErrName if a channel does not take such a
+	// file; and with model.ErrDamaged. Repeating a request also fails with
 	// model.ErrPublishedDifferently if a message was withdrawn since.
 	Publish(context.Context, PublishRequest) (Publication, error)
+
+	// Preview returns the name that a file would have if it were published. It
+	// fails for the same reasons, as far as the name and the channel go.
+	Preview(ctx context.Context, by model.AccountRef, to Target, name string, at time.Time) (string, error)
 
 	// Pending lists what a subscription has yet to acknowledge, oldest first.
 	// In a queue, that is what nobody has claimed.

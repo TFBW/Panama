@@ -46,7 +46,7 @@ var (
 	fullGroup   = catalogue.Group{Name: "g", Title: "T", Team: "Tm", Contact: "C", Created: by, Version: 1}
 	fullAccount = catalogue.Account{AccountRef: model.AccountRef{Group: "g", Account: "a"}, Title: "T", Kind: catalogue.Person, Team: "Tm", Contact: "C",
 		StagingQuota: &quota, Created: by, Version: 1}
-	fullChannel      = catalogue.Channel{Retention: catalogue.Retention{MinDays: 30, MaxDays: &ninety, AlertAfterDays: &quarter}, ChannelRef: inG, About: about, Content: "CSV", Stage: catalogue.Deprecated, Notice: "Use g/d", Created: by, Version: 1}
+	fullChannel      = catalogue.Channel{Retention: catalogue.Retention{MinDays: 30, MaxDays: &ninety, AlertAfterDays: &quarter}, ChannelRef: inG, About: about, Content: "CSV", Naming: catalogue.Naming{Pattern: "a+", Template: "{name}", Unique: true, TimeZone: "Asia/Tokyo"}, Open: true, MaxFile: &quota, Stage: catalogue.Deprecated, Notice: "Use g/d", Created: by, Version: 1}
 	fullPublisher    = catalogue.Publisher{PublisherRef: model.PublisherRef{ChannelRef: inG, Publisher: "p"}, About: about, ExpectedGapHours: &gap, Accounts: []model.AccountRef{loader, site1}, ChannelStage: catalogue.Deprecated, Created: by, Version: 1}
 	fullSubscription = catalogue.Subscription{SubscriptionRef: model.SubscriptionRef{ChannelRef: inG, Subscription: "s"}, About: about, Depends: "invoices", ReviewBy: review, Retention: catalogue.Retention{MinDays: 30, MaxDays: &ninety, AlertAfterDays: &quarter},
 		Accounts: []model.AccountRef{loader, site1}, Created: by, Version: 1}
@@ -223,9 +223,10 @@ func updates(t *testing.T, c catalogue.Catalogue) {
 	ch := fullChannel
 	ch.About, ch.Content, ch.Created, ch.Readers = new, "XML", later, 99
 	ch.Retention, ch.Stage, ch.Notice, ch.Withdrawals = catalogue.Retention{MinDays: 3}, catalogue.Active, "", 99
+	ch.Naming, ch.Open, ch.MaxFile, ch.Published = catalogue.Naming{}, false, nil, 99
 	want(t, "update channel", c.UpdateChannel(ctx, ch, by), nil)
 	want(t, "update channel again", c.UpdateChannel(ctx, ch, by), model.ErrStale)
-	ch.Created, ch.Version, ch.Readers, ch.Withdrawals = by, 2, 1, 0
+	ch.Created, ch.Version, ch.Readers, ch.Withdrawals, ch.Published = by, 2, 1, 0, 0
 	gotC, err := c.GetChannel(ctx, inG)
 	same(t, "channel", gotC, err, ch, channelAt)
 

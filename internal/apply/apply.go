@@ -212,9 +212,13 @@ func (a *applier) verb(did string) string {
 
 // defaults are those that are not simply empty.
 var defaults = map[string]any{
-	"min_days":  catalogue.DefaultRetention.MinDays,
-	"stage":     string(catalogue.Active),
-	"retention": map[string]any{"min_days": nil, "max_days": nil, "alert_after_days": nil},
+	"min_days":   catalogue.DefaultRetention.MinDays,
+	"stage":      string(catalogue.Active),
+	"access":     "managed",
+	"duplicates": "allow",
+	"time_zone":  "UTC",
+	"naming":     map[string]any{"pattern": nil, "template": nil, "duplicates": nil, "time_zone": nil},
+	"retention":  map[string]any{"min_days": nil, "max_days": nil, "alert_after_days": nil},
 }
 
 // equal compares a field's value on the server with that in the file. Of a

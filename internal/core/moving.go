@@ -57,7 +57,8 @@ func (s *Storage) dumpChannel(ctx context.Context, ref model.ChannelRef, which W
 		return d, err
 	}
 	d.Record = catalogue.DumpedChannel{About: ch.About, Content: ch.Content, MinDays: ch.MinDays, MaxDays: ch.MaxDays, AlertAfterDays: ch.AlertAfterDays,
-		Stage: ch.Stage, Notice: ch.Notice, Withdrawals: ch.Withdrawals, Created: ch.Created}
+		Stage: ch.Stage, Notice: ch.Notice, Withdrawals: ch.Withdrawals, Created: ch.Created,
+		Naming: ch.Naming, Open: ch.Open, MaxFile: ch.MaxFile, Published: ch.Published}
 	needed := map[model.AccountRef]bool{}
 	names := func(as []model.AccountRef) (out []string) {
 		for _, a := range as {

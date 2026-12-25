@@ -160,20 +160,21 @@ func (g Group) Change(old Group, by Created) *Change {
 }
 
 func (a Account) Change(old Account, by Created) *Change {
-	quota := func(n *int64) string {
-		if n == nil {
-			return ""
-		}
-		return strconv.FormatInt(*n, 10)
-	}
 	var d differences
 	d.add("title", old.Title, a.Title)
 	d.add("kind", string(old.Kind), string(a.Kind))
 	d.add("team", old.Team, a.Team)
 	d.add("contact", old.Contact, a.Contact)
-	d.add("staging quota", quota(old.StagingQuota), quota(a.StagingQuota))
+	d.add("staging quota", bytes(old.StagingQuota), bytes(a.StagingQuota))
 	d.add("disabled", strconv.FormatBool(old.Disabled), strconv.FormatBool(a.Disabled))
 	return d.by("account", a.Group, a.String(), by)
+}
+
+func bytes(n *int64) string {
+	if n == nil {
+		return ""
+	}
+	return strconv.FormatInt(*n, 10)
 }
 
 func (c Channel) Change(old Channel, by Created) *Change {
@@ -183,6 +184,12 @@ func (c Channel) Change(old Channel, by Created) *Change {
 	d.add("minimum days", strconv.Itoa(old.MinDays), strconv.Itoa(c.MinDays))
 	d.add("maximum days", whole(old.MaxDays), whole(c.MaxDays))
 	d.add("alert after days", number(old.Retention.AlertAfterDays), number(c.Retention.AlertAfterDays))
+	d.add("name pattern", old.Naming.Pattern, c.Naming.Pattern)
+	d.add("name template", old.Naming.Template, c.Naming.Template)
+	d.add("unique names", strconv.FormatBool(old.Naming.Unique), strconv.FormatBool(c.Naming.Unique))
+	d.add("time zone of names", old.Naming.zone(), c.Naming.zone())
+	d.add("open to subscribers", strconv.FormatBool(old.Open), strconv.FormatBool(c.Open))
+	d.add("largest file in bytes", bytes(old.MaxFile), bytes(c.MaxFile))
 	d.add("stage", string(old.Stage), string(c.Stage))
 	d.add("notice", old.Notice, c.Notice)
 	return d.by("channel", c.Group, c.String(), by)

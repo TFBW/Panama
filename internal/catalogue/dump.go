@@ -71,6 +71,10 @@ type DumpedChannel struct {
 	MinDays        int      `json:"min_days"`
 	MaxDays        *int     `json:"max_days,omitempty"`
 	AlertAfterDays *float64 `json:"alert_after_days,omitempty"`
+	Naming         Naming   `json:"naming,omitzero"`
+	Open           bool     `json:"open,omitempty"`
+	MaxFile        *int64   `json:"max_file_bytes,omitempty"`
+	Published      int64    `json:"published,omitempty"`
 	Stage          Stage    `json:"stage"`
 	Notice         string   `json:"notice,omitempty"`
 	Withdrawals    int64    `json:"withdrawals,omitempty"`
@@ -230,6 +234,7 @@ func (d ChannelDump) Records(as model.ChannelRef) (out Records, err error) {
 	}
 	r := d.Record
 	out.Channel = Channel{ChannelRef: as, About: r.About, Content: r.Content, Stage: r.Stage, Notice: r.Notice, Withdrawals: r.Withdrawals, Created: r.Created,
+		Naming: r.Naming, Open: r.Open, MaxFile: r.MaxFile, Published: r.Published,
 		Retention: Retention{MinDays: r.MinDays, MaxDays: r.MaxDays, AlertAfterDays: r.AlertAfterDays}}
 	if err := out.Channel.Check(); err != nil {
 		return out, err

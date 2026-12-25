@@ -69,7 +69,11 @@ func serve(ctx context.Context, args []string) (err error) {
 		events.IntegrityFailures.Add(1)
 		log.Error("a stored file is damaged; uploading it again will repair it", "key", string(k), "fault", fault)
 	}
-	handlers := &api.Server{Storage: storage, Log: log, Trusted: conf.Trusted(), Authorities: files.Authorities(), Events: events, IdleTimeout: idleTimeout, Stopping: ctx.Done()}
+	shown, err := conf.Map()
+	if err != nil {
+		return err
+	}
+	handlers := &api.Server{Configuration: shown, Storage: storage, Log: log, Trusted: conf.Trusted(), Authorities: files.Authorities(), Events: events, IdleTimeout: idleTimeout, Stopping: ctx.Done()}
 	var servers []*http.Server
 	var listeners []net.Listener
 	for _, p := range []struct {

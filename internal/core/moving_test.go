@@ -36,12 +36,13 @@ func busy(t *testing.T, s *core.Storage) (queued, waiting []byte) {
 	s.Now = func() time.Time { now = now.Add(time.Second); return now }
 	by := func() catalogue.Created { return catalogue.Created{At: s.Now(), By: "it/boss"} }
 	why := func(text string) catalogue.Note { return catalogue.Note{At: s.Now(), Author: "it/boss", Text: text} }
-	gap, alert, most := 25.5, 0.5, 90
+	gap, alert, most, largest := 25.5, 0.5, 90, int64(1000)
 
 	ch, err := c.GetChannel(ctx, logs)
 	must(err)
 	ch.About = catalogue.About{Title: "Lögs", Purpose: "Two\nlines", Team: "T", Contact: "C"}
 	ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.Notice = "CSV", 9, &most, &alert, "Moving"
+	ch.Naming, ch.Open, ch.MaxFile = catalogue.Naming{Template: "{seq}_{name}", Unique: true, TimeZone: "Australia/Sydney"}, true, &largest
 	must(c.UpdateChannel(ctx, ch, by()))
 	jobs := model.SubscriptionRef{ChannelRef: logs, Subscription: "jobs"}
 	must(c.CreateSubscription(ctx, catalogue.Subscription{SubscriptionRef: jobs, About: ch.About, Depends: "D", Queue: true, Accounts: []model.AccountRef{reader, other}, ReviewBy: mover.At, Created: by()}))
@@ -299,6 +300,7 @@ func TestBadDumps(t *testing.T) {
 			"an account twice":      func(d *catalogue.ChannelDump) { d.Accounts[1] = d.Accounts[0] },
 			"an account's bad name": func(d *catalogue.ChannelDump) { d.Accounts[0].Account = "isp/../x" },
 			"no group":              func(d *catalogue.ChannelDump) { d.Groups = nil },
+			"a bad template":        func(d *catalogue.ChannelDump) { d.Record.Naming.Template = "/{name}" },
 			"a short hash":          func(d *catalogue.ChannelDump) { d.Credentials[0].Hash = []byte("x") },
 			"a certificate without its hash": func(d *catalogue.ChannelDump) {
 				i := slices.IndexFunc(d.Credentials, func(c catalogue.DumpedCredential) bool { return c.KeyHash != nil })

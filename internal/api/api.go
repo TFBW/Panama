@@ -35,6 +35,9 @@ type Server struct {
 	// be nil.
 	Authorities *certs.Authorities
 
+	// Configuration is what an administrator sees of the settings.
+	Configuration map[string]any
+
 	// Events counts what happens. It may be nil.
 	Events *metrics.Events
 
@@ -113,6 +116,8 @@ func (s *Server) Handler(port Port, certificates Certificates) http.Handler {
 	on(server)("GET /v1/-/util/policy", s.listPolicies)
 	on(server)("GET /v1/-/util/policy/{key}", s.onePolicy)
 	on(server)("GET /v1/-/util/filename", s.filename)
+	on(server)("GET /v1/-/util/preview", s.preview)
+	on(server)("GET /v1/-/settings", administrator(s.settings))
 
 	if port == Management {
 		register(s, s.groups(), on(server), "/v1/-/groups", on(group), "/v1/{group}/-")
@@ -339,12 +344,13 @@ func explain(err error) (int, problem) {
 		{model.ErrLastAdministrator, http.StatusConflict, "last_administrator"},
 		{model.ErrForbidden, http.StatusForbidden, "forbidden"},
 		{core.ErrOverQuota, http.StatusRequestEntityTooLarge, "over_quota"},
-		{core.ErrTooLarge, http.StatusRequestEntityTooLarge, "too_large"},
+		{model.ErrTooLarge, http.StatusRequestEntityTooLarge, "too_large"},
 		{content.ErrNoSpace, http.StatusInsufficientStorage, "no_space"},
 		{content.ErrSuperseded, http.StatusConflict, "superseded"},
 		{content.ErrTooLong, http.StatusBadRequest, "wrong_length"},
 		{content.ErrIncomplete, http.StatusBadRequest, "incomplete"},
 		{model.ErrMismatch, http.StatusUnprocessableEntity, "mismatch"},
+		{model.ErrName, http.StatusUnprocessableEntity, "name"},
 		{model.ErrInvalid, http.StatusBadRequest, "invalid"},
 		{model.ErrNotFound, http.StatusNotFound, "not_found"},
 		{model.ErrNotPublisher, http.StatusForbidden, "not_publisher"},

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -39,6 +40,26 @@ func TestSettings(t *testing.T) {
 	}
 	if n := c.Trusted(); len(n) != 2 || n[0].String() != "10.0.0.0/8" {
 		t.Errorf("trusted networks are %v", n)
+	}
+}
+
+func TestMap(t *testing.T) {
+	c, err := Read(strings.NewReader("staging_days: 2\nmanagement: {listen: 'x:1', certificate: a, key: b, client_certificates: optional}\nclient_cas: [{name: n, certificate: c}]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := c.Map()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(m)
+	for _, want := range []string{`"staging_days":2,`, `"review_months":12,`, `"max_file_bytes":null,`, `"listen":"x:1",`, `"key":"b",`, `"client_cas":[{"certificate":"c","name":"n","revocation_list":""}]`} {
+		if err != nil || !strings.Contains(string(b), want) {
+			t.Errorf("no %s in %s, %v", want, b, err)
+		}
+	}
+	if _, ok := m["management"].(map[string]any)["port"]; ok || len(m) != reflect.TypeOf(c).NumField()-1 {
+		t.Errorf("the keys are not those of the file: %s", b)
 	}
 }
 

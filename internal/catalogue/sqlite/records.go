@@ -236,12 +236,14 @@ func (c *Catalogue) IsPublisher(ctx context.Context, a model.AccountRef) (ok boo
 // Channels
 
 const selectChannel = `
-	SELECT g.name, c.name, c.title, c.purpose, c.team, c.contact, c.content, c.min_days, c.max_days, c.alert_after_days, c.stage, c.notice, c.withdrawals, c.created_at, c.created_by, c.version,
+	SELECT g.name, c.name, c.title, c.purpose, c.team, c.contact, c.content, c.min_days, c.max_days, c.alert_after_days, c.name_pattern, c.name_template, c.names_unique, c.name_time_zone, c.open, c.max_file_bytes,
+		c.stage, c.notice, c.withdrawals, c.published, c.created_at, c.created_by, c.version,
 		(SELECT count(*) FROM subscriptions WHERE channel_id = c.id AND ended_at IS NULL)
 	FROM channels c JOIN groups g ON g.id = c.group_id `
 
 func scanChannel(rows *sql.Rows) (c catalogue.Channel, err error) {
-	return c, rows.Scan(&c.Group, &c.Channel, &c.Title, &c.Purpose, &c.Team, &c.Contact, &c.Content, &c.MinDays, &c.MaxDays, &c.AlertAfterDays, &c.Stage, &c.Notice, &c.Withdrawals,
+	return c, rows.Scan(&c.Group, &c.Channel, &c.Title, &c.Purpose, &c.Team, &c.Contact, &c.Content, &c.MinDays, &c.MaxDays, &c.AlertAfterDays,
+		&c.Naming.Pattern, &c.Naming.Template, &c.Naming.Unique, &c.Naming.TimeZone, &c.Open, &c.MaxFile, &c.Stage, &c.Notice, &c.Withdrawals, &c.Published,
 		milli{&c.Created.At}, &c.Created.By, &c.Version, &c.Readers)
 }
 
@@ -264,9 +266,11 @@ func createChannel(ctx context.Context, tx *sql.Tx, ch catalogue.Channel) error 
 		return err
 	}
 	_, err = insert(ctx, tx, "channel "+ch.String(),
-		`INSERT INTO channels (group_id, name, title, purpose, team, contact, content, min_days, max_days, alert_after_days, stage, notice, created_at, created_by)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		group, ch.Channel, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.Stage, ch.Notice, ch.Created.At.UnixMilli(), ch.Created.By)
+		`INSERT INTO channels (group_id, name, title, purpose, team, contact, content, min_days, max_days, alert_after_days, stage, notice, created_at, created_by,
+			name_pattern, name_template, names_unique, name_time_zone, open, max_file_bytes)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		group, ch.Channel, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.Stage, ch.Notice, ch.Created.At.UnixMilli(), ch.Created.By,
+		ch.Naming.Pattern, ch.Naming.Template, ch.Naming.Unique, ch.Naming.TimeZone, ch.Open, ch.MaxFile)
 	return err
 }
 
@@ -295,8 +299,9 @@ func (c *Catalogue) UpdateChannel(ctx context.Context, ch catalogue.Channel, by 
 		if err != nil {
 			return err
 		}
-		if err := update(ctx, tx, "channel "+ch.String(), "channels", "title = ?, purpose = ?, team = ?, contact = ?, content = ?, min_days = ?, max_days = ?, alert_after_days = ?, stage = ?, notice = ?",
-			id, ch.Version, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.Stage, ch.Notice); err != nil {
+		if err := update(ctx, tx, "channel "+ch.String(), "channels", "title = ?, purpose = ?, team = ?, contact = ?, content = ?, min_days = ?, max_days = ?, alert_after_days = ?, stage = ?, notice = ?, name_pattern = ?, name_template = ?, names_unique = ?, name_time_zone = ?, open = ?, max_file_bytes = ?",
+			id, ch.Version, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.Stage, ch.Notice,
+			ch.Naming.Pattern, ch.Naming.Template, ch.Naming.Unique, ch.Naming.TimeZone, ch.Open, ch.MaxFile); err != nil {
 			return err
 		}
 		if err := changed(ctx, tx, &subject{channel: id}, ch.Change(old, by)); err != nil {

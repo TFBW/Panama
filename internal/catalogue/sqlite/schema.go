@@ -8,7 +8,7 @@ package sqlite
 // of misunderstood.
 //
 // Times are in milliseconds since 1970, UTC.
-const baseline = 8
+const baseline = 9
 
 var migrations = []string{`
 CREATE TABLE groups (
@@ -82,6 +82,13 @@ CREATE TABLE channels (
 	stage      TEXT NOT NULL CHECK (stage IN ('active', 'deprecated', 'closed', 'archived')),
 	notice     TEXT NOT NULL,
 	withdrawals INTEGER NOT NULL DEFAULT 0, -- ever
+	published   INTEGER NOT NULL DEFAULT 0, -- ever
+	name_pattern   TEXT NOT NULL,
+	name_template  TEXT NOT NULL,
+	names_unique   INTEGER NOT NULL,
+	name_time_zone TEXT NOT NULL,
+	open           INTEGER NOT NULL,
+	max_file_bytes INTEGER,
 	created_at INTEGER NOT NULL,
 	created_by TEXT NOT NULL,
 	version    INTEGER NOT NULL DEFAULT 1,
@@ -197,6 +204,7 @@ CREATE TABLE messages (
 ) STRICT;
 CREATE INDEX messages_by_fingerprint ON messages (fingerprint);
 CREATE INDEX messages_by_staging ON messages (staging_id) WHERE staging_id IS NOT NULL;
+CREATE INDEX messages_by_name ON messages (channel_id, name);
 CREATE INDEX messages_by_channel ON messages (channel_id, seq);
 CREATE INDEX messages_by_time ON messages (published_at);
 CREATE INDEX messages_with_content ON messages (seq) WHERE needs_content = 1;

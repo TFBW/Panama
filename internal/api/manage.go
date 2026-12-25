@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,6 +42,7 @@ type kind[R, I any] struct {
 	what   string
 	read   limiter // who may see these; nil for everybody
 	write  limiter // who may create and change them
+	add    limiter // who else may create them; nil for nobody
 	list   func(context.Context, *http.Request, catalogue.Page) ([]R, error)
 	get    func(ctx context.Context, r *http.Request, name string) (R, error)
 	create func(context.Context, R) error
@@ -89,6 +91,20 @@ func (s *Server) manager(h accountHandler) accountHandler {
 	}
 }
 
+// subscriber limits a handler to those who may add a subscription to a channel:
+// managers of its group, or anybody if the channel is open.
+func (s *Server) subscriber(h accountHandler) accountHandler {
+	managed := s.manager(h)
+	return func(w http.ResponseWriter, r *http.Request, by caller) error {
+		if ch, err := s.Storage.Catalogue.GetChannel(r.Context(), pathChannel(r)); err != nil {
+			return err
+		} else if ch.Open {
+			return h(w, r, by)
+		}
+		return managed(w, r, by)
+	}
+}
+
 type registrar func(pattern string, h accountHandler)
 
 // register adds the handlers for a kind of record. Its list and its items may
@@ -133,7 +149,11 @@ func register[R, I any](s *Server, k kind[R, I], lists registrar, list string, i
 		return nil
 	}))
 
-	lists("POST "+list, k.write(func(w http.ResponseWriter, r *http.Request, by caller) error {
+	add := k.write
+	if k.add != nil {
+		add = k.add
+	}
+	lists("POST "+list, add(func(w http.ResponseWriter, r *http.Request, by caller) error {
 		body, err := readObject(w, r, "application/json")
 		if err != nil {
 			return err
@@ -360,8 +380,61 @@ type channelInput struct {
 	aboutInput
 	Content   string          `json:"content"`
 	Retention retentionJSON   `json:"retention"`
+	Naming    namingJSON      `json:"naming"`
+	Access    string          `json:"access"`
+	MaxFile   *int64          `json:"max_file_bytes"`
 	Stage     catalogue.Stage `json:"stage"`
 	Notice    string          `json:"notice"`
+}
+
+type namingJSON struct {
+	Pattern    *string `json:"pattern"`
+	Template   *string `json:"template"`
+	Duplicates string  `json:"duplicates"`
+	TimeZone   string  `json:"time_zone"`
+}
+
+const (
+	allow, refuse = "allow", "refuse"
+	open, managed = "open", "managed"
+)
+
+func orNull(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// choose returns whether a setting has the first of its two values.
+func choose(field, value, yes, no string) (bool, error) {
+	if value != yes && value != no {
+		return false, model.InvalidField(field, "%s must be %s or %s", field, yes, no)
+	}
+	return value == yes, nil
+}
+
+func pick(yes bool, a, b string) string {
+	if yes {
+		return a
+	}
+	return b
+}
+
+func namingOf(n catalogue.Naming) namingJSON {
+	return namingJSON{orNull(n.Pattern), orNull(n.Template), pick(n.Unique, refuse, allow), cmp.Or(n.TimeZone, "UTC")}
+}
+
+func (n namingJSON) naming() (out catalogue.Naming, err error) {
+	if n.Pattern != nil {
+		out.Pattern = *n.Pattern
+	}
+	if n.Template != nil {
+		out.Template = *n.Template
+	}
+	out.TimeZone = n.TimeZone
+	out.Unique, err = choose("naming.duplicates", n.Duplicates, refuse, allow)
+	return out, err
 }
 
 type retentionJSON struct {
@@ -495,12 +568,12 @@ func (s *Server) accounts() kind[catalogue.Account, accountInput] {
 func (s *Server) channels() kind[catalogue.Channel, channelInput] {
 	c := s.Storage.Catalogue
 	input := func(ch catalogue.Channel) channelInput {
-		return channelInput{aboutOf(ch.Channel, ch.About), ch.Content, retentionJSON(ch.Retention), ch.Stage, ch.Notice}
+		return channelInput{aboutOf(ch.Channel, ch.About), ch.Content, retentionJSON(ch.Retention), namingOf(ch.Naming), pick(ch.Open, open, managed), ch.MaxFile, ch.Stage, ch.Notice}
 	}
 	return kind[catalogue.Channel, channelInput]{
 		what:     "channel",
 		write:    s.manager,
-		defaults: channelInput{Retention: retentionJSON(catalogue.DefaultRetention), Stage: catalogue.Active},
+		defaults: channelInput{Retention: retentionJSON(catalogue.DefaultRetention), Naming: namingOf(catalogue.Naming{}), Access: managed, Stage: catalogue.Active},
 		list: func(ctx context.Context, r *http.Request, p catalogue.Page) ([]catalogue.Channel, error) {
 			return c.ListChannels(ctx, r.PathValue("group"), p)
 		},
@@ -519,11 +592,15 @@ func (s *Server) channels() kind[catalogue.Channel, channelInput] {
 				createdJSON
 			}{input(ch), ch.Group, ch.Readers, origin(ch.Created)}
 		},
-		set: func(r *http.Request, ch *catalogue.Channel, in channelInput) error {
+		set: func(r *http.Request, ch *catalogue.Channel, in channelInput) (err error) {
 			ch.ChannelRef = model.ChannelRef{Group: r.PathValue("group"), Channel: in.Name}
 			ch.About, ch.Content, ch.Retention = in.about(), in.Content, catalogue.Retention(in.Retention)
-			ch.Stage, ch.Notice = in.Stage, in.Notice
-			return nil
+			ch.Stage, ch.Notice, ch.MaxFile = in.Stage, in.Notice, in.MaxFile
+			if ch.Open, err = choose("access", in.Access, open, managed); err != nil {
+				return err
+			}
+			ch.Naming, err = in.Naming.naming()
+			return err
 		},
 		created: func(ch *catalogue.Channel) *catalogue.Created { return &ch.Created },
 		version: func(ch *catalogue.Channel) *int64 { return &ch.Version },
@@ -627,13 +704,24 @@ func (s *Server) subscriptions() kind[catalogue.Subscription, subscriptionInput]
 	return kind[catalogue.Subscription, subscriptionInput]{
 		what:  "subscription",
 		write: s.manager,
+		add:   s.subscriber,
 		list: func(ctx context.Context, r *http.Request, p catalogue.Page) ([]catalogue.Subscription, error) {
 			return c.ListSubscriptions(ctx, pathChannel(r), p)
 		},
 		get: func(ctx context.Context, r *http.Request, name string) (catalogue.Subscription, error) {
 			return c.GetSubscription(ctx, model.SubscriptionRef{ChannelRef: pathChannel(r), Subscription: name})
 		},
-		create: c.CreateSubscription,
+		create: func(ctx context.Context, p catalogue.Subscription) error {
+			// Whoever does not manage the channel can sign up nobody else.
+			if by, err := model.ParseAccountRef(p.Created.By); err != nil {
+				return err
+			} else if ok, err := c.Manages(ctx, by, p.Group); err != nil {
+				return err
+			} else if !ok && !slices.Equal(p.Accounts, []model.AccountRef{by}) {
+				return fmt.Errorf("%w: you can subscribe only yourself, so accounts must be [\"%s\"]", model.ErrForbidden, by)
+			}
+			return c.CreateSubscription(ctx, p)
+		},
 		initial: func() subscriptionInput {
 			return subscriptionInput{ReviewBy: dateOrNull(s.Storage.NextReview())}
 		},

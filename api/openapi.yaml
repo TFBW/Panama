@@ -1,8 +1,8 @@
-# Panama API description, draft 15. See docs/SPEC.md for behaviour.
+# Panama API description, draft 16. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.15
+  version: 1.0.0-draft.16
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -286,6 +286,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '410':
           $ref: '#/components/responses/Gone'
+        '413':
+          $ref: '#/components/responses/TooLarge'
         '422':
           $ref: '#/components/responses/Unprocessable'
         '503':
@@ -854,14 +856,14 @@ paths:
       tags:
       - Utilities
       x-panama-stage: 2
-      x-panama-planned: true
       x-panama-role: publisher on the channel
-      description: Changes nothing and reserves nothing. A sequence number may differ by the time of publishing.
+      description: Changes nothing and reserves nothing. If the name has a number or a time in it, or if somebody
+        else publishes first, it can still turn out differently.
       parameters:
       - name: channel
         in: query
         required: true
-        description: '`{group}/{channel}`'
+        description: '`{group}/{channel}`, or `{group}/{channel}:{publisher}`'
         schema:
           type: string
       - name: name
@@ -885,12 +887,16 @@ paths:
                 properties:
                   name:
                     $ref: '#/components/schemas/Name'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/Gone'
         '422':
           $ref: '#/components/responses/Unprocessable'
   /v1/~:
@@ -1767,8 +1773,9 @@ paths:
       tags:
       - Subscriptions
       x-panama-stage: 1
-      x-panama-role: channel manager; or any account that can see an open channel, for itself
-      description: Grants the subscriber role to the accounts named.
+      x-panama-role: channel manager; or, if the channel is open, any account for itself
+      description: Grants the subscriber role to the accounts named. On an open channel, anybody can add one whose
+        only account is their own.
       requestBody:
         required: true
         content:
@@ -2964,11 +2971,10 @@ paths:
   /v1/-/settings:
     get:
       operationId: getSettings
-      summary: Get server settings
+      summary: See the settings that the server started with
       tags:
       - Server
       x-panama-stage: 2
-      x-panama-planned: true
       x-panama-role: administrator
       responses:
         '200':
@@ -2981,7 +2987,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
-      description: They are set in the configuration file, on the server.
+      description: 'They have the same names as in the configuration file, which is the only place to change them.
+        Nothing here is secret: keys and certificates are only shown as the paths of files.'
   /v1/-/administrators:
     get:
       operationId: listAdministrators
@@ -3574,23 +3581,37 @@ components:
           type:
           - string
           - 'null'
-          description: Regular expression (RE2) that supplied names must match
+          description: Regular expression, in the form that RE2 uses, that the whole of a name must match, before
+            `template` changes it. Null means any name.
+          maxLength: 500
+          examples:
+          - frob-[0-9]+\.log
         template:
           type:
           - string
           - 'null'
-          description: May use `{name}`, `{publisher}`, `{date}`, `{time}`, `{seq}`
+          description: What the final name is made of. It can contain `{name}`, as supplied; `{publisher}`; `{date}`,
+            such as 2027-01-31; `{time}`, such as 235959; and `{seq}`, the number of the message in the channel.
+            Null means the name as supplied.
+          maxLength: 200
+          examples:
+          - '{date}_{publisher}_{name}'
         duplicates:
           type: string
           enum:
           - allow
           - refuse
           default: allow
+          description: '`refuse` refuses a final name that some message in the channel has already, for as long
+            as that is on record, unless it was withdrawn.'
         time_zone:
           type: string
           default: UTC
           examples:
           - Australia/Sydney
+          description: For `{date}` and `{time}`
+      description: What files published here may be called. In one that is changed, whatever is left out stays as
+        it was.
     Retention:
       type: object
       description: Between `min_days` and `max_days`, a file stays for as long as there is room. When space is needed,
@@ -3653,15 +3674,13 @@ components:
         naming:
           allOf:
           - $ref: '#/components/schemas/NamingPolicy'
-          x-panama-planned: true
         access:
           type: string
-          description: Whether accounts may subscribe themselves
+          description: '`open`: any account may subscribe itself. `managed`: only a manager adds subscriptions.'
           enum:
           - open
           - managed
           default: managed
-          x-panama-planned: true
         public:
           type: boolean
           default: false
@@ -3670,7 +3689,8 @@ components:
           type:
           - integer
           - 'null'
-          x-panama-planned: true
+          minimum: 1
+          description: The largest file that can be published here. Null means that only the server's limit applies.
         stage:
           type: string
           enum:
@@ -3722,15 +3742,13 @@ components:
         naming:
           allOf:
           - $ref: '#/components/schemas/NamingPolicy'
-          x-panama-planned: true
         access:
           type: string
-          description: Whether accounts may subscribe themselves
+          description: '`open`: any account may subscribe itself. `managed`: only a manager adds subscriptions.'
           enum:
           - open
           - managed
           default: managed
-          x-panama-planned: true
         public:
           type: boolean
           default: false
@@ -3739,7 +3757,8 @@ components:
           type:
           - integer
           - 'null'
-          x-panama-planned: true
+          minimum: 1
+          description: The largest file that can be published here. Null means that only the server's limit applies.
         stage:
           type: string
           enum:
@@ -4494,41 +4513,41 @@ components:
     Settings:
       type: object
       properties:
-        fingerprint_algorithms:
-          type: array
-          items:
-            type: string
-        max_file_bytes:
-          type:
-          - integer
-          - 'null'
-        staging_days:
-          type: integer
-          default: 7
-        staging_quota_bytes:
-          type:
-          - integer
-          - 'null'
-        max_wait_seconds:
-          type: integer
-          default: 60
-        upload_shortcut:
-          type: string
-          enum:
-          - group
-          - server
-          - 'off'
-          default: group
-        trusted_networks:
-          type: array
-          items:
-            type: string
-            description: CIDR range where Basic over plain HTTP is allowed
-        stated_identity_networks:
-          type: array
-          items:
-            type: string
-            description: CIDR range where stated identity is believed
+        transfer:
+          type: object
+          properties:
+            listen:
+              type: string
+            certificate:
+              type: string
+            key:
+              type: string
+              description: Path of a file on the server
+            client_certificates:
+              type: string
+              description: Empty for the default
+            plain_http:
+              type: boolean
+        management:
+          type: object
+          properties:
+            listen:
+              type: string
+            certificate:
+              type: string
+            key:
+              type: string
+              description: Path of a file on the server
+            client_certificates:
+              type: string
+              description: Empty for the default
+            plain_http:
+              type: boolean
+        metrics:
+          type: object
+          properties:
+            listen:
+              type: string
         client_cas:
           type: array
           items:
@@ -4546,26 +4565,48 @@ components:
               revocation_list:
                 type: string
                 description: Path of a file on the server
-        certificate_warning_days:
+        trusted_networks:
+          type: array
+          items:
+            type: string
+            description: CIDR range where Basic over plain HTTP is allowed
+        stated_identity_networks:
+          type: array
+          items:
+            type: string
+            description: CIDR range where stated identity is believed
+          x-panama-planned: true
+        max_file_bytes:
+          type:
+          - integer
+          - 'null'
+          description: Null for no limit
+        staging_days:
           type: integer
-          default: 30
-        reviews:
-          type: boolean
-          default: true
+        staging_quota_bytes:
+          type:
+          - integer
+          - 'null'
+          description: Null for no limit
+        upload_shortcut:
+          type: string
+          enum:
+          - group
+          - server
+          - 'off'
+          default: group
         review_months:
           type: integer
-          default: 12
         record_days:
           type: integer
-          default: 400
-        keep_unreferenced_hours:
+        integrity_scan_days:
           type: integer
-          minimum: 0
-          default: 24
-          description: How long to keep content after nothing refers to it
+        clock_jump_hours:
+          type: integer
+        clock_wait_hours:
+          type: integer
         free_space_floor_percent:
-          type: integer
-          default: 10
+          type: number
     Clock:
       type: object
       required:

@@ -2,6 +2,7 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -303,23 +304,23 @@ func (c *Catalogue) Publish(ctx context.Context, r catalogue.PublishRequest) (p 
 		}
 		fp := r.Fingerprint.String()
 		var staging int64
-		var name string
+		var staged string // its name there
 		var uploaded, published bool
 		err = tx.QueryRowContext(ctx, "SELECT id, name, uploaded, published FROM staging WHERE account_id = ? AND fingerprint = ?", account, fp).
-			Scan(&staging, &name, &uploaded, &published)
+			Scan(&staging, &staged, &uploaded, &published)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: %s is not in staging", model.ErrNotFound, r.Fingerprint)
 		} else if err != nil {
 			return err
 		}
-		if r.Name != "" {
-			name = r.Name
-		} else if name == "" {
-			name = fp
-		}
+		name := cmp.Or(r.Name, staged, fp)
 		if published {
 			p.Repeated = true
-			p.Messages, err = repeated(ctx, tx, staging, name, r)
+			// The names that it has in the channels can be different.
+			if name != staged {
+				return model.ErrPublishedDifferently
+			}
+			p.Messages, err = repeated(ctx, tx, staging, r)
 			return err
 		}
 
@@ -327,22 +328,25 @@ func (c *Catalogue) Publish(ctx context.Context, r catalogue.PublishRequest) (p 
 			return err
 		}
 		for _, t := range r.Targets {
-			channel, err := findChannel(ctx, tx, t.Channel)
+			to, err := destination(ctx, tx, account, t)
 			if err != nil {
 				return err
 			}
-			if err := allows(ctx, tx, t.Channel, channel, catalogue.Stage.Publishing); err != nil {
+			if err := to.record.Admits(r.Fingerprint.Length); err != nil {
 				return err
 			}
-			publisher, err := choosePublisher(ctx, tx, account, channel, t)
+			final, err := to.name(ctx, tx, name, r.At)
 			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE channels SET published = published + 1 WHERE id = ?", to.channel); err != nil {
 				return err
 			}
 			id := catalogue.NewID(r.At)
 			res, err := tx.ExecContext(ctx,
 				`INSERT INTO messages (id, channel_id, publisher_id, account_id, staging_id, fingerprint, length, name, description, uploaded, published_at)
 				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				id, channel, publisher, account, staging, fp, r.Fingerprint.Length, name, r.Description, uploaded, r.At.UnixMilli())
+				id, to.channel, to.publisher, account, staging, fp, r.Fingerprint.Length, final, r.Description, uploaded, r.At.UnixMilli())
 			if err != nil {
 				return err
 			}
@@ -350,24 +354,20 @@ func (c *Catalogue) Publish(ctx context.Context, r catalogue.PublishRequest) (p 
 			if err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO deliveries (subscription_id, message_seq) SELECT id, ? FROM subscriptions WHERE channel_id = ? AND ended_at IS NULL", seq, channel); err != nil {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO deliveries (subscription_id, message_seq) SELECT id, ? FROM subscriptions WHERE channel_id = ? AND ended_at IS NULL", seq, to.channel); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, "UPDATE publishers SET last_published_at = max(?, coalesce(last_published_at, 0)), messages = messages + 1, bytes = bytes + ? WHERE id = ?",
-				r.At.UnixMilli(), r.Fingerprint.Length, publisher); err != nil {
+				r.At.UnixMilli(), r.Fingerprint.Length, to.publisher); err != nil {
 				return err
 			}
-			m := catalogue.Published{Channel: t.Channel, Message: id, Name: name}
+			m := catalogue.Published{Channel: t.Channel, Message: id, Name: final}
 			p.Messages = append(p.Messages, m)
-			var as string
-			if err := tx.QueryRowContext(ctx, "SELECT name FROM publishers WHERE id = ?", publisher).Scan(&as); err != nil {
-				return err
-			}
-			if err := record(ctx, tx, catalogue.PublicationEvent(m, r.Account, as, r.Fingerprint.Length, r.At)); err != nil {
+			if err := record(ctx, tx, catalogue.PublicationEvent(m, r.Account, to.as, r.Fingerprint.Length, r.At)); err != nil {
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE staging SET published = 1, updated_at = ?, expires_at = ? WHERE id = ?", r.At.UnixMilli(), r.RememberUntil.UnixMilli(), staging)
+		_, err = tx.ExecContext(ctx, "UPDATE staging SET published = 1, name = ?, updated_at = ?, expires_at = ? WHERE id = ?", name, r.At.UnixMilli(), r.RememberUntil.UnixMilli(), staging)
 		return err
 	})
 	if err != nil {
@@ -376,8 +376,62 @@ func (c *Catalogue) Publish(ctx context.Context, r catalogue.PublishRequest) (p 
 	return p, nil
 }
 
+// A place is where something is to be published.
+type place struct {
+	channel, publisher int64
+	record             catalogue.Channel
+	as                 string // the publisher's name
+}
+
+// destination finds a channel that an account may publish to now.
+func destination(ctx context.Context, tx querier, account int64, t catalogue.Target) (p place, err error) {
+	if p.channel, err = findChannel(ctx, tx, t.Channel); err != nil {
+		return p, err
+	}
+	if p.record, err = one(ctx, tx, "channel "+t.Channel.String(), scanChannel, selectChannel+"WHERE c.id = ?", p.channel); err != nil {
+		return p, err
+	}
+	if !p.record.Stage.Publishing() {
+		return p, p.record.Stage.Refusal(t.Channel, p.record.Notice)
+	}
+	if p.publisher, err = choosePublisher(ctx, tx, account, p.channel, t); err != nil {
+		return p, err
+	}
+	return p, tx.QueryRowContext(ctx, "SELECT name FROM publishers WHERE id = ?", p.publisher).Scan(&p.as)
+}
+
+// name returns the name that the next file there would have.
+func (p place) name(ctx context.Context, q querier, supplied string, at time.Time) (string, error) {
+	name, err := p.record.Naming.Apply(p.record.ChannelRef, catalogue.Supplied{Name: supplied, Publisher: p.as, At: at, Number: p.record.Published + 1})
+	if err != nil || !p.record.Naming.Unique {
+		return name, err
+	}
+	var taken bool
+	if err := q.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM messages WHERE channel_id = ? AND name = ? AND withdrawn_at IS NULL)", p.channel, name).Scan(&taken); err != nil {
+		return "", err
+	} else if taken {
+		return "", catalogue.Taken(p.record.ChannelRef, name)
+	}
+	return name, nil
+}
+
+func (c *Catalogue) Preview(ctx context.Context, by model.AccountRef, to catalogue.Target, name string, at time.Time) (string, error) {
+	if err := cmp.Or(to.Check(), model.CheckName(name)); err != nil {
+		return "", err
+	}
+	account, err := findAccount(ctx, c.read, by)
+	if err != nil {
+		return "", err
+	}
+	p, err := destination(ctx, c.read, account, to)
+	if err != nil {
+		return "", err
+	}
+	return p.name(ctx, c.read, name, at)
+}
+
 // choosePublisher finds which of an account's publisher records to use.
-func choosePublisher(ctx context.Context, tx *sql.Tx, account, channel int64, t catalogue.Target) (int64, error) {
+func choosePublisher(ctx context.Context, tx querier, account, channel int64, t catalogue.Target) (int64, error) {
 	ended := 0
 	ids, err := collect(ctx, tx, func(rows *sql.Rows) (id int64, err error) {
 		var e bool
@@ -404,7 +458,7 @@ func choosePublisher(ctx context.Context, tx *sql.Tx, account, channel int64, t 
 }
 
 // repeated returns what an earlier request did, if this one is the same.
-func repeated(ctx context.Context, tx *sql.Tx, staging int64, name string, r catalogue.PublishRequest) ([]catalogue.Published, error) {
+func repeated(ctx context.Context, tx *sql.Tx, staging int64, r catalogue.PublishRequest) ([]catalogue.Published, error) {
 	type done struct {
 		catalogue.Published
 		publisher, description string
@@ -424,7 +478,7 @@ func repeated(ctx context.Context, tx *sql.Tx, staging int64, name string, r cat
 	var out []catalogue.Published
 	for _, t := range r.Targets {
 		i := slices.IndexFunc(before, func(d done) bool {
-			return d.Channel == t.Channel && (t.Publisher == "" || t.Publisher == d.publisher) && d.Name == name && d.description == r.Description
+			return d.Channel == t.Channel && (t.Publisher == "" || t.Publisher == d.publisher) && d.description == r.Description
 		})
 		if i < 0 {
 			return nil, model.ErrPublishedDifferently

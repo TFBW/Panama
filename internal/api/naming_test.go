@@ -1,0 +1,79 @@
+package api_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/TFBW/Panama/internal/config"
+)
+
+const preview = "/v1/-/util/preview?channel=isp/logs"
+
+func (f *fixture) change(path, body string) response {
+	f.Helper()
+	etag := f.do(admin, "GET", path, nil).Header.Get("ETag")
+	return f.want("change", f.patch(admin, path, etag, body), 200, "")
+}
+
+func TestNamingPolicy(t *testing.T) {
+	f := withAdmin(t)
+	f.want("as it is", f.do(site, "GET", preview+"&name=x.log", nil), 200, "x.log\n")
+	r := f.change("/v1/isp/logs", `{"naming":{"pattern":"[a-z]+[.]log","template":"{seq}-{name}","duplicates":"refuse"}}`)
+	f.has("policy", r, `{"naming":{"pattern":"[a-z]+[.]log","template":"{seq}-{name}","duplicates":"refuse","time_zone":"UTC"},"access":"managed","max_file_bytes":null}`)
+	r = f.change("/v1/isp/logs", `{"naming":{"time_zone":"Australia/Sydney","pattern":null}}`)
+	f.has("changed", r, `{"naming":{"pattern":null,"template":"{seq}-{name}","duplicates":"refuse","time_zone":"Australia/Sydney"}}`)
+	f.change("/v1/isp/logs", `{"naming":{"pattern":"[a-z]+[.]log"}}`)
+
+	f.want("preview", f.do(site, "GET", preview+"&name=x.log", nil), 200, "1-x.log\n")
+	f.want("preview of a publisher", f.do(site, "GET", "/v1/-/util/preview?channel=isp/logs:sites&name=x.log", nil), 200, "1-x.log\n")
+	f.want("in JSON", f.do(site, "GET", preview+"&name=x.log", nil, header("Accept", "application/json")), 200, `{"name":"1-x.log"}`)
+	f.want("refused", f.do(site, "GET", preview+"&name=X.log", nil), 422, "channel isp/logs takes only names that match [a-z]+[.]log")
+	f.want("a code for scripts", f.do(site, "GET", preview+"&name=X.log", nil, header("Accept", "application/json")), 422, `"code":"name"`)
+	f.want("nothing", f.do(site, "GET", preview, nil), 400, "")
+	f.want("no channel", f.do(site, "GET", "/v1/-/util/preview?name=x", nil), 400, "{group}/{channel}")
+	f.want("not a publisher", f.do(reader, "GET", preview+"&name=x.log", nil), 403, "")
+	f.want("nobody", f.do("", "GET", preview+"&name=x.log", nil), 401, "")
+
+	data := []byte("some data")
+	f.want("upload", f.do(site, "PUT", staging(data)+"?name=X.log", data), 201, "")
+	f.want("refused", f.do(site, "POST", staging(data)+"/publish?channel=isp/logs", nil), 422, "X.log does not")
+	f.want("another name", f.do(site, "POST", staging(data)+"/publish?channel=isp/logs&name=x.log", nil), 201, "\t1-x.log")
+	f.want("repeated", f.do(site, "POST", staging(data)+"/publish?channel=isp/logs&name=x.log", nil), 200, "\t1-x.log")
+	f.change("/v1/isp/logs", `{"naming":null}`)
+	f.has("the defaults", f.do(admin, "GET", "/v1/isp/logs", nil), `{"naming":{"pattern":null,"template":null,"duplicates":"allow","time_zone":"UTC"}}`)
+
+	f.change("/v1/isp/logs", `{"max_file_bytes":10}`)
+	large := []byte("eleven byte")
+	f.want("upload", f.do(site, "PUT", staging(large), large), 201, "")
+	f.want("too large", f.do(site, "POST", staging(large)+"/publish?channel=isp/logs", nil), 413, "channel isp/logs takes at most 10 bytes")
+}
+
+func TestOpenChannel(t *testing.T) {
+	f, _ := withManager(t)
+	const list = "/v1/isp/logs/subscriptions"
+	own := `{"name":"mine","purpose":"P","team":"T","accounts":["` + reader + `"]}`
+	f.want("managed", f.post(reader, list, own), 403, "channel manager")
+	f.want("no such channel", f.post(reader, "/v1/isp/x/subscriptions", own), 404, "")
+	f.change("/v1/isp/logs", `{"access":"open"}`)
+	f.want("somebody else", f.post(reader, list, strings.Replace(own, reader, site, 1)), 403, "only yourself")
+	f.want("others too", f.post(reader, list, strings.Replace(own, `"`+reader+`"`, `"`+reader+`","`+site+`"`, 1)), 403, "only yourself")
+	f.want("no record", f.post(reader, list, `{"name":"mine","accounts":["`+reader+`"]}`), 422, "purpose")
+	f.want("nobody", f.do("", "POST", list, []byte(own), header("Content-Type", "application/json")), 401, "")
+	r := f.want("subscribe", f.post(reader, list, own), 201, "")
+	f.has("on record", r, `{"created_by":"`+reader+`"}`)
+	id := f.send([]byte("for the new one"), "x")
+	f.want("collect", f.do(reader, "GET", list+"/mine/messages", nil), 200, id)
+	f.want("change it", f.patch(reader, list+"/mine", r.Header.Get("ETag"), `{"accounts":["`+site+`"]}`), 403, "channel manager")
+	f.want("a manager adds others", f.post(manager, list, strings.Replace(strings.Replace(own, "mine", "theirs", 1), reader, site, 1)), 201, "")
+	f.want("other things are not open", f.post(reader, "/v1/isp/logs/publishers", strings.Replace(own, "mine", "p", 1)), 403, "")
+	f.want("leave", f.post(reader, list+"/mine/end", `{"reason":"done"}`), 200, "")
+}
+
+func TestSeeSettings(t *testing.T) {
+	f := withAdmin(t)
+	var err error
+	f.api.Configuration, err = config.Default().Map()
+	f.must(err)
+	f.has("settings", f.want("settings", f.do(admin, "GET", "/v1/-/settings", nil), 200, ""), `{"staging_days":7,"record_days":400,"max_file_bytes":null,"client_cas":[]}`)
+	f.want("not for others", f.do(site, "GET", "/v1/-/settings", nil), 403, "administrator")
+}

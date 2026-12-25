@@ -15,6 +15,13 @@ var (
 	// ErrMismatch means content does not match its fingerprint.
 	ErrMismatch = errors.New("content does not match its fingerprint")
 
+	// ErrTooLarge means that a file is larger than the server or the channel
+	// accepts.
+	ErrTooLarge = errors.New("file is too large")
+
+	// ErrName means that a channel's naming policy refuses a name.
+	ErrName = errors.New("the name is not acceptable")
+
 	// ErrNotPublisher and ErrNotSubscriber mean the account lacks the role.
 	ErrNotPublisher  = errors.New("not a publisher on the channel")
 	ErrNotSubscriber = errors.New("not a subscriber on the subscription")

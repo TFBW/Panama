@@ -114,3 +114,25 @@ func makeFilename(text string) string {
 	}
 	return text
 }
+
+// preview says what a file would be called, for whoever could publish it.
+func (s *Server) preview(w http.ResponseWriter, r *http.Request, by caller) error {
+	to, err := parseTarget(r.URL.Query().Get("channel"))
+	if err != nil {
+		return err
+	}
+	name, err := s.Storage.Preview(r.Context(), by.AccountRef, to, r.URL.Query().Get("name"))
+	if err != nil {
+		return err
+	}
+	s.reply(w, r, http.StatusOK, name+"\n", struct {
+		Name string `json:"name"`
+	}{name})
+	return nil
+}
+
+// settings shows an administrator what the server was started with.
+func (s *Server) settings(w http.ResponseWriter, _ *http.Request, _ caller) error {
+	s.json(w, http.StatusOK, s.Configuration)
+	return nil
+}

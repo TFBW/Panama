@@ -217,6 +217,28 @@ as admin2
 manage apply "$dir/queue.yaml" 2>&1 | grep -q "it ended at" || fail "apply did not notice that a subscription has ended"
 echo "ok: endings"
 
+# A naming policy, seen from the shell.
+as admin2
+printf 'groups: {isp-ops: {channels: {frobnicator-logs: {access: open, naming: {pattern: "[a-z]+[.]csv", template: "{publisher}-{date}-{name}", duplicates: refuse}}}}}\n' >"$dir/naming.yaml"
+manage apply "$dir/naming.yaml" | grep -q "^changed channel .*access.*naming" || fail "the policy was not applied"
+manage apply "$dir/naming.yaml" | grep -q "^0 created, 0 changed" || fail "applying it again changed something"
+as site1
+echo "named by policy" >"$dir/daily.csv"
+want="sites-$(date -u +%Y-%m-%d)-daily.csv"
+got=$(curl -sS -K "$PANAMA_CURL" "http://127.0.0.1:$port/v1/-/util/preview?channel=$channel&name=daily.csv")
+[ "$got" = "$want" ] || fail "preview said $got"
+got=$(client/panama.sh send "$dir/daily.csv" $channel | cut -f3)
+[ "$got" = "$want" ] || fail "it was published as $got"
+echo "again" >"$dir/daily.csv"
+if client/panama.sh send "$dir/daily.csv" $channel 2>"$dir/refused" >&2; then fail "the same name was accepted twice"; fi
+grep -q "has a file called $want already" "$dir/refused" || fail "the refusal says $(cat "$dir/refused")"
+as admin2
+printf 'groups: {isp-ops: {channels: {frobnicator-logs: {access: null, naming: null}}}}\n' >"$dir/naming.yaml"
+manage apply "$dir/naming.yaml" >"$dir/ignored"
+as_file="$dir/admin2.curlrc"
+curl -sS -K "$as_file" "http://127.0.0.1:$admin_port/v1/-/settings" | grep -q '"free_space_floor_percent"' || fail "settings"
+echo "ok: names by policy"
+
 # Move the channel to another server, along with whatever is still owed.
 as site1
 echo "for the move" >"$dir/late.csv"

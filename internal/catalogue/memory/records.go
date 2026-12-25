@@ -209,7 +209,7 @@ func (c *Catalogue) CreateChannel(_ context.Context, ch catalogue.Channel) error
 	if _, err := get(c.groups, ch.Group, "group"); err != nil {
 		return err
 	}
-	ch.Created, ch.Version, ch.Withdrawals = clip(ch.Created), 1, 0
+	ch.Created, ch.Version, ch.Withdrawals, ch.Published = clip(ch.Created), 1, 0, 0
 	return c.added(add(c.channels, ch.ChannelRef, ch), ch.Creation())
 }
 
@@ -253,7 +253,7 @@ func (c *Catalogue) UpdateChannel(_ context.Context, ch catalogue.Channel, by ca
 	if err != nil {
 		return err
 	}
-	ch.Created, ch.Withdrawals = old.Created, old.Withdrawals
+	ch.Created, ch.Withdrawals, ch.Published = old.Created, old.Withdrawals, old.Published
 	if ch.Version, err = next(old.Version, ch.Version); err != nil {
 		return err
 	}

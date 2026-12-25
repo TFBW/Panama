@@ -3,6 +3,7 @@
 package agreement
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -148,6 +149,15 @@ func (w *world) step() (string, func(*side) string) {
 		if other := pick(w, w.channels); other != ch {
 			r.Targets = append(r.Targets, catalogue.Target{Channel: other})
 		}
+		if w.IntN(4) == 0 {
+			r.Name = pick(w, []string{"a", "b", "C"})
+		}
+		if w.IntN(5) == 0 {
+			return "preview", func(s *side) string {
+				name, err := s.Preview(ctx, by, r.Targets[0], cmp.Or(r.Name, "d"), at)
+				return fmt.Sprint(name, failure(err))
+			}
+		}
 		return "publish", func(s *side) string {
 			p, err := s.Publish(ctx, r)
 			if err == nil && !p.Repeated {
@@ -256,12 +266,21 @@ func (w *world) step() (string, func(*side) string) {
 		if w.IntN(6) == 0 {
 			stage = pick(w, []catalogue.Stage{catalogue.Deprecated, catalogue.Closed, catalogue.Archived})
 		}
+		var names catalogue.Naming
+		var largest *int64
+		if w.IntN(3) == 0 {
+			names = catalogue.Naming{Pattern: pick(w, []string{"", "[a-z].*"}), Template: pick(w, []string{"", "{seq}", "{name}-{date}", "{publisher}{time}"}), Unique: w.IntN(2) == 0}
+		}
+		if w.IntN(6) == 0 {
+			n := int64(1 + w.IntN(200))
+			largest = &n
+		}
 		return "change channel", func(s *side) string {
 			c, err := s.GetChannel(ctx, ch)
 			if err != nil {
 				return failure(err)
 			}
-			c.Retention, c.Stage = r, stage
+			c.Retention, c.Stage, c.Naming, c.MaxFile = r, stage, names, largest
 			return failure(s.UpdateChannel(ctx, c, catalogue.Created{At: at, By: "g/boss"}))
 		}
 	}
@@ -274,7 +293,7 @@ func (w *world) describe(s *side) string {
 	fmt.Fprintln(&b, st.HeldBytes, st.Reclaimable, st.ReclaimableAtLoss, st.Damaged, st.Staging, failure(err))
 	for _, ch := range w.channels {
 		c, err := s.GetChannel(ctx, ch)
-		fmt.Fprintln(&b, ch, c.Stage, c.Version, c.Readers, c.Withdrawals, failure(err))
+		fmt.Fprintln(&b, ch, c.Stage, c.Version, c.Readers, c.Withdrawals, c.Published, failure(err))
 		ms, err := s.ListMessages(ctx, ch, "", 1000)
 		for _, m := range ms {
 			m.Content = "" // which is different

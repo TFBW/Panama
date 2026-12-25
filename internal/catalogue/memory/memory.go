@@ -290,10 +290,13 @@ func (c *Catalogue) Publish(_ context.Context, r catalogue.PublishRequest) (cata
 	var out []catalogue.Published
 
 	if s.published != nil {
+		if name != s.name {
+			return catalogue.Publication{}, model.ErrPublishedDifferently
+		}
 		for _, t := range r.Targets {
 			i := slices.IndexFunc(s.published, func(m *message) bool {
 				return m.publisher.ChannelRef == t.Channel && (t.Publisher == "" || t.Publisher == m.publisher.Publisher) &&
-					m.name == name && m.description == r.Description
+					m.description == r.Description
 			})
 			if i < 0 || len(s.published) != len(r.Targets) {
 				return catalogue.Publication{}, model.ErrPublishedDifferently
@@ -312,31 +315,18 @@ func (c *Catalogue) Publish(_ context.Context, r catalogue.PublishRequest) (cata
 	}
 	var ms []*message
 	for _, t := range r.Targets {
-		if err := need(c.channels[t.Channel] != nil, "channel", t.Channel); err != nil {
+		as, err := c.destination(r.Account, t)
+		if err != nil {
 			return catalogue.Publication{}, err
 		}
-		if err := c.allows(t.Channel, catalogue.Stage.Publishing); err != nil {
+		if err := c.channels[t.Channel].Admits(r.Fingerprint.Length); err != nil {
 			return catalogue.Publication{}, err
 		}
-		var found []model.PublisherRef
-		ended := false
-		for p, record := range c.publishers {
-			if p.ChannelRef == t.Channel && (t.Publisher == "" || t.Publisher == p.Publisher) && slices.Contains(record.Accounts, r.Account) {
-				if !record.Ended.IsZero() {
-					ended = true
-					continue
-				}
-				found = append(found, p)
-			}
+		final, err := c.finalName(as, name, r.At)
+		if err != nil {
+			return catalogue.Publication{}, err
 		}
-		if len(found) == 0 && ended {
-			return catalogue.Publication{}, fmt.Errorf("%w: you are no longer a publisher on %s", model.ErrClosed, t.Channel)
-		} else if len(found) == 0 {
-			return catalogue.Publication{}, fmt.Errorf("%w: %s", model.ErrNotPublisher, t.Channel)
-		} else if len(found) > 1 {
-			return catalogue.Publication{}, fmt.Errorf("%w: %s", model.ErrAmbiguousPublisher, t.Channel)
-		}
-		ms = append(ms, &message{id: catalogue.NewID(r.At), name: name, description: r.Description, publisher: found[0],
+		ms = append(ms, &message{id: catalogue.NewID(r.At), name: final, description: r.Description, publisher: as,
 			account: r.Account, uploaded: s.uploaded, fp: r.Fingerprint, at: r.At.Truncate(time.Millisecond)})
 	}
 	for _, m := range ms {
@@ -348,13 +338,71 @@ func (c *Catalogue) Publish(_ context.Context, r catalogue.PublishRequest) (cata
 		p := c.publishers[m.publisher]
 		p.LastPublished = later(p.LastPublished, m.at)
 		p.Messages++
+		c.channels[m.publisher.ChannelRef].Published++
 		p.Bytes += m.fp.Length
 		out = append(out, result(m))
 		c.record(catalogue.PublicationEvent(result(m), r.Account, m.publisher.Publisher, m.fp.Length, r.At))
 	}
 	c.messages = append(c.messages, ms...)
-	s.published, s.updated, s.expires = ms, r.At, r.RememberUntil
+	s.published, s.name, s.updated, s.expires = ms, name, r.At, r.RememberUntil
 	return catalogue.Publication{Messages: out}, nil
+}
+
+// destination finds the publisher record that an account may use now.
+func (c *Catalogue) destination(by model.AccountRef, t catalogue.Target) (as model.PublisherRef, _ error) {
+	if err := need(c.channels[t.Channel] != nil, "channel", t.Channel); err != nil {
+		return as, err
+	}
+	if err := c.allows(t.Channel, catalogue.Stage.Publishing); err != nil {
+		return as, err
+	}
+	found, ended := 0, false
+	for p, record := range c.publishers {
+		if p.ChannelRef != t.Channel || t.Publisher != "" && t.Publisher != p.Publisher || !slices.Contains(record.Accounts, by) {
+			continue
+		}
+		if !record.Ended.IsZero() {
+			ended = true
+			continue
+		}
+		as = p
+		found++
+	}
+	switch {
+	case found == 0 && ended:
+		return as, fmt.Errorf("%w: you are no longer a publisher on %s", model.ErrClosed, t.Channel)
+	case found == 0:
+		return as, fmt.Errorf("%w: %s", model.ErrNotPublisher, t.Channel)
+	case found > 1:
+		return as, fmt.Errorf("%w: %s", model.ErrAmbiguousPublisher, t.Channel)
+	}
+	return as, nil
+}
+
+func (c *Catalogue) finalName(as model.PublisherRef, supplied string, at time.Time) (string, error) {
+	ch := c.channels[as.ChannelRef]
+	name, err := ch.Naming.Apply(ch.ChannelRef, catalogue.Supplied{Name: supplied, Publisher: as.Publisher, At: at, Number: ch.Published + 1})
+	if err == nil && ch.Naming.Unique && slices.ContainsFunc(c.messages, func(m *message) bool {
+		return m.publisher.ChannelRef == ch.ChannelRef && m.name == name && m.withdrawal.At.IsZero()
+	}) {
+		return "", catalogue.Taken(ch.ChannelRef, name)
+	}
+	return name, err
+}
+
+func (c *Catalogue) Preview(_ context.Context, by model.AccountRef, to catalogue.Target, name string, at time.Time) (string, error) {
+	if err := cmp.Or(to.Check(), model.CheckName(name)); err != nil {
+		return "", err
+	}
+	defer c.lock()()
+	if err := need(c.accounts[by] != nil, "account", by); err != nil {
+		return "", err
+	}
+	as, err := c.destination(by, to)
+	if err != nil {
+		return "", err
+	}
+	return c.finalName(as, name, at)
 }
 
 // later returns the later of two times, the second to the millisecond.

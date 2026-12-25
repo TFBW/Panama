@@ -14,9 +14,6 @@ import (
 	"github.com/TFBW/Panama/internal/model"
 )
 
-// ErrTooLarge means the file is larger than the server accepts.
-var ErrTooLarge = errors.New("file is too large")
-
 func (s *Storage) checkPublisher(ctx context.Context, by model.AccountRef) error {
 	ok, err := s.Catalogue.IsPublisher(ctx, by)
 	if err == nil && !ok {
@@ -27,7 +24,7 @@ func (s *Storage) checkPublisher(ctx context.Context, by model.AccountRef) error
 
 func (s *Storage) checkSize(fp model.Fingerprint) error {
 	if s.Settings.MaxFile > 0 && fp.Length > s.Settings.MaxFile {
-		return fmt.Errorf("%w: the limit is %d bytes", ErrTooLarge, s.Settings.MaxFile)
+		return fmt.Errorf("%w: the limit is %d bytes", model.ErrTooLarge, s.Settings.MaxFile)
 	}
 	return nil
 }
@@ -162,6 +159,11 @@ func (s *Storage) Publish(ctx context.Context, by model.AccountRef, fp model.Fin
 		s.arrivals.set()
 	}
 	return p, err
+}
+
+// Preview returns the name that a file would have if it were published now.
+func (s *Storage) Preview(ctx context.Context, by model.AccountRef, to catalogue.Target, name string) (string, error) {
+	return s.Catalogue.Preview(ctx, by, to, name, s.Now())
 }
 
 // await calls look until it finds something or fails, the time is up, or stop

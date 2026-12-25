@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 22, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 23, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -96,17 +96,22 @@ A name in a channel refers to a file without being its identity, much as a symbo
 
 ### 2.3 Naming policy
 
-Each channel can have its own naming policy. **[Agreed]** Proposed settings:
+Each channel can have its own naming policy. **[Agreed]**
 
-| Setting | Choices | Default |
+| Setting | Meaning | Default |
 |---|---|---|
-| **Pattern** | A pattern that supplied names must match | Any valid name |
-| **Template** | Builds the final name from `{name}`, `{publisher}`, `{date}`, `{time}` and `{seq}` | Name as supplied |
-| **Duplicates** | Allow, or refuse a name already present in the channel | Allow |
+| `pattern` | A regular expression that the **whole** of a supplied name must match | Any valid name |
+| `template` | Builds the final name from `{name}`, `{publisher}`, `{date}` (`2027-01-31`), `{time}` (`235959`) and `{seq}` | Name as supplied |
+| `duplicates` | `allow`, or `refuse` a final name that the channel has already | `allow` |
+| `time_zone` | For dates and times, such as `Australia/Sydney` | `UTC` |
 
-`{seq}` is a number that rises by one with each message in the channel. Dates and times use the channel's time zone, or UTC if none is set.
+- `{seq}` is the number of the message in the channel. It rises by one with each, has no gaps, and carries on if the channel moves to another server.
+- With `refuse`, a name is taken for as long as the message is on record, **whether or not its file is still kept.** Otherwise the answer would depend on how full the disk is. Withdrawing a message frees its name, so that a corrected file can take its place.
+- **A name that breaks the policy is refused with `422`,** and nothing is published to any of the named channels. The file stays in staging, and can be published under another name without sending it again.
+- The publish response gives the final name in each channel, since templates may make them differ. A repeated request is recognised by the name that was supplied.
+- `preview` (6.6) answers in advance.
 
-A name that breaks the policy is refused with `422`, and nothing is published to any of the named channels. The publish response gives the final name in each channel, since templates may make them differ.
+A channel can also have a limit on the size of a file (`max_file_bytes`), below the server's own. A larger one is refused with `413` when it is published.
 
 ## 3. The record
 
@@ -650,7 +655,7 @@ Access is role-based, with at least these four roles; publisher and subscriber a
 
 A group is **visible** (every signed-in account sees its channels and relations) or **private** (only accounts with a role in it do, and publishers and subscribers see only their own relations). To anyone else, a private group and everything in it does not exist: requests get `404`, not `403`. Visible is the default. Scenario A requires private.
 
-A channel is either **open** (any account that can see it may subscribe itself, by filling in the record) or **managed**. This controls access; it is not acceptance of terms.
+A channel is either **open** (any account that can see it may subscribe itself, by filling in the record) or **managed**, which is the default. This controls access; it is not acceptance of terms. Whoever subscribes itself can sign up no other account, and only a manager can change the record afterwards.
 
 ### 9.3 Ports
 
@@ -766,7 +771,7 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
    1. Noticing silence: retention, health, overdue publishers, notes, reviews, following up, impact and metrics. *Done.*
    2. Endings: withdrawing messages, ending publishers and subscriptions, the stages of a channel, the history of messages, pruning old records, the integrity scan, and a guaranteed minimum and maximum retention. *Done.*
    3. Control: roles, the audit log and the event feed, noticing when the clock jumps, dumping and restoring, and moving channels between servers. *Done.*
-   4. Naming policies, and the rest of the management API.
+   4. Naming policies, limits on size, channels that are open to subscribers, and seeing the settings. *Done.*
 3. **Browser UI:** sign-in, roles, records and the follow-up page. *Scenarios B and D are now served.*
 4. **Stated identity,** for networks that are themselves the security. *Scenario C.*
 5. **Public access:** public channels, private groups and abuse limits. *Scenario A, last because it carries the most risk.*
@@ -804,7 +809,7 @@ Which licence? The 2024 introduction said open source. This needs an answer befo
 
 ## Appendix A: what has been tested
 
-Tested on 2026-12-23 and 24 against throwaway Go servers, using curl 8.5.0, OpenSSL 3.0.13, `dash` and `bash`. **Nothing has been tested on old systems yet,** which is where it matters most. Stated identity, sessions, naming policies and public channels have not been tested at all.
+Tested on 2026-12-23 and 24 against throwaway Go servers, using curl 8.5.0, OpenSSL 3.0.13, `dash` and `bash`. **Nothing has been tested on old systems yet,** which is where it matters most. Stated identity, sessions and public channels have not been tested at all.
 
 | Test | Result |
 |---|---|

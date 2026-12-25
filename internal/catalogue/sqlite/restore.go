@@ -115,7 +115,7 @@ func restore(ctx context.Context, tx *sql.Tx, d catalogue.ChannelDump, r catalog
 	if err != nil {
 		return err
 	}
-	if err := exec("UPDATE channels SET withdrawals = ? WHERE id = ?", r.Channel.Withdrawals, channel); err != nil {
+	if err := exec("UPDATE channels SET withdrawals = ?, published = ? WHERE id = ?", r.Channel.Withdrawals, r.Channel.Published, channel); err != nil {
 		return err
 	}
 	publishers, subscriptions := map[string]int64{}, map[string]int64{}

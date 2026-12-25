@@ -342,3 +342,13 @@ func (c Config) Settings() core.Settings {
 	s.MinFree = c.FreeSpaceFloor / 100
 	return s
 }
+
+// Map returns all of the settings by the names that they have in the file. They
+// include paths of files, but nothing that is in those.
+func (c Config) Map() (out map[string]any, err error) {
+	b, err := yaml.Marshal(c)
+	if err != nil {
+		return nil, err
+	}
+	return out, yaml.Unmarshal(b, &out)
+}
