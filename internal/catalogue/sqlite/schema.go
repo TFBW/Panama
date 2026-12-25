@@ -8,7 +8,7 @@ package sqlite
 // of misunderstood.
 //
 // Times are in milliseconds since 1970, UTC.
-const baseline = 3
+const baseline = 4
 
 var migrations = []string{`
 CREATE TABLE groups (
@@ -39,15 +39,31 @@ CREATE TABLE accounts (
 	UNIQUE (group_id, name)
 ) STRICT;
 
-CREATE TABLE secrets (
-	id         TEXT NOT NULL PRIMARY KEY,
-	account_id INTEGER NOT NULL REFERENCES accounts,
-	title      TEXT NOT NULL,
-	hash       BLOB NOT NULL,
-	created_at INTEGER NOT NULL,
-	created_by TEXT NOT NULL,
-	UNIQUE (account_id, hash)
+-- A credential is a secret, a particular certificate, or whatever a CA issues to
+-- a subject or DNS name.
+CREATE TABLE credentials (
+	id          TEXT NOT NULL PRIMARY KEY,
+	account_id  INTEGER NOT NULL REFERENCES accounts,
+	title       TEXT NOT NULL,
+	hash        BLOB,
+	certificate BLOB,
+	key_hash    BLOB,
+	ca          TEXT,
+	subject     TEXT,
+	dns_name    TEXT,
+	expires_at  INTEGER, -- of the certificate most recently presented
+	expires_as_of INTEGER, -- when that was recorded
+	created_at  INTEGER NOT NULL,
+	created_by  TEXT NOT NULL,
+	CHECK ((hash IS NOT NULL) + (certificate IS NOT NULL) + (subject IS NOT NULL) + (dns_name IS NOT NULL) = 1),
+	CHECK ((certificate IS NULL) = (key_hash IS NULL)),
+	CHECK ((ca IS NOT NULL) = (subject IS NOT NULL OR dns_name IS NOT NULL))
 ) STRICT, WITHOUT ROWID;
+CREATE UNIQUE INDEX credentials_by_secret ON credentials (account_id, hash) WHERE hash IS NOT NULL;
+CREATE UNIQUE INDEX credentials_by_key ON credentials (key_hash) WHERE key_hash IS NOT NULL;
+CREATE UNIQUE INDEX credentials_by_subject ON credentials (ca, subject) WHERE subject IS NOT NULL;
+CREATE UNIQUE INDEX credentials_by_dns_name ON credentials (ca, dns_name) WHERE dns_name IS NOT NULL;
+CREATE INDEX credentials_by_account ON credentials (account_id);
 
 CREATE TABLE channels (
 	id         INTEGER PRIMARY KEY,

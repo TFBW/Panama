@@ -238,7 +238,8 @@ func TestCredentials(t *testing.T) {
 		f.want("revoke again", f.do(c.as, "DELETE", c.path+"/"+made.ID, nil), 404, "")
 		f.want("use it", f.do("", "GET", "/v1/~", nil, as), 401, "")
 		f.want("no title", f.post(c.as, c.path, `{"type":"secret","title":" "}`), 422, "title")
-		f.want("certificate", f.post(c.as, c.path, `{"type":"certificate","title":"x"}`), 422, "not supported")
+		f.want("unknown type", f.post(c.as, c.path, `{"type":"x","title":"x"}`), 422, "type")
+		f.want("confused", f.post(c.as, c.path, `{"type":"secret","title":"x","ca":"x"}`), 422, "nothing to do with")
 	}
 	f.want("no such account", f.post(admin, "/v1/isp/-/accounts/x/credentials", `{"type":"secret","title":"x"}`), 404, "")
 	if strings.Contains(f.log.String(), "panama_") {
@@ -255,7 +256,7 @@ func TestDisabledAccount(t *testing.T) {
 
 func TestTransferPort(t *testing.T) {
 	f := withAdmin(t)
-	s := httptest.NewServer(f.api.Handler(api.Transfer))
+	s := httptest.NewServer(f.api.Handler(api.Transfer, api.NoCertificates))
 	defer s.Close()
 	f.server.Close()
 	f.server = s

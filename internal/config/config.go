@@ -8,23 +8,25 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"time"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/TFBW/Panama/internal/api"
 	"github.com/TFBW/Panama/internal/catalogue"
 	"github.com/TFBW/Panama/internal/core"
+	"github.com/TFBW/Panama/internal/model"
 )
 
 // Config is what the file says. Default has the values of anything left out.
 type Config struct {
-	Transfer struct {
-		Listen string `yaml:"listen"`
-	} `yaml:"transfer"`
+	Transfer   Port `yaml:"transfer"`
 	Management struct {
-		Listen    string `yaml:"listen"`
-		PlainHTTP bool   `yaml:"plain_http"`
+		Port      `yaml:",inline"`
+		PlainHTTP bool `yaml:"plain_http"`
 	} `yaml:"management"`
+	ClientCAs       []CA     `yaml:"client_cas"`
 	TrustedNetworks []string `yaml:"trusted_networks"`
 	MaxFileBytes    *int64   `yaml:"max_file_bytes"`
 	StagingDays     int      `yaml:"staging_days"`
@@ -35,21 +37,66 @@ type Config struct {
 	networks []netip.Prefix
 }
 
+// Port is how to serve one port. With a certificate, that is by HTTPS.
+type Port struct {
+	Listen             string `yaml:"listen"`
+	Certificate        string `yaml:"certificate"`         // file
+	Key                string `yaml:"key"`                 // file
+	ClientCertificates string `yaml:"client_certificates"` // if empty, the default for the port
+}
+
+// CA is one whose certificates may identify clients.
+type CA struct {
+	Name           string `yaml:"name"`
+	Certificate    string `yaml:"certificate"`     // file
+	RevocationList string `yaml:"revocation_list"` // file, or empty
+}
+
+// Certificates says whether the port accepts them from clients.
+func (p Port) Certificates() api.Certificates { return clientCertificates[p.ClientCertificates] }
+
+var clientCertificates = map[string]api.Certificates{
+	"off": api.NoCertificates, "optional": api.OptionalCertificates, "required": api.OnlyCertificates,
+}
+
 // Example is a file that says the same as Default, with explanations.
 const Example = `# Panama server configuration. Restart the server after changing it.
 # Everything is optional; these are the defaults.
 
 # Where producers and consumers connect.
+#
+# With a certificate and its key, the port uses HTTPS. These are files, in PEM
+# form. The certificate's file should also have any intermediate certificates,
+# after it. When the files are replaced, the server notices within seconds.
+#
+# With HTTPS, clients can use certificates to prove who they are:
+#   off        no
+#   optional   yes, or a secret (the default)
+#   required   yes, and nothing else
 transfer:
   listen: 127.0.0.1:8480
+  # certificate: /etc/panama/server.crt
+  # key: /etc/panama/server.key
+  # client_certificates: optional
 
-# Where the server is managed. To manage it from elsewhere, an SSH tunnel is
-# safest. To listen on an address that other machines can reach, plain_http must
-# be true, as a reminder that anyone watching the network could steal an
-# administrator's secret.
+# Where the server is managed. To let other machines reach it, use HTTPS, or an
+# SSH tunnel. Otherwise plain_http must be true, as a reminder that anyone
+# watching the network could steal an administrator's secret.
+#
+# certificate and key are as above. client_certificates is off unless you change
+# it, because browsers would interrupt people to ask for one.
 management:
   listen: 127.0.0.1:8481
   plain_http: false
+
+# CAs whose certificates can identify clients. This is only about clients: do not
+# list a public CA, nor the server's own unless it issues certificates to clients
+# too. The name is for referring to it when registering an account's
+# certificates. revocation_list is optional.
+client_cas: []
+#  - name: corporate
+#    certificate: /etc/panama/corporate-ca.crt
+#    revocation_list: /etc/panama/corporate-ca.crl
 
 # Networks from which secrets are accepted over plain HTTP, such as 10.0.0.0/8.
 # This machine always is. If a reverse proxy runs here, everything that comes
@@ -86,6 +133,7 @@ func Default() Config {
 	c.StagingDays = 7
 	c.UploadShortcut = "group"
 	c.FreeSpaceFloor = 10
+	c.Transfer.ClientCertificates, c.Management.ClientCertificates = "off", "off"
 	return c
 }
 
@@ -100,12 +148,23 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
+	// Other files are named relative to this one.
+	files := []*string{&c.Transfer.Certificate, &c.Transfer.Key, &c.Management.Certificate, &c.Management.Key}
+	for i := range c.ClientCAs {
+		files = append(files, &c.ClientCAs[i].Certificate, &c.ClientCAs[i].RevocationList)
+	}
+	for _, name := range files {
+		if *name != "" && !filepath.IsAbs(*name) {
+			*name = filepath.Join(filepath.Dir(path), *name)
+		}
+	}
 	return c, nil
 }
 
 // Read reads and checks a configuration.
 func Read(r io.Reader) (Config, error) {
 	c := Default()
+	c.Transfer.ClientCertificates, c.Management.ClientCertificates = "", "" // check decides
 	d := yaml.NewDecoder(r)
 	d.KnownFields(true) // a misspelt setting must not be ignored
 	if err := d.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
@@ -118,13 +177,28 @@ func Read(r io.Reader) (Config, error) {
 }
 
 func (c *Config) check() error {
-	for _, listen := range []string{c.Transfer.Listen, c.Management.Listen} {
-		if _, _, err := net.SplitHostPort(listen); err != nil {
-			return fmt.Errorf("listen: %q is not an address and port, such as 127.0.0.1:8480", listen)
-		}
+	if err := errors.Join(c.Transfer.check("transfer", "optional"), c.Management.check("management", "off")); err != nil {
+		return err
 	}
-	if !c.Management.PlainHTTP && !local(c.Management.Listen) {
-		return fmt.Errorf("management: other machines may be able to reach %s, and anyone watching the network could steal an administrator's secret; listen on 127.0.0.1, or accept the risk with plain_http: true", c.Management.Listen)
+	if c.Management.Certificate == "" && !c.Management.PlainHTTP && !local(c.Management.Listen) {
+		return fmt.Errorf("management: other machines may be able to reach %s, and anyone watching the network could steal an administrator's secret; give it a certificate, listen on 127.0.0.1, or accept the risk with plain_http: true", c.Management.Listen)
+	}
+	if c.Management.Certificate != "" && c.Management.PlainHTTP {
+		return errors.New("management: plain_http cannot be true with a certificate, which means HTTPS")
+	}
+	seen := map[string]bool{}
+	for _, ca := range c.ClientCAs {
+		if err := model.CheckName(ca.Name); err != nil {
+			return fmt.Errorf("client_cas: %w", err)
+		} else if seen[ca.Name] {
+			return fmt.Errorf("client_cas: there are two called %q", ca.Name)
+		} else if ca.Certificate == "" {
+			return fmt.Errorf("client_cas: %s has no certificate", ca.Name)
+		}
+		seen[ca.Name] = true
+	}
+	if len(seen) > 0 && c.Transfer.Certificates() == api.NoCertificates && c.Management.Certificates() == api.NoCertificates {
+		return errors.New("client_cas has no effect, because neither port accepts certificates from clients")
 	}
 	for _, n := range c.TrustedNetworks {
 		p, err := netip.ParsePrefix(n)
@@ -148,6 +222,30 @@ func (c *Config) check() error {
 	}
 	if _, ok := shortcuts[c.UploadShortcut]; !ok {
 		return fmt.Errorf("upload_shortcut: %q is not group, server or off", c.UploadShortcut)
+	}
+	return nil
+}
+
+// check checks a port, and fills in what depends on whether it uses HTTPS.
+func (p *Port) check(name, byDefault string) error {
+	if _, _, err := net.SplitHostPort(p.Listen); err != nil {
+		return fmt.Errorf("%s: listen: %q is not an address and port, such as 127.0.0.1:8480", name, p.Listen)
+	}
+	if (p.Certificate == "") != (p.Key == "") {
+		return fmt.Errorf("%s: a certificate and key must be given together", name)
+	}
+	https := p.Certificate != ""
+	if p.ClientCertificates == "" {
+		if p.ClientCertificates = "off"; https {
+			p.ClientCertificates = byDefault
+		}
+	}
+	mode, ok := clientCertificates[p.ClientCertificates]
+	if !ok {
+		return fmt.Errorf("%s: client_certificates: %q is not off, optional or required", name, p.ClientCertificates)
+	}
+	if mode != api.NoCertificates && !https {
+		return fmt.Errorf("%s: client_certificates: clients can only use certificates with HTTPS, which needs a certificate and key for the server", name)
 	}
 	return nil
 }

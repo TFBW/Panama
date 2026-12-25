@@ -33,6 +33,14 @@ var (
 	// ErrClaimFirst means a message in a queue was treated as if it were not.
 	ErrClaimFirst = errors.New("this is work in a queue, which must be claimed first")
 
+	// ErrUnknownCertificate means a certificate belongs to no account that can
+	// sign in.
+	ErrUnknownCertificate = errors.New("the certificate is not registered to any account that can sign in")
+
+	// ErrAmbiguousCertificate means a certificate could belong to more than one
+	// account.
+	ErrAmbiguousCertificate = errors.New("the certificate is registered to more than one account, by its different names")
+
 	// ErrStale means a record has changed since the caller read it.
 	ErrStale = errors.New("it has changed since you read it")
 

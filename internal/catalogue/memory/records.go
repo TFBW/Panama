@@ -189,49 +189,6 @@ func (c *Catalogue) Roles(_ context.Context, r model.AccountRef) ([]catalogue.Ro
 	}), nil
 }
 
-func (c *Catalogue) CreateSecret(_ context.Context, s catalogue.Secret) error {
-	defer c.lock()()
-	if _, err := get(c.accounts, s.Account, "account"); err != nil {
-		return err
-	}
-	s.Created = clip(s.Created)
-	c.secrets = append(c.secrets, s)
-	return nil
-}
-
-func (c *Catalogue) ListSecrets(_ context.Context, r model.AccountRef) (out []catalogue.Secret, err error) {
-	defer c.lock()()
-	if _, err := get(c.accounts, r, "account"); err != nil {
-		return nil, err
-	}
-	for _, s := range c.secrets {
-		if s.Account == r {
-			out = append(out, s)
-		}
-	}
-	slices.SortStableFunc(out, func(a, b catalogue.Secret) int { return a.Created.At.Compare(b.Created.At) })
-	return out, nil
-}
-
-func (c *Catalogue) RevokeSecret(_ context.Context, r model.AccountRef, id string) error {
-	defer c.lock()()
-	i := slices.IndexFunc(c.secrets, func(s catalogue.Secret) bool { return s.Account == r && s.ID == id })
-	if i < 0 {
-		return need(false, "secret", id)
-	}
-	c.secrets = slices.Delete(c.secrets, i, i+1)
-	return nil
-}
-
-func (c *Catalogue) Authenticate(_ context.Context, r model.AccountRef, hash [32]byte) (catalogue.Account, error) {
-	defer c.lock()()
-	ok := slices.ContainsFunc(c.secrets, func(s catalogue.Secret) bool { return s.Account == r && s.Hash == hash })
-	if !ok || c.accounts[r].Disabled {
-		return catalogue.Account{}, model.ErrBadSecret
-	}
-	return *c.accounts[r], nil
-}
-
 func (c *Catalogue) IsPublisher(_ context.Context, r model.AccountRef) (bool, error) {
 	defer c.lock()()
 	if _, err := get(c.accounts, r, "account"); err != nil {

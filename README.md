@@ -4,12 +4,14 @@ Panama moves bulk files between systems and keeps a record of every flow: who
 publishes, who collects, why, and whether it is still happening.
 
 **This is an early prototype.** It can receive files, publish them and hand them
-on, or share them out as jobs in a queue, and it survives being killed at any moment. It can be managed through its
-API, or from a file. There is no user interface yet, and no HTTPS.
+on, or share them out as jobs in a queue, and it survives being killed at any
+moment. It can be managed through its API, or from a file. It supports HTTPS and
+client certificates. There is no user interface yet.
 
 - [Specification](docs/SPEC.md): what it does
 - [Architecture](docs/ARCHITECTURE.md): how it is put together
 - [API description](api/openapi.yaml)
+- [HTTPS and certificates](docs/CERTIFICATES.md)
 
 ## Trying it
 

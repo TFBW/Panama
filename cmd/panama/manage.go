@@ -144,8 +144,7 @@ func remote(f *flag.FlagSet) (connect func() (*client.Client, error)) {
 		if *as == "" {
 			return nil, errors.New("say who you are, with --as FILE")
 		}
-		user, secret, err := client.ReadIdentity(*as)
-		return &client.Client{URL: *url, User: user, Secret: secret}, err
+		return client.New(*url, *as)
 	}
 }
 

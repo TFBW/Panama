@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/TFBW/Panama/internal/api"
+	"github.com/TFBW/Panama/internal/certs"
 	"github.com/TFBW/Panama/internal/config"
 	"github.com/TFBW/Panama/internal/core"
 )
@@ -46,28 +47,59 @@ func serve(ctx context.Context, args []string) (err error) {
 	defer func() { err = errors.Join(err, closeStorage()) }()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	handlers := &api.Server{Storage: storage, Log: log, Trusted: conf.Trusted(), IdleTimeout: idleTimeout, Stopping: ctx.Done()}
+	files := &certs.Files{}
+	for _, ca := range conf.ClientCAs {
+		if err := files.AddAuthority(ca.Name, ca.Certificate, ca.RevocationList); err != nil {
+			return err
+		}
+	}
+	handlers := &api.Server{Storage: storage, Log: log, Trusted: conf.Trusted(), Authorities: files.Authorities(), IdleTimeout: idleTimeout, Stopping: ctx.Done()}
 	var servers []*http.Server
-	failed := make(chan error, 2)
+	var listeners []net.Listener
 	for _, p := range []struct {
-		what, listen string
-		port         api.Port
-	}{{"transfer", conf.Transfer.Listen, api.Transfer}, {"management", conf.Management.Listen, api.Management}} {
-		l, err := net.Listen("tcp", p.listen)
+		what string
+		config.Port
+		port api.Port
+	}{{"transfer", conf.Transfer, api.Transfer}, {"management", conf.Management.Port, api.Management}} {
+		server := &http.Server{
+			Handler:           handlers.Handler(p.port, p.Certificates()),
+			ReadHeaderTimeout: 30 * time.Second,
+			IdleTimeout:       2 * time.Minute,
+			ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+			// With HTTP/2, curl does not wait for permission before it sends a
+			// file, so refusing one would no longer cost next to nothing.
+			Protocols: new(http.Protocols),
+		}
+		server.Protocols.SetHTTP1(true)
+		scheme := "http"
+		if p.Certificate != "" {
+			certificate, err := files.AddServer("the "+p.what+" port", p.Certificate, p.Key)
+			if err != nil {
+				return err
+			}
+			server.TLSConfig = certs.TLS(certificate, p.Certificates() != api.NoCertificates)
+			scheme = "https"
+		}
+		l, err := net.Listen("tcp", p.Listen)
 		if err != nil {
 			return err
 		}
 		defer l.Close() // in case the other cannot be opened
-		log.Info("listening", "for", p.what, "address", "http://"+l.Addr().String())
-		server := &http.Server{
-			Handler:           handlers.Handler(p.port),
-			ReadHeaderTimeout: 30 * time.Second,
-			IdleTimeout:       2 * time.Minute,
-			ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
-		}
+		log.Info("listening", "for", p.what, "address", scheme+"://"+l.Addr().String())
 		servers = append(servers, server)
-		go func() { failed <- server.Serve(l) }()
+		listeners = append(listeners, l)
 	}
+	failed := make(chan error, len(servers))
+	for i, server := range servers {
+		go func() {
+			if server.TLSConfig != nil {
+				failed <- server.ServeTLS(listeners[i], "", "")
+			} else {
+				failed <- server.Serve(listeners[i])
+			}
+		}()
+	}
+	go files.Watch(ctx, log)
 	if conf.Management.PlainHTTP {
 		log.Warn("management is over plain HTTP, so anyone watching the network can steal an administrator's secret")
 	}

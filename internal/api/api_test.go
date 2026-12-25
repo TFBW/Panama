@@ -33,6 +33,7 @@ var ctx = context.Background()
 type fixture struct {
 	*testing.T
 	server  *httptest.Server
+	client  *http.Client
 	api     *api.Server
 	storage *core.Storage
 	secrets map[string]string
@@ -59,7 +60,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	settings := core.DefaultSettings
 	settings.MinFree = 0 // the machine running the tests may have little
-	f := &fixture{T: t, secrets: map[string]string{}, storage: &core.Storage{Content: files, Catalogue: cat, Settings: settings, Now: time.Now}}
+	f := &fixture{T: t, client: http.DefaultClient, secrets: map[string]string{}, storage: &core.Storage{Content: files, Catalogue: cat, Settings: settings, Now: time.Now}}
 
 	why := catalogue.About{Purpose: "Testing", Team: "Tests"}
 	logs, usage := model.ChannelRef{Group: "isp", Channel: "logs"}, model.ChannelRef{Group: "billing", Channel: "usage"}
@@ -86,7 +87,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 
 	f.api = &api.Server{Storage: f.storage, Log: slog.New(slog.NewTextHandler(&f.log, nil)), IdleTimeout: time.Minute}
-	f.server = httptest.NewServer(f.api.Handler(api.Management))
+	f.server = httptest.NewServer(f.api.Handler(api.Management, api.NoCertificates))
 	t.Cleanup(func() { f.server.Close(); cat.Close(); files.Close() })
 	return f
 }
@@ -109,7 +110,7 @@ func (f *fixture) do(as, method, path string, content []byte, options ...func(*h
 	for _, o := range options {
 		o(r)
 	}
-	resp, err := http.DefaultClient.Do(r)
+	resp, err := f.client.Do(r)
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -385,7 +386,7 @@ func TestIdentity(t *testing.T) {
 func TestSecretsNeedATrustedNetwork(t *testing.T) {
 	f := newFixture(t)
 	f.api.Trusted = []netip.Prefix{netip.MustParsePrefix("10.1.0.0/16"), netip.MustParsePrefix("fd00::/8")}
-	h := f.api.Handler(api.Management)
+	h := f.api.Handler(api.Management, api.NoCertificates)
 	for remote, want := range map[string]int{
 		"127.0.0.1:5": 200, "[::1]:5": 200, "10.1.2.3:5": 200, "[::ffff:10.1.2.3]:5": 200, "[fd00::1]:5": 200,
 		"10.2.0.1:5": 401, "192.0.2.1:5": 401, "[2001:db8::1]:5": 401, "[::ffff:192.0.2.1]:5": 401, "": 401,
@@ -464,7 +465,7 @@ func TestInternalFailure(t *testing.T) {
 func TestStalledUpload(t *testing.T) {
 	f := newFixture(t)
 	f.api.IdleTimeout = 200 * time.Millisecond
-	s := httptest.NewServer(f.api.Handler(api.Management))
+	s := httptest.NewServer(f.api.Handler(api.Management, api.NoCertificates))
 	defer s.Close()
 	data := contenttest.Data(1000)
 	t.Run("refused", func(t *testing.T) { stall(t, s.URL+staging(data), data[:400], 401) })

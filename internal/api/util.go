@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TFBW/Panama/internal/catalogue"
 	"github.com/TFBW/Panama/internal/model"
 )
 
@@ -41,14 +40,14 @@ func number(n *int64) []string {
 	return []string{strconv.FormatInt(*n, 10)}
 }
 
-func (s *Server) policies(by catalogue.Account) []policy {
+func (s *Server) policies(by caller) []policy {
 	set := s.Storage.Settings
 	var maxFile *int64
 	if set.MaxFile > 0 {
 		maxFile = &set.MaxFile
 	}
 	days, wait := int64(set.StagingLife/(24*time.Hour)), int64(maxWait/time.Second)
-	quota := s.Storage.Quota(by)
+	quota := s.Storage.Quota(by.Account)
 	return []policy{
 		{"fingerprint_algorithms", []string{"sha256"}, []string{"sha256"}},
 		{"max_file_bytes", maxFile, number(maxFile)},
@@ -58,7 +57,7 @@ func (s *Server) policies(by catalogue.Account) []policy {
 	}
 }
 
-func (s *Server) listPolicies(w http.ResponseWriter, r *http.Request, by catalogue.Account) error {
+func (s *Server) listPolicies(w http.ResponseWriter, r *http.Request, by caller) error {
 	var text strings.Builder
 	all := map[string]any{}
 	for _, p := range s.policies(by) {
@@ -69,7 +68,7 @@ func (s *Server) listPolicies(w http.ResponseWriter, r *http.Request, by catalog
 	return nil
 }
 
-func (s *Server) onePolicy(w http.ResponseWriter, r *http.Request, by catalogue.Account) error {
+func (s *Server) onePolicy(w http.ResponseWriter, r *http.Request, by caller) error {
 	for _, p := range s.policies(by) {
 		if p.key == r.PathValue("key") {
 			s.reply(w, r, http.StatusOK, strings.Join(p.lines, "\n")+"\n", p.value)
@@ -79,7 +78,7 @@ func (s *Server) onePolicy(w http.ResponseWriter, r *http.Request, by catalogue.
 	return fmt.Errorf("%w: policy %q", model.ErrNotFound, r.PathValue("key"))
 }
 
-func (s *Server) filename(w http.ResponseWriter, r *http.Request, _ catalogue.Account) error {
+func (s *Server) filename(w http.ResponseWriter, r *http.Request, _ caller) error {
 	text := r.URL.Query().Get("text")
 	if text == "" || len(text) > maxText {
 		return model.InvalidField("text", "text must have from 1 to %d bytes", maxText)

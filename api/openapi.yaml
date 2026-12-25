@@ -1,8 +1,8 @@
-# Panama API description, draft 8. See docs/SPEC.md for behaviour.
+# Panama API description, draft 9. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.8
+  version: 1.0.0-draft.9
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -1056,6 +1056,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+      description: Only administrators can register certificates, even for themselves. `409` means that the certificate
+        is registered already, perhaps to another account.
   /v1/~/credentials/{credential}:
     parameters:
     - $ref: '#/components/parameters/path_credential'
@@ -2370,6 +2372,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+      description: Only administrators can register certificates, even for themselves. `409` means that the certificate
+        is registered already, perhaps to another account.
   /v1/{group}/-/accounts/{account}/credentials/{credential}:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -3762,10 +3766,11 @@ components:
             `dns_name`.
         ca:
           type: string
-          description: Name of a CA listed in the server settings
+          description: Name of a CA in the server's configuration
         subject:
           type: string
-          description: Exact subject of certificates from that CA
+          description: Subject of certificates from that CA, as in RFC 4514. It must match exactly, order included.
+            The server quotes the subject of a certificate that it refuses.
           examples:
           - CN=report-loader,O=billing
         dns_name:
@@ -3794,10 +3799,11 @@ components:
             `dns_name`.
         ca:
           type: string
-          description: Name of a CA listed in the server settings
+          description: Name of a CA in the server's configuration
         subject:
           type: string
-          description: Exact subject of certificates from that CA
+          description: Subject of certificates from that CA, as in RFC 4514. It must match exactly, order included.
+            The server quotes the subject of a certificate that it refuses.
           examples:
           - CN=report-loader,O=billing
         dns_name:
@@ -3818,7 +3824,8 @@ components:
           type:
           - string
           - 'null'
-          description: Of the certificate most recently presented
+          description: 'For certificates only: when the one most recently presented expires. It may be up to an
+            hour out of date.'
           format: date-time
     NewCredential:
       type: object
@@ -3843,10 +3850,11 @@ components:
             `dns_name`.
         ca:
           type: string
-          description: Name of a CA listed in the server settings
+          description: Name of a CA in the server's configuration
         subject:
           type: string
-          description: Exact subject of certificates from that CA
+          description: Subject of certificates from that CA, as in RFC 4514. It must match exactly, order included.
+            The server quotes the subject of a certificate that it refuses.
           examples:
           - CN=report-loader,O=billing
         dns_name:
@@ -3867,7 +3875,8 @@ components:
           type:
           - string
           - 'null'
-          description: Of the certificate most recently presented
+          description: 'For certificates only: when the one most recently presented expires. It may be up to an
+            hour out of date.'
           format: date-time
         secret:
           type: string
@@ -4143,7 +4152,7 @@ components:
                 type: string
               certificate:
                 type: string
-                description: PEM
+                description: Path of a PEM file on the server
               revocation_list:
                 type: string
                 description: Path of a file on the server

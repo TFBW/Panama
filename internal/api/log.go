@@ -13,7 +13,7 @@ func (s *Server) logged(next http.Handler) http.Handler {
 		start := time.Now()
 		l := &loggedWriter{ResponseWriter: w, idle: s.IdleTimeout}
 		next.ServeHTTP(l, r)
-		s.Log.Info("request", "method", r.Method, "path", r.URL.Path, "status", l.status, "account", l.account,
+		s.Log.Info("request", "method", r.Method, "path", r.URL.Path, "status", l.status, "account", l.account, "identity", l.method,
 			"remote", r.RemoteAddr, "sent", l.sent, "ms", time.Since(start).Milliseconds())
 	})
 }
@@ -26,6 +26,7 @@ type loggedWriter struct {
 	status  int
 	sent    int64
 	account string
+	method  string // of proving it
 }
 
 func (l *loggedWriter) WriteHeader(status int) {

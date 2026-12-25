@@ -168,6 +168,78 @@ if client/panama.sh done "$(echo "$lost" | cut -f1)" 2>"$dir/ignored"; then fail
 worker w1
 [ "$(cat "$dir"/out/* | wc -l)" -eq 40 ] && [ -z "$(client/panama.sh work)" ] || fail "the abandoned job was not done"
 echo "ok: queue, shared by $(cat "$dir"/out/* | sort -u | wc -l) workers"
+
+# HTTPS, with certificates from a home-made CA, and none of the secrets above.
+stop
+ca() { command=$1; shift; examples/private-ca.sh "$command" "$dir/ca" "$@" >"$dir/ignored"; }
+ca init "Test CA"
+ca server 127.0.0.1 localhost
+ca client isp-ops/site1; ca client billing/loader; ca client it/admin
+cat >"$dir/data/panama.yaml" <<EOF
+transfer:
+  listen: "127.0.0.1:$port"
+  certificate: ../ca/server.crt
+  key: ../ca/server.key
+management:
+  listen: "127.0.0.1:$admin_port"
+  certificate: ../ca/server.crt
+  key: ../ca/server.key
+  client_certificates: optional
+client_cas:
+  - {name: test, certificate: ../ca/ca.crt, revocation_list: ../ca/ca.crl}
+free_space_floor_percent: 1
+EOF
+with_certificate() { printf 'cert = "%s"\nkey = "%s"\ncacert = "%s"\n' "$dir/ca/$1.crt" "$dir/ca/$1.key" "$dir/ca/ca.crt"; }
+for c in isp-ops.site1 billing.loader it.admin; do with_certificate $c >"$dir/$c.curlrc"; done
+{ cat "$dir/admin2.curlrc"; echo "cacert = \"$dir/ca/ca.crt\""; } >"$dir/admin3.curlrc"
+"$dir/panama" serve --data "$dir/data" 2>>"$dir/log" & pid=$!
+sleep 1
+PANAMA_URL="https://127.0.0.1:$port"; admin_url="https://127.0.0.1:$admin_port"
+cat >"$dir/certificates.yaml" <<EOF
+groups:
+  isp-ops: {accounts: {site1: {certificates: [{title: Test CA, ca: test, subject: "CN=site1,O=isp-ops"}]}}}
+  billing: {accounts: {loader: {certificates: [{title: Test CA, ca: test, subject: "CN=loader,O=billing"}]}}}
+  it: {accounts: {admin: {certificates: [{title: Test CA, ca: test, subject: "CN=admin,O=it"}]}}}
+EOF
+as admin3
+"$dir/panama" apply --server "$admin_url" "$dir/certificates.yaml" | grep -q '^3 created' || fail "registering certificates"
+as it.admin
+"$dir/panama" apply --server "$admin_url" "$dir/certificates.yaml" | grep -q '^0 created, 0 changed, 9 unchanged' || fail "managing with a certificate"
+as isp-ops.site1
+echo "over HTTPS" >"$dir/secure.txt"; cat "$dir/frob.log" >>"$dir/secure.txt"
+sent=$(client/panama.sh send "$dir/secure.txt" $channel | cut -f2)
+as billing.loader
+client/panama.sh ack $channel/billing "$sent" "$(client/panama.sh fetch $channel/billing "$sent" "$dir/copy")" >"$dir/ignored"
+cmp "$dir/secure.txt" "$dir/copy" || fail "the copy differs over HTTPS"
+
+# What people are told when something is wrong with a certificate.
+says() {
+  what=$1 want=$2; shift 2
+  got=$(curl -sS "$@" 2>&1) || :
+  case $got in *"$want"*) ;; *) fail "$what: it says: $got" ;; esac
+}
+says "HTTP to HTTPS" "HTTPS server" "http://127.0.0.1:$port/v1/~"
+says "nothing" "client certificate" --cacert "$dir/ca/ca.crt" "$PANAMA_URL/v1/~"
+openssl req -new -config "$dir/ca/ca.cnf" -key "$dir/ca/isp-ops.site1.key" -subj /O=isp-ops/CN=site1 -out "$dir/csr"
+openssl ca -config "$dir/ca/ca.cnf" -batch -notext -startdate 200101000000Z -enddate 210101000000Z -in "$dir/csr" -out "$dir/ca/old.crt" 2>"$dir/ignored"
+for version in 1.2 1.3; do
+  says "expired, TLS $version" 'certificate "CN=site1,O=isp-ops" expired on 1 January 2021' \
+    --tls-max $version --cacert "$dir/ca/ca.crt" --cert "$dir/ca/old.crt" --key "$dir/ca/isp-ops.site1.key" "$PANAMA_URL/v1/~"
+done
+says "another CA" "not from a CA" -K "$dir/isp-ops.site1.curlrc" --cert "$(examples/private-ca.sh init "$dir/ca2" "Test CA" >"$dir/ignored"; examples/private-ca.sh client "$dir/ca2" isp-ops/site1)" --key "$dir/ca2/isp-ops.site1.key" "$PANAMA_URL/v1/~"
+if curl -sS -o "$dir/ignored" "$PANAMA_URL/v1/-/util/time" 2>"$dir/ignored"; then fail "curl trusts a CA it does not know"; fi
+
+# Renewing and revoking need no restart, and do not disturb each other.
+old=$(openssl x509 -in "$dir/ca/server.crt" -noout -serial)
+cp "$dir/ca/isp-ops.site1.crt" "$dir/stolen.crt"; cp "$dir/ca/isp-ops.site1.key" "$dir/stolen.key"
+ca client isp-ops/site1; ca server 127.0.0.1 localhost; ca revoke "$dir/stolen.crt"
+sleep 11
+new=$(echo | openssl s_client -connect "127.0.0.1:$port" 2>"$dir/ignored" | openssl x509 -noout -serial)
+[ "$new" != "$old" ] && [ "$new" = "$(openssl x509 -in "$dir/ca/server.crt" -noout -serial)" ] || fail "the server did not notice its new certificate"
+says "revoked" "was revoked by its CA" --cacert "$dir/ca/ca.crt" --cert "$dir/stolen.crt" --key "$dir/stolen.key" "$PANAMA_URL/v1/~"
+says "renewed" '"method":"certificate"' -K "$dir/isp-ops.site1.curlrc" "$PANAMA_URL/v1/~"
+echo "ok: HTTPS, with certificates"
+
 stop
 grep -q "level=ERROR" "$dir/log" && fail "errors were logged"
 ! grep -q "panama_" "$dir/log" || fail "a secret was logged"

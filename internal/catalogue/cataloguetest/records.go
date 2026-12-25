@@ -275,33 +275,33 @@ func roles(t *testing.T, c catalogue.Catalogue) {
 
 func secretList(t *testing.T, c catalogue.Catalogue) {
 	for i, id := range []string{"b", "a"} {
-		want(t, "create", c.CreateSecret(ctx, catalogue.Secret{Account: site1, ID: id, Title: "for " + id, Hash: [32]byte{byte(i)},
+		want(t, "create", c.CreateCredential(ctx, catalogue.Credential{Account: site1, ID: id, Title: "for " + id, Hash: [32]byte{byte(i)},
 			Created: catalogue.Created{At: now.Add(time.Duration(i) * time.Minute), By: "x"}}), nil)
 	}
-	list := func(n int) []catalogue.Secret {
+	list := func(n int) []catalogue.Credential {
 		t.Helper()
-		got, err := c.ListSecrets(ctx, site1)
+		got, err := c.ListCredentials(ctx, site1)
 		if err != nil || len(got) != n {
-			t.Fatalf("ListSecrets = %v, %v; want %d", got, err, n)
+			t.Fatalf("ListCredentials = %v, %v; want %d", got, err, n)
 		}
 		return got
 	}
 	if s := list(2)[0]; s.ID != "b" || s.Title != "for b" || s.Account != site1 || !s.Created.At.Equal(now) || s.Created.By != "x" {
 		t.Errorf("the oldest is %+v", s)
 	}
-	if got, err := c.ListSecrets(ctx, site2); err != nil || len(got) != 0 {
+	if got, err := c.ListCredentials(ctx, site2); err != nil || len(got) != 0 {
 		t.Errorf("another account's secrets: %v, %v", got, err)
 	}
-	want(t, "revoke someone else's", c.RevokeSecret(ctx, site2, "b"), model.ErrNotFound)
-	want(t, "revoke", c.RevokeSecret(ctx, site1, "b"), nil)
-	want(t, "revoke again", c.RevokeSecret(ctx, site1, "b"), model.ErrNotFound)
+	want(t, "revoke someone else's", c.RevokeCredential(ctx, site2, "b"), model.ErrNotFound)
+	want(t, "revoke", c.RevokeCredential(ctx, site1, "b"), nil)
+	want(t, "revoke again", c.RevokeCredential(ctx, site1, "b"), model.ErrNotFound)
 	want(t, "use the one revoked", authenticate(c, site1, [32]byte{0}), model.ErrBadSecret)
 	want(t, "use the other", authenticate(c, site1, [32]byte{1}), nil)
 	list(1)
 }
 
 func disabled(t *testing.T, c catalogue.Catalogue) {
-	want(t, "create", c.CreateSecret(ctx, catalogue.Secret{Account: site1, ID: "x", Created: by}), nil)
+	want(t, "create", c.CreateCredential(ctx, catalogue.Credential{Account: site1, ID: "x", Created: by}), nil)
 	set := func(d bool) {
 		a, err := c.GetAccount(ctx, site1)
 		a.Disabled = d

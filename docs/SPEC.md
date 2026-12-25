@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 15, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 16, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -498,27 +498,33 @@ A certificate only says **who** is calling. Roles always come from Panama, never
 | **Account registers** | Which CA, and the certificate's subject or DNS name | The certificate itself, which may be self-signed |
 | **On renewal** | Nothing to do, if the subject is unchanged | Register the new one, unless it reuses the same key |
 
-- The suggested subject is `O={group}, CN={account}`, but any subject can be registered, since existing CAs have their own conventions.
+- The suggested subject is `CN={account},O={group}`, but any subject can be registered, since existing CAs have their own conventions. Subjects are written as in RFC 4514, and must match exactly, order included.
+- **Only administrators can register certificates.** They are not secret, so if accounts could register their own, one could claim another's in advance and receive its uploads.
+- Each certificate, subject and DNS name can be registered only once. A certificate that matches two accounts, by its different names, is refused. One that is itself registered belongs to that account whatever its names.
+- If a request has both a secret and a certificate, the secret decides. A certificate belongs to the whole connection, and a secret to the request.
 - The CA is part of the registration. Otherwise, one tenant's CA could issue a certificate in another tenant's name.
 - Only CAs listed for the purpose are accepted for clients. The CA that issued the server's own certificate is not assumed to be one, and a public CA should never be listed.
 - A certificate restricted to other uses, such as a server's, is refused.
 - **Revocation:** removing the registration takes effect on the next request. A CA's revocation list can also be loaded from a file.
 - A port can be set to accept certificates only.
+- A revocation list that is out of date is still used, because what it revokes is still revoked. The server's log complains daily. **[Tentative]**
+- Certificates, keys and revocation lists are read again when the files change. Renewal must not depend on somebody remembering to restart the server.
 
 **Expiry is the main hazard.** Certificates run out silently, years after whoever installed them has moved on, which is exactly the forgetfulness Panama exists to catch. So:
 
-- Panama records the expiry date of every certificate it sees, and flags the account 30 days ahead. The same goes for its own server certificate.
+- Panama records when each account's certificate expires, as of the last hour, and shows it with the account's credentials. Flagging it 30 days ahead comes in stage 2. For its own certificates and CAs, the server's log warns daily from 30 days ahead.
 - An expired certificate gets a `401` naming the certificate and the date, not an obscure connection failure. To make that possible, the server completes the connection and judges the certificate afterwards.
 
 **Limits**
 
 - Panama must handle HTTPS itself. A proxy that decrypts traffic on the way hides the client's certificate. Accepting a proxy's word for it is not in version 1.
 - The management port does not ask for certificates unless told to, because browsers respond by interrupting people with a prompt.
-- TLS 1.2 is the oldest version accepted by default.
+- TLS 1.2 is the oldest version accepted.
+- Only HTTP/1.1 is offered. With HTTP/2, `curl` does not wait for permission before sending a file, so a refused upload would no longer cost next to nothing.
 
 ### 7.3 Private CAs
 
-Panama does not act as a CA. A private CA made with `openssl` is enough, for the server's certificate and for clients', and a tested recipe will ship with the documentation. Clients need the CA's certificate to trust the server: `--cacert` in `curl`.
+Panama does not act as a CA. A private CA made with `openssl` is enough, for the server's certificate and for clients', and `examples/private-ca.sh` does it. `docs/CERTIFICATES.md` explains the rest. Clients need the CA's certificate to trust the server: `--cacert` in `curl`.
 
 ### 7.4 Enrolment
 
@@ -600,7 +606,7 @@ Panama must be fully usable without a certificate. No core UI function may depen
 
 ### 9.4 Configuration file
 
-`panama init` writes `panama.yaml`, with every setting explained, into the data directory. It covers what belongs to the machine (addresses, trusted networks, free space) and the server's limits. A misspelt setting stops the server from starting. Changes need a restart.
+`panama init` writes `panama.yaml`, with every setting explained, into the data directory. It covers what belongs to the machine (addresses, trusted networks, free space) and the server's limits. A misspelt setting stops the server from starting. Changes need a restart, except to the contents of certificate files.
 
 The file is the only place to change settings; `/v1/-/settings` will show them. If changing one of them through the API becomes important, the database will be able to override the file. **[Agreed]**
 
@@ -664,7 +670,7 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
    3. List, fetch and acknowledge, including waiting for something to list. *Done.*
    4. The part of the management API that creates groups, channels, publishers, subscriptions and accounts, with `panama init`, `panama apply`, a configuration file, staging quotas and the utility functions. *Done.*
    5. Work queues: claiming, work areas and queueing again. *Done.*
-   6. HTTPS and client certificates
+   6. HTTPS and client certificates. *Done.*
 2. **Visibility:** the full record, notes, naming policies, retention, withdrawal, integrity scan, health, overdue publishers, metrics, the event feed and the rest of the management API.
 3. **Browser UI:** sign-in, roles, records and the follow-up page. *Scenarios B and D are now served.*
 4. **Stated identity,** for networks that are themselves the security. *Scenario C.*
@@ -703,7 +709,7 @@ Which licence? The 2024 introduction said open source. This needs an answer befo
 
 ## Appendix A: what has been tested
 
-Tested on 2026-12-23 and 24 against throwaway Go servers, using curl 8.5.0, OpenSSL 3.0.13, `dash` and `bash`. **Nothing has been tested on old systems yet,** which is where it matters most. Queues, stated identity, sessions, revocation lists, naming policies and public channels have not been tested at all.
+Tested on 2026-12-23 and 24 against throwaway Go servers, using curl 8.5.0, OpenSSL 3.0.13, `dash` and `bash`. **Nothing has been tested on old systems yet,** which is where it matters most. Stated identity, sessions, naming policies and public channels have not been tested at all.
 
 | Test | Result |
 |---|---|

@@ -4,3 +4,7 @@
 
 # Secrets, as the README has you make them
 *.curlrc
+
+# Private keys and what goes with them
+*.key
+/ca/

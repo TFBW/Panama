@@ -3,9 +3,11 @@ package apply
 import (
 	"bytes"
 	"context"
+	"crypto/x509/pkix"
 	"log/slog"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,13 +15,18 @@ import (
 	"github.com/TFBW/Panama/internal/api"
 	"github.com/TFBW/Panama/internal/catalogue"
 	"github.com/TFBW/Panama/internal/catalogue/memory"
+	"github.com/TFBW/Panama/internal/certs"
+	"github.com/TFBW/Panama/internal/certs/certstest"
 	"github.com/TFBW/Panama/internal/client"
 	"github.com/TFBW/Panama/internal/content/memstore"
 	"github.com/TFBW/Panama/internal/core"
 	"github.com/TFBW/Panama/internal/model"
 )
 
-var ctx = context.Background()
+var (
+	ctx = context.Background()
+	url string // of the latest server
+)
 
 func setup(t *testing.T) (*client.Client, catalogue.Catalogue) {
 	cat := memory.New()
@@ -38,9 +45,32 @@ func setup(t *testing.T) (*client.Client, catalogue.Catalogue) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer((&api.Server{Storage: s, Log: slog.New(slog.DiscardHandler)}).Handler(api.Management))
+	ca := filepath.Join(t.TempDir(), "ca.crt")
+	corp := certstest.New(t, pkix.Name{CommonName: "corp"}, certstest.NewKey(t), nil, certstest.CA)
+	if err := os.WriteFile(ca, []byte(corp.PEM()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files := &certs.Files{}
+	if err := files.AddAuthority("corp", ca, ""); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer((&api.Server{Storage: s, Log: slog.New(slog.DiscardHandler), Authorities: files.Authorities()}).Handler(api.Management, api.NoCertificates))
 	t.Cleanup(server.Close)
-	return &client.Client{URL: server.URL, User: boss.String(), Secret: secret}, cat
+	url = server.URL
+	return connect(t, url, secret), cat
+}
+
+// connect makes a client that says it is the administrator.
+func connect(t *testing.T, url, secret string) *client.Client {
+	path := filepath.Join(t.TempDir(), "x.curlrc")
+	if err := os.WriteFile(path, []byte(client.CurlConfig("it/boss", secret)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.New(url, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 func example(t *testing.T) string {
@@ -164,24 +194,49 @@ func TestRefusedByServer(t *testing.T) {
 	apply("groups:\n  a:\n    colour: red", `"colour" is not something`)
 	apply("groups:\n  a:\n    title: 7", "title cannot be a number")
 	apply("groups:\n  a:\n    channels:\n      c:\n        team: x", "purpose is required")
-	c.Secret = "wrong"
+	c = connect(t, url, "wrong")
 	apply("groups: {a: {}}", "wrong secret")
 }
 
-func TestReadIdentity(t *testing.T) {
-	path := t.TempDir() + "/x"
+func TestApplyCertificates(t *testing.T) {
+	c, cat := setup(t)
+	key := certstest.NewKey(t)
+	pinned := func() string {
+		text := certstest.New(t, pkix.Name{CommonName: "x"}, key, nil).PEM()
+		return "            " + strings.ReplaceAll(strings.TrimSpace(text), "\n", "\n            ")
+	}
+	file := `
+groups:
+  a:
+    accounts:
+      one:
+        kind: system
+        certificates:
+        - {title: by subject, ca: corp, subject: "CN=one, O=a"}
+        - {title: by name, ca: corp, dns_name: One.example}
+        - title: pinned
+          certificate: |
+`
+	run(t, c, file+pinned(), true, Result{Created: 5, Unlisted: 1})
+	run(t, c, file+pinned(), false, Result{Created: 5, Unlisted: 1})
+	run(t, c, file+pinned(), false, Result{Unchanged: 5, Unlisted: 1}) // even though it was renewed
+	ks, err := cat.ListCredentials(ctx, model.AccountRef{Group: "a", Account: "one"})
+	if err != nil || len(ks) != 3 || ks[0].Certificate.Subject != "CN=one,O=a" || ks[1].Certificate.DNSName != "one.example" || ks[2].Certificate.Pinned == nil {
+		t.Errorf("credentials are %+v, %v", ks, err)
+	}
+	out := run(t, c, "groups: {a: {accounts: {one: {}}}}", false, Result{Unchanged: 2, Unlisted: 4})
+	if !strings.Contains(out, `not in the file: certificate "by name" of account a/one`) {
+		t.Errorf("it says %s", out)
+	}
 	for text, want := range map[string]string{
-		client.CurlConfig("a/b", "panama_X"):          "a/b panama_X",
-		"# mine\nsilent\nuser: \"a/b:c\"\ncacert = x": "a/b c",
-		"user = a/b:c": " ",
-		"":             " ",
+		"groups: {a: {accounts: {one: {certificates: {x: y}}}}}":                                                      "must be a list",
+		"groups: {a: {accounts: {one: {certificates: [x]}}}}":                                                         "names and values",
+		"groups: {a: {accounts: {one: {certificates: [{type: secret}]}}}}":                                            "do not give a type",
+		"groups: {a: {accounts: {one: {certificates: [{title: t, ca: x, subject: CN=y}]}}}}":                          `no CA called "x"`,
+		"groups: {a: {accounts: {two: {kind: system, certificates: [{title: t, ca: corp, dns_name: one.example}]}}}}": "already",
 	} {
-		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		user, secret, err := client.ReadIdentity(path)
-		if user+" "+secret != want || (err == nil) != (want != " ") {
-			t.Errorf("%q: %q %q %v", text, user, secret, err)
+		if _, err := Apply(ctx, c, strings.NewReader(text), false, new(bytes.Buffer)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want something about %q", text, err, want)
 		}
 	}
 }

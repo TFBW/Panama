@@ -3,7 +3,6 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -173,65 +172,6 @@ func (c *Catalogue) Roles(ctx context.Context, r model.AccountRef) ([]catalogue.
 		FROM subscription_accounts x JOIN subscriptions s ON s.id = x.subscription_id JOIN channels c ON c.id = s.channel_id JOIN groups g ON g.id = c.group_id
 		WHERE x.account_id = ?1
 		ORDER BY 1, 2`, id)
-}
-
-// Secrets
-
-func (c *Catalogue) CreateSecret(ctx context.Context, s catalogue.Secret) error {
-	return c.change(ctx, func(tx *sql.Tx) error {
-		account, err := findAccount(ctx, tx, s.Account)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO secrets (id, account_id, title, hash, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)",
-			s.ID, account, s.Title, s.Hash[:], s.Created.At.UnixMilli(), s.Created.By)
-		return err
-	})
-}
-
-func (c *Catalogue) ListSecrets(ctx context.Context, r model.AccountRef) ([]catalogue.Secret, error) {
-	account, err := findAccount(ctx, c.read, r)
-	if err != nil {
-		return nil, err
-	}
-	return collect(ctx, c.read, func(rows *sql.Rows) (catalogue.Secret, error) {
-		s := catalogue.Secret{Account: r}
-		var hash []byte
-		var at int64
-		err := rows.Scan(&s.ID, &s.Title, &hash, &at, &s.Created.By)
-		copy(s.Hash[:], hash)
-		s.Created.At = time.UnixMilli(at)
-		return s, err
-	}, "SELECT id, title, hash, created_at, created_by FROM secrets WHERE account_id = ? ORDER BY created_at, id", account)
-}
-
-func (c *Catalogue) RevokeSecret(ctx context.Context, r model.AccountRef, id string) error {
-	return c.change(ctx, func(tx *sql.Tx) error {
-		account, err := findAccount(ctx, tx, r)
-		if err != nil {
-			return err
-		}
-		res, err := tx.ExecContext(ctx, "DELETE FROM secrets WHERE account_id = ? AND id = ?", account, id)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil {
-			return err
-		} else if n == 0 {
-			return fmt.Errorf("%w: secret %s", model.ErrNotFound, id)
-		}
-		return nil
-	})
-}
-
-func (c *Catalogue) Authenticate(ctx context.Context, r model.AccountRef, hash [32]byte) (catalogue.Account, error) {
-	a, err := one(ctx, c.read, "", scanAccount, selectAccount+`
-		WHERE g.name = ? AND a.name = ? AND a.disabled = 0 AND EXISTS (SELECT 1 FROM secrets WHERE account_id = a.id AND hash = ?)`,
-		r.Group, r.Account, hash[:])
-	if errors.Is(err, model.ErrNotFound) {
-		err = model.ErrBadSecret
-	}
-	return a, err
 }
 
 func (c *Catalogue) IsPublisher(ctx context.Context, a model.AccountRef) (ok bool, err error) {

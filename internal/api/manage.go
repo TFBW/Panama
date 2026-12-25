@@ -9,12 +9,14 @@ import (
 	"maps"
 	"mime"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/TFBW/Panama/internal/catalogue"
+	"github.com/TFBW/Panama/internal/certs"
 	"github.com/TFBW/Panama/internal/model"
 )
 
@@ -54,11 +56,11 @@ type kind[R, I any] struct {
 	version func(*R) *int64
 }
 
-type accountHandler func(w http.ResponseWriter, r *http.Request, by catalogue.Account) error
+type accountHandler func(w http.ResponseWriter, r *http.Request, by caller) error
 
 // administrator limits a handler to administrators.
 func administrator(h accountHandler) accountHandler {
-	return func(w http.ResponseWriter, r *http.Request, by catalogue.Account) error {
+	return func(w http.ResponseWriter, r *http.Request, by caller) error {
 		if !by.Administrator {
 			return fmt.Errorf("%w: only an administrator can do this", model.ErrForbidden)
 		}
@@ -84,7 +86,7 @@ func register[R, I any](s *Server, k kind[R, I], lists registrar, list string, i
 		s.json(w, status, k.show(record))
 	}
 
-	lists("GET "+list, reader(func(w http.ResponseWriter, r *http.Request, _ catalogue.Account) error {
+	lists("GET "+list, reader(func(w http.ResponseWriter, r *http.Request, _ caller) error {
 		page := catalogue.Page{After: r.URL.Query().Get("after"), Limit: defaultLimit}
 		if l := r.URL.Query().Get("limit"); l != "" {
 			n, err := strconv.Atoi(l)
@@ -114,7 +116,7 @@ func register[R, I any](s *Server, k kind[R, I], lists registrar, list string, i
 		return nil
 	}))
 
-	lists("POST "+list, administrator(func(w http.ResponseWriter, r *http.Request, by catalogue.Account) error {
+	lists("POST "+list, administrator(func(w http.ResponseWriter, r *http.Request, by caller) error {
 		fields, err := readObject(w, r, "application/json")
 		if err != nil {
 			return err
@@ -139,7 +141,7 @@ func register[R, I any](s *Server, k kind[R, I], lists registrar, list string, i
 		return nil
 	}))
 
-	items("GET "+item, reader(func(w http.ResponseWriter, r *http.Request, _ catalogue.Account) error {
+	items("GET "+item, reader(func(w http.ResponseWriter, r *http.Request, _ caller) error {
 		record, err := k.get(r.Context(), r, r.PathValue(last))
 		if err != nil {
 			return err
@@ -148,7 +150,7 @@ func register[R, I any](s *Server, k kind[R, I], lists registrar, list string, i
 		return nil
 	}))
 
-	items("PATCH "+item, administrator(func(w http.ResponseWriter, r *http.Request, _ catalogue.Account) error {
+	items("PATCH "+item, administrator(func(w http.ResponseWriter, r *http.Request, _ caller) error {
 		match := r.Header.Get("If-Match")
 		if match == "" {
 			return errNoVersion
@@ -515,40 +517,85 @@ func (s *Server) subscriptions() kind[catalogue.Subscription, subscriptionInput]
 
 // Credentials
 
-type credentialJSON struct {
-	ID    string `json:"id"`
-	Type  string `json:"type"`
-	Title string `json:"title"`
-	createdJSON
-}
-
 type credentialInput struct {
-	Type  string `json:"type"`
-	Title string `json:"title"`
+	Type        string `json:"type"`
+	Title       string `json:"title"`
+	Certificate string `json:"certificate"` // PEM
+	CA          string `json:"ca"`
+	Subject     string `json:"subject"`
+	DNSName     string `json:"dns_name"`
 }
 
-func myself(_ *http.Request, by catalogue.Account) model.AccountRef { return by.AccountRef }
+// showCredential describes a credential, leaving out whatever does not apply.
+func showCredential(k catalogue.Credential) map[string]any {
+	out := map[string]any{"id": k.ID, "type": "secret", "title": k.Title, "created": stamp(k.Created.At), "created_by": k.Created.By}
+	if c := k.Certificate; c != nil {
+		out["type"] = "certificate"
+		out["certificate_expires"] = stampOrNull(c.Expires)
+		if c.Pinned != nil {
+			out["certificate"] = certs.EncodePEM(c.Pinned)
+		}
+		for name, v := range map[string]string{"ca": c.CA, "subject": c.Subject, "dns_name": c.DNSName} {
+			if v != "" {
+				out[name] = v
+			}
+		}
+	}
+	return out
+}
 
-func accountInPath(r *http.Request, _ catalogue.Account) model.AccountRef {
+// certificate turns a client's description of a certificate into a record.
+func (s *Server) certificate(in credentialInput) (*catalogue.Certificate, error) {
+	c := &catalogue.Certificate{CA: in.CA}
+	if in.Certificate != "" {
+		parsed, err := certs.ParsePinned(in.Certificate, s.Storage.Now())
+		if err != nil {
+			return nil, model.InvalidField("certificate", "%v", err)
+		}
+		c.Pinned, c.KeyHash, c.Expires = parsed.Raw, certs.KeyHash(parsed), parsed.NotAfter
+	}
+	if in.CA != "" && !s.Authorities.Known(in.CA) {
+		return nil, model.InvalidField("ca", "there is no CA called %q among client_cas in the server's configuration", in.CA)
+	}
+	if in.Subject != "" {
+		var err error
+		if c.Subject, err = certs.ParseSubject(in.Subject); err != nil {
+			return nil, model.InvalidField("subject", "%v", err)
+		}
+	}
+	if in.DNSName != "" {
+		c.DNSName = strings.ToLower(in.DNSName)
+		if !dnsName.MatchString(c.DNSName) {
+			return nil, model.InvalidField("dns_name", "%q is not a DNS name in full, without wildcards", in.DNSName)
+		}
+	}
+	return c, nil
+}
+
+var dnsName = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]*[a-z0-9])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9])?)*$`)
+
+func myself(_ *http.Request, by caller) model.AccountRef { return by.AccountRef }
+
+func accountInPath(r *http.Request, _ caller) model.AccountRef {
 	return model.AccountRef{Group: r.PathValue("group"), Account: r.PathValue("account")}
 }
 
 // credentials adds the handlers for the credentials of the account that whose
 // returns.
-func (s *Server) credentials(add registrar, path string, limit func(accountHandler) accountHandler, whose func(*http.Request, catalogue.Account) model.AccountRef) {
-	add("GET "+path, limit(func(w http.ResponseWriter, r *http.Request, by catalogue.Account) error {
-		secrets, err := s.Storage.Catalogue.ListSecrets(r.Context(), whose(r, by))
+func (s *Server) credentials(add registrar, path string, limit func(accountHandler) accountHandler, whose func(*http.Request, caller) model.AccountRef) {
+	add("GET "+path, limit(func(w http.ResponseWriter, r *http.Request, by caller) error {
+		credentials, err := s.Storage.Catalogue.ListCredentials(r.Context(), whose(r, by))
 		if err != nil {
 			return err
 		}
-		out := []credentialJSON{}
-		for _, c := range secrets {
-			out = append(out, credentialJSON{c.ID, "secret", c.Title, origin(c.Created)})
+		out := []any{}
+		for _, c := range credentials {
+			out = append(out, showCredential(c))
 		}
 		s.json(w, http.StatusOK, out)
 		return nil
 	}))
-	add("POST "+path, limit(func(w http.ResponseWriter, r *http.Request, by catalogue.Account) error {
+	add("POST "+path, limit(func(w http.ResponseWriter, r *http.Request, by caller) error {
 		fields, err := readObject(w, r, "application/json")
 		if err != nil {
 			return err
@@ -557,24 +604,44 @@ func (s *Server) credentials(add registrar, path string, limit func(accountHandl
 		if err != nil {
 			return err
 		}
-		if in.Type != "secret" {
-			return model.InvalidField("type", `type must be "secret"; certificates are not supported yet`)
+		if in.Type != "secret" && in.Type != "certificate" {
+			return model.InvalidField("type", `type must be "secret" or "certificate"`)
 		}
 		if strings.TrimSpace(in.Title) == "" {
 			return model.InvalidField("title", "title is required, so that you know which one to revoke")
 		}
-		c, secret, err := s.Storage.NewSecret(r.Context(), whose(r, by), in.Title, by.String())
+		if in.Type == "secret" {
+			if in.Certificate+in.CA+in.Subject+in.DNSName != "" {
+				return model.InvalidField("type", "a secret has nothing to do with certificates")
+			}
+			c, secret, err := s.Storage.NewSecret(r.Context(), whose(r, by), in.Title, by.String())
+			if err != nil {
+				return err
+			}
+			out := showCredential(c)
+			out["secret"] = secret
+			s.json(w, http.StatusCreated, out)
+			return nil
+		}
+
+		// Certificates are not secret. Whoever could register one that is not
+		// their own would receive what its owner sends.
+		if !by.Administrator {
+			return fmt.Errorf("%w: only an administrator can register a certificate", model.ErrForbidden)
+		}
+		c, err := s.certificate(in)
 		if err != nil {
 			return err
 		}
-		s.json(w, http.StatusCreated, struct {
-			credentialJSON
-			Secret string `json:"secret"`
-		}{credentialJSON{c.ID, "secret", c.Title, origin(c.Created)}, secret})
+		k, err := s.Storage.AddCertificate(r.Context(), whose(r, by), in.Title, by.String(), c)
+		if err != nil {
+			return err
+		}
+		s.json(w, http.StatusCreated, showCredential(k))
 		return nil
 	}))
-	add("DELETE "+path+"/{credential}", limit(func(w http.ResponseWriter, r *http.Request, by catalogue.Account) error {
-		if err := s.Storage.Catalogue.RevokeSecret(r.Context(), whose(r, by), r.PathValue("credential")); err != nil {
+	add("DELETE "+path+"/{credential}", limit(func(w http.ResponseWriter, r *http.Request, by caller) error {
+		if err := s.Storage.Catalogue.RevokeCredential(r.Context(), whose(r, by), r.PathValue("credential")); err != nil {
 			return err
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -582,7 +649,7 @@ func (s *Server) credentials(add registrar, path string, limit func(accountHandl
 	}))
 }
 
-func (s *Server) whoAmI(w http.ResponseWriter, r *http.Request, by catalogue.Account) error {
+func (s *Server) whoAmI(w http.ResponseWriter, r *http.Request, by caller) error {
 	roles, err := s.Storage.Catalogue.Roles(r.Context(), by.AccountRef)
 	if err != nil {
 		return err
@@ -597,7 +664,7 @@ func (s *Server) whoAmI(w http.ResponseWriter, r *http.Request, by catalogue.Acc
 		Method        string         `json:"method"`
 		Administrator bool           `json:"administrator"`
 		Roles         []role         `json:"roles"`
-	}{by.String(), by.Kind, "basic", by.Administrator, []role{}}
+	}{by.String(), by.Kind, by.method, by.Administrator, []role{}}
 	for _, r := range roles {
 		out.Roles = append(out.Roles, role(r))
 	}

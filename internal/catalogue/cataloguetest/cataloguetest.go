@@ -105,6 +105,8 @@ func Run(t *testing.T, open func(t *testing.T) catalogue.Catalogue) {
 		{"Updates", updates},
 		{"Roles", roles},
 		{"SecretList", secretList},
+		{"Certificates", certificates},
+		{"CertificateNews", certificateNews},
 		{"Disabled", disabled},
 		{"Backlog", backlog},
 		{"Queue", queue},
@@ -755,7 +757,7 @@ func concurrentStaging(t *testing.T, c catalogue.Catalogue) {
 func secrets(t *testing.T, c catalogue.Catalogue) {
 	h1, h2, wrong := [32]byte{1}, [32]byte{2}, [32]byte{3}
 	for i, h := range [][32]byte{h1, h2} { // two at once, so one can replace the other
-		want(t, "create", c.CreateSecret(ctx, catalogue.Secret{Account: site1, ID: fmt.Sprint(i), Hash: h, Created: by}), nil)
+		want(t, "create", c.CreateCredential(ctx, catalogue.Credential{Account: site1, ID: fmt.Sprint(i), Hash: h, Created: by}), nil)
 		want(t, "its own secret", authenticate(c, site1, h), nil)
 	}
 	want(t, "the first still works", authenticate(c, site1, h1), nil)
@@ -763,7 +765,7 @@ func secrets(t *testing.T, c catalogue.Catalogue) {
 	want(t, "someone else's secret", authenticate(c, site2, h1), model.ErrBadSecret)
 	want(t, "no such account", authenticate(c, account("isp/nobody"), h1), model.ErrBadSecret)
 	want(t, "same name in another group", authenticate(c, account("billing/site1"), h1), model.ErrBadSecret)
-	want(t, "for no such account", c.CreateSecret(ctx, catalogue.Secret{Account: account("isp/nobody"), ID: "x", Created: by}), model.ErrNotFound)
+	want(t, "for no such account", c.CreateCredential(ctx, catalogue.Credential{Account: account("isp/nobody"), ID: "x", Created: by}), model.ErrNotFound)
 }
 
 func isPublisher(t *testing.T, c catalogue.Catalogue) {

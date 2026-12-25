@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/TFBW/Panama/internal/catalogue"
+	"github.com/TFBW/Panama/internal/certs"
 	"github.com/TFBW/Panama/internal/content"
 	"github.com/TFBW/Panama/internal/core"
 	"github.com/TFBW/Panama/internal/model"
@@ -28,6 +29,10 @@ type Server struct {
 	// Trusted lists the networks from which secrets are accepted over plain
 	// HTTP. Requests from the machine itself are always trusted.
 	Trusted []netip.Prefix
+
+	// Authorities are the CAs whose certificates may identify clients. It may
+	// be nil.
+	Authorities *certs.Authorities
 
 	// IdleTimeout is how long a transfer may go without any progress.
 	IdleTimeout time.Duration
@@ -45,19 +50,34 @@ const (
 	Management             // everything
 )
 
+// Certificates says whether a port accepts them from clients.
+type Certificates int
+
+const (
+	NoCertificates Certificates = iota
+	OptionalCertificates
+	OnlyCertificates // and no secrets
+)
+
+// caller is the account that is making a request.
+type caller struct {
+	catalogue.Account
+	method string // how it was identified
+}
+
 // Handler returns the HTTP handler for a port. Section 9.3 of the
 // specification explains why there are two.
-func (s *Server) Handler(port Port) http.Handler {
+func (s *Server) Handler(port Port, certificates Certificates) http.Handler {
 	// No name begins with "~" or "-", so the paths under these four never
 	// collide. ServeMux does not know that, and refuses to hold them all.
 	self, server, group, channel := http.NewServeMux(), http.NewServeMux(), http.NewServeMux(), http.NewServeMux()
 	on := func(mux *http.ServeMux) registrar {
 		return func(pattern string, h accountHandler) {
-			mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, h) })
+			mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, certificates, h) })
 		}
 	}
 	handle := func(mux *http.ServeMux, pattern string, h func(http.ResponseWriter, *http.Request, model.AccountRef) error) {
-		on(mux)(pattern, func(w http.ResponseWriter, r *http.Request, by catalogue.Account) error {
+		on(mux)(pattern, func(w http.ResponseWriter, r *http.Request, by caller) error {
 			return h(w, r, by.AccountRef)
 		})
 	}
@@ -131,17 +151,17 @@ func (s *Server) Handler(port Port) http.Handler {
 	}))
 }
 
-func (s *Server) serve(w http.ResponseWriter, r *http.Request, h accountHandler) {
+func (s *Server) serve(w http.ResponseWriter, r *http.Request, certificates Certificates, h accountHandler) {
 	// If a request is refused, the server still reads what is left of a small
 	// body before replying, and must not wait for it for ever. Without a body
 	// there must be no deadline, or a long download would be cut short.
 	if r.ContentLength != 0 && s.IdleTimeout > 0 {
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(s.IdleTimeout))
 	}
-	by, err := s.identify(r)
+	by, err := s.identify(r, certificates)
 	if err == nil {
 		if l, ok := w.(*loggedWriter); ok {
-			l.account = by.String()
+			l.account, l.method = by.String(), by.method
 		}
 		err = h(w, r, by)
 	}
@@ -155,13 +175,53 @@ type errIdentity struct{ code, message string }
 
 func (e *errIdentity) Error() string { return e.message }
 
-// identify works out which account is making a request.
-func (s *Server) identify(r *http.Request) (catalogue.Account, error) {
-	var none catalogue.Account
-	user, secret, ok := r.BasicAuth()
-	if !ok {
-		return none, &errIdentity{"identity_missing", "say who you are, with Basic authentication"}
+// identify works out which account is making a request. A secret comes with the
+// request, and a certificate only with the connection, so if there are both it
+// is the secret that counts.
+func (s *Server) identify(r *http.Request, certificates Certificates) (by caller, err error) {
+	user, secret, basic := r.BasicAuth()
+	presented := certificates != NoCertificates && r.TLS != nil && len(r.TLS.PeerCertificates) > 0
+	switch {
+	case certificates == OnlyCertificates && (basic || !presented):
+		return by, &errIdentity{"certificate_required", "this port accepts only client certificates as proof of who you are"}
+	case basic:
+		by.method = "basic"
+		by.Account, err = s.checkSecret(r, user, secret)
+	case presented:
+		by.method = "certificate"
+		by.Account, err = s.checkCertificate(r)
+	case certificates == OptionalCertificates:
+		err = &errIdentity{"identity_missing", "say who you are, with Basic authentication or a client certificate"}
+	default:
+		err = &errIdentity{"identity_missing", "say who you are, with Basic authentication"}
 	}
+	if err != nil {
+		return caller{}, err
+	}
+	return by, nil
+}
+
+func (s *Server) checkCertificate(r *http.Request) (catalogue.Account, error) {
+	p, err := s.Authorities.Judge(r.TLS.PeerCertificates, s.Storage.Now())
+	if err != nil {
+		return catalogue.Account{}, err
+	}
+	a, err := s.Storage.Catalogue.AuthenticateCertificate(r.Context(), p)
+	switch {
+	case errors.Is(err, model.ErrAmbiguousCertificate):
+		return a, &errIdentity{"certificate_unknown", fmt.Sprintf("certificate \"%s\" is registered to more than one account, by its different names", p.Subject)}
+	case !errors.Is(err, model.ErrUnknownCertificate):
+		return a, err
+	case len(p.CAs) > 0:
+		return a, &errIdentity{"certificate_unknown", fmt.Sprintf("certificate \"%s\", from CA %s, is not registered to any account that can sign in", p.Subject, strings.Join(p.CAs, " and "))}
+	case p.Problem != "":
+		return a, &errIdentity{"certificate_unknown", fmt.Sprintf("certificate \"%s\" cannot be accepted: %s", p.Subject, p.Problem)}
+	}
+	return a, &errIdentity{"certificate_unknown", fmt.Sprintf("certificate \"%s\" is not from a CA that this server accepts, and is not registered itself", p.Subject)}
+}
+
+func (s *Server) checkSecret(r *http.Request, user, secret string) (catalogue.Account, error) {
+	var none catalogue.Account
 	if r.TLS == nil && !s.trusts(r.RemoteAddr) {
 		return none, &errIdentity{"insecure_connection", "secrets are not accepted over plain HTTP from your network; use HTTPS, and replace this secret, because it may have been seen"}
 	}
@@ -170,11 +230,11 @@ func (s *Server) identify(r *http.Request) (catalogue.Account, error) {
 	if err != nil {
 		return none, bad
 	}
-	by, err := s.Storage.Authenticate(r.Context(), ref, secret)
+	a, err := s.Storage.Authenticate(r.Context(), ref, secret)
 	if errors.Is(err, model.ErrBadSecret) {
 		return none, bad
 	}
-	return by, err
+	return a, err
 }
 
 func (s *Server) trusts(remote string) bool {
@@ -211,9 +271,13 @@ func explain(err error) (int, problem) {
 	var bad *badRequest
 	var offset *content.OffsetError
 	var field *model.FieldError
+	var certificate *certs.Refusal
 	switch {
 	case errors.As(err, &identity):
 		p.Code = identity.code
+		return http.StatusUnauthorized, p
+	case errors.As(err, &certificate):
+		p.Code = certificate.Code
 		return http.StatusUnauthorized, p
 	case errors.As(err, &bad):
 		p.Code, p.Field = "bad_request", bad.field
@@ -280,7 +344,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		}
 		s.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 	}
-	if status == http.StatusUnauthorized {
+	if status == http.StatusUnauthorized && p.Code != "certificate_required" {
 		w.Header().Set("WWW-Authenticate", `Basic realm="Panama"`)
 	}
 	s.reply(w, r, status, p.Message+"\n", p)

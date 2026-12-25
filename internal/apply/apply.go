@@ -2,12 +2,15 @@ package apply
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
 
+	"github.com/TFBW/Panama/internal/certs"
 	"github.com/TFBW/Panama/internal/client"
 )
 
@@ -55,6 +58,9 @@ func (a *applier) run(groups []record) error {
 			if err := a.record("account", g.name+"/"+r.name, admin+"/accounts", admin+"/accounts/"+r.name, r); err != nil {
 				return err
 			}
+			if err := a.credentials(g.name+"/"+r.name, admin+"/accounts/"+r.name, r.certificates); err != nil {
+				return err
+			}
 		}
 	}
 	for _, g := range groups {
@@ -99,12 +105,6 @@ func (a *applier) run(groups []record) error {
 // record creates or changes one record.
 func (a *applier) record(kind, name, list, item string, r record) error {
 	wrap := func(err error) error { return fmt.Errorf("line %d: %s %s: %w", r.line, kind, name, err) }
-	verb := func(did string) string {
-		if a.dry {
-			return "would have " + did
-		}
-		return did
-	}
 
 	var current map[string]any
 	etag, err := a.Do(a.ctx, "GET", item, "", nil, &current)
@@ -118,7 +118,7 @@ func (a *applier) record(kind, name, list, item string, r record) error {
 				return wrap(err)
 			}
 		}
-		fmt.Fprintf(a.out, "%s %s %s\n", verb("created"), kind, name)
+		fmt.Fprintf(a.out, "%s %s %s\n", a.verb("created"), kind, name)
 		return nil
 	} else if err != nil {
 		return wrap(err)
@@ -140,8 +140,70 @@ func (a *applier) record(kind, name, list, item string, r record) error {
 			return wrap(err)
 		}
 	}
-	fmt.Fprintf(a.out, "%s %s %s: %s\n", verb("changed"), kind, name, strings.Join(sorted(patch), ", "))
+	fmt.Fprintf(a.out, "%s %s %s: %s\n", a.verb("changed"), kind, name, strings.Join(sorted(patch), ", "))
 	return nil
+}
+
+// credentials registers an account's certificates. They cannot be changed, so
+// they are recognised by what they are for, and not by their titles. Secrets
+// have no place in a file, and are not mentioned.
+func (a *applier) credentials(account, path string, listed []certificate) error {
+	var have []map[string]any
+	if !a.absent[path] {
+		if _, err := a.Do(a.ctx, "GET", path+"/credentials", "", nil, &have); err != nil {
+			return err
+		}
+	}
+	have = slices.DeleteFunc(have, func(k map[string]any) bool { return k["type"] != "certificate" })
+	for _, k := range listed {
+		what := fmt.Sprintf("certificate %q of account %s", text(k.fields["title"]), account)
+		if i := slices.IndexFunc(have, func(h map[string]any) bool { return identity(h) == identity(k.fields) }); i >= 0 {
+			have = slices.Delete(have, i, i+1)
+			a.Unchanged++
+			continue
+		}
+		if !a.dry {
+			k.fields["type"] = "certificate"
+			if _, err := a.Do(a.ctx, "POST", path+"/credentials", "", k.fields, nil); err != nil {
+				return fmt.Errorf("line %d: %s: %w", k.line, what, err)
+			}
+		}
+		a.Created++
+		fmt.Fprintf(a.out, "%s %s\n", a.verb("created"), what)
+	}
+	for _, h := range have {
+		a.Unlisted++
+		fmt.Fprintf(a.out, "not in the file: certificate %q of account %s\n", text(h["title"]), account)
+	}
+	return nil
+}
+
+func text(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+// identity is what a certificate is recognised by, in a form that is the same
+// however it was written. Anything unacceptable is left for the server to refuse.
+func identity(k map[string]any) [4]string {
+	id := [4]string{text(k["certificate"]), text(k["ca"]), text(k["subject"]), strings.ToLower(text(k["dns_name"]))}
+	if p, _ := pem.Decode([]byte(id[0])); p != nil {
+		// The server knows it by its key, which it may keep when it is renewed.
+		if c, err := x509.ParseCertificate(p.Bytes); err == nil {
+			id[0] = fmt.Sprintf("%x", certs.KeyHash(c))
+		}
+	}
+	if s, err := certs.ParseSubject(id[2]); err == nil {
+		id[2] = s
+	}
+	return id
+}
+
+func (a *applier) verb(did string) string {
+	if a.dry {
+		return "would have " + did
+	}
+	return did
 }
 
 // equal compares a field's value on the server with that in the file.

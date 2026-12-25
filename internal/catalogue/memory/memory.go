@@ -73,7 +73,8 @@ type Catalogue struct {
 	mu            sync.Mutex
 	groups        map[string]*catalogue.Group
 	accounts      map[model.AccountRef]*catalogue.Account
-	secrets       []catalogue.Secret
+	credentials   []catalogue.Credential
+	news          map[string]time.Time // when each certificate's expiry was recorded
 	channels      map[model.ChannelRef]*catalogue.Channel
 	publishers    map[model.PublisherRef]*catalogue.Publisher
 	subscriptions map[model.SubscriptionRef]*subscription
@@ -91,6 +92,7 @@ func New() *Catalogue {
 	return &Catalogue{
 		groups:        map[string]*catalogue.Group{},
 		accounts:      map[model.AccountRef]*catalogue.Account{},
+		news:          map[string]time.Time{},
 		channels:      map[model.ChannelRef]*catalogue.Channel{},
 		publishers:    map[model.PublisherRef]*catalogue.Publisher{},
 		subscriptions: map[model.SubscriptionRef]*subscription{},

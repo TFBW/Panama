@@ -20,6 +20,14 @@ type record struct {
 	line   int
 	fields map[string]any
 	inside map[string][]record
+
+	certificates []certificate // of an account
+}
+
+// certificate is one of those that can identify an account.
+type certificate struct {
+	line   int
+	fields map[string]any
 }
 
 // sections says what each kind of thing can contain.
@@ -77,6 +85,10 @@ func parseRecords(section string, n *yaml.Node) (out []record, err error) {
 			switch key := f.key.Value; {
 			case key == "name":
 				return nil, fmt.Errorf("line %d: the name is already given, as %q", f.key.Line, r.name)
+			case section == "accounts" && key == "certificates":
+				if r.certificates, err = parseCertificates(f.value); err != nil {
+					return nil, err
+				}
 			case slices.Contains(sections[section], key):
 				if r.inside[key], err = parseRecords(key, f.value); err != nil {
 					return nil, err
@@ -88,6 +100,35 @@ func parseRecords(section string, n *yaml.Node) (out []record, err error) {
 			}
 		}
 		out = append(out, r)
+	}
+	return out, nil
+}
+
+func parseCertificates(n *yaml.Node) (out []certificate, err error) {
+	if n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	if n.Kind == yaml.ScalarNode && n.Tag == "!!null" {
+		return nil, nil
+	}
+	if n.Kind != yaml.SequenceNode {
+		return nil, fmt.Errorf("line %d: certificates must be a list", n.Line)
+	}
+	for _, c := range n.Content {
+		es, err := entries(c, "a certificate")
+		if err != nil {
+			return nil, err
+		}
+		k := certificate{line: c.Line, fields: map[string]any{}}
+		for _, e := range es {
+			if k.fields[e.key.Value], err = value(e.value, 0); err != nil {
+				return nil, err
+			}
+		}
+		if _, ok := k.fields["type"]; ok {
+			return nil, fmt.Errorf("line %d: these are all certificates, so do not give a type", c.Line)
+		}
+		out = append(out, k)
 	}
 	return out, nil
 }

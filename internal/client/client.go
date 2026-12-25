@@ -3,7 +3,10 @@ package client
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,9 +20,10 @@ import (
 
 // Client makes requests as one account.
 type Client struct {
-	URL    string // such as http://127.0.0.1:8481
-	User   string // {group}/{account}
-	Secret string
+	url    string // such as http://127.0.0.1:8481
+	user   string // {group}/{account}, or empty if a certificate says who we are
+	secret string
+	http   *http.Client
 }
 
 // Error is a refusal by the server.
@@ -37,26 +41,98 @@ func NotFound(err error) bool {
 	return errors.As(err, &e) && e.Status == http.StatusNotFound
 }
 
-var userLine = regexp.MustCompile(`(?m)^\s*user\s*[=:\s]\s*"([^":]+):([^"]+)"\s*$`)
-
 // CurlConfig is the text of a curl configuration file that says who to be.
 func CurlConfig(user, secret string) string { return fmt.Sprintf("user = \"%s:%s\"\n", user, secret) }
 
-// ReadIdentity takes the account and secret from a curl configuration file, as
-// used by client/panama.sh. It ignores everything else in the file.
-func ReadIdentity(path string) (user, secret string, err error) {
+// New makes a client for the management port at a URL. It takes who to be, and
+// which CA to trust, from a curl configuration file, as client/panama.sh does.
+// That is the options user, cert, key and cacert. It ignores all others.
+func New(url, path string) (*Client, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
-	m := userLine.FindSubmatch(b)
-	if m == nil {
-		return "", "", fmt.Errorf(`%s has no line like: user = "group/account:secret"`, path)
+	options, err := parseCurlConfig(string(b))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return string(m[1]), string(m[2]), nil
+	c := &Client{url: strings.TrimSuffix(url, "/")}
+	conf := &tls.Config{}
+	if user := options["user"]; user != "" {
+		var ok bool
+		if c.user, c.secret, ok = strings.Cut(user, ":"); !ok {
+			return nil, fmt.Errorf("%s: user must be in the form group/account:secret", path)
+		}
+	} else if cert := options["cert"]; cert != "" {
+		pair, err := tls.LoadX509KeyPair(cert, cmp.Or(options["key"], cert))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		conf.Certificates = []tls.Certificate{pair}
+	} else {
+		return nil, fmt.Errorf(`%s does not say who you are; it needs a line like: user = "group/account:secret"`, path)
+	}
+	if ca := options["cacert"]; ca != "" {
+		b, err := os.ReadFile(ca)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		conf.RootCAs = x509.NewCertPool()
+		if !conf.RootCAs.AppendCertsFromPEM(b) {
+			return nil, fmt.Errorf("%s: %s has no certificate", path, ca)
+		}
+	}
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.TLSClientConfig = conf
+	c.http = &http.Client{Timeout: time.Minute, Transport: t}
+	return c, nil
 }
 
-var httpClient = &http.Client{Timeout: time.Minute}
+var curlLine = regexp.MustCompile(`^\s*(?:--?)?([A-Za-z][A-Za-z0-9.-]*)(?:\s*[=:]\s*|\s+|$)(.*)$`)
+
+// parseCurlConfig reads a curl configuration file. The last of several lines for
+// the same option is the one that counts, as it is for curl.
+func parseCurlConfig(text string) (map[string]string, error) {
+	short := map[string]string{"u": "user", "E": "cert"}
+	out := map[string]string{}
+	for n, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		m := curlLine.FindStringSubmatch(line)
+		if m == nil {
+			return nil, fmt.Errorf("line %d makes no sense", n+1)
+		}
+		name, value := m[1], m[2]
+		if !strings.HasPrefix(value, `"`) {
+			value, _, _ = strings.Cut(value, " ")
+		} else {
+			var b strings.Builder
+			closed := false
+			for i := 1; i < len(value) && !closed; i++ {
+				switch c := value[i]; {
+				case c == '"':
+					closed = true
+				case c == '\\' && i+1 < len(value):
+					i++
+					b.WriteByte(value[i])
+				default:
+					b.WriteByte(c)
+				}
+			}
+			if !closed {
+				return nil, fmt.Errorf("line %d has no closing quote", n+1)
+			}
+			value = b.String()
+		}
+		if long, ok := short[name]; ok {
+			name = long
+		}
+		out[name] = value
+	}
+	return out, nil
+}
 
 // Do sends in as JSON, unless it is nil, and decodes the reply into out. A
 // PATCH needs the ETag of what it changes. Do returns the ETag of the reply.
@@ -69,11 +145,13 @@ func (c *Client) Do(ctx context.Context, method, path, etag string, in, out any)
 		}
 		body = bytes.NewReader(b)
 	}
-	r, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(c.URL, "/")+path, body)
+	r, err := http.NewRequestWithContext(ctx, method, c.url+path, body)
 	if err != nil {
 		return "", err
 	}
-	r.SetBasicAuth(c.User, c.Secret)
+	if c.user != "" {
+		r.SetBasicAuth(c.user, c.secret)
+	}
 	r.Header.Set("Accept", "application/json")
 	if method == http.MethodPatch {
 		r.Header.Set("Content-Type", "application/merge-patch+json")
@@ -81,7 +159,7 @@ func (c *Client) Do(ctx context.Context, method, path, etag string, in, out any)
 	} else if in != nil {
 		r.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := httpClient.Do(r)
+	resp, err := c.http.Do(r)
 	if err != nil {
 		return "", err
 	}
@@ -91,13 +169,13 @@ func (c *Client) Do(ctx context.Context, method, path, etag string, in, out any)
 	if resp.StatusCode/100 != 2 {
 		e := &Error{Status: resp.StatusCode}
 		if d.Decode(e) != nil || e.Message == "" {
-			e.Message = fmt.Sprintf("%s answered %s; is it the management port of a Panama server?", c.URL, resp.Status)
+			e.Message = fmt.Sprintf("%s answered %s; is it the management port of a Panama server?", c.url, resp.Status)
 		}
 		return "", e
 	}
 	if out != nil {
 		if err := d.Decode(out); err != nil {
-			return "", fmt.Errorf("the reply from %s makes no sense: %w", c.URL, err)
+			return "", fmt.Errorf("the reply from %s makes no sense: %w", c.url, err)
 		}
 	}
 	return resp.Header.Get("ETag"), nil

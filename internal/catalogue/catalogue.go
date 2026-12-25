@@ -175,13 +175,65 @@ func firstError(errs ...error) error {
 	return nil
 }
 
-// Secret is what an account uses to prove who it is. Only a hash is kept.
-type Secret struct {
-	Account model.AccountRef
-	ID      string
-	Title   string
-	Hash    [32]byte
-	Created Created
+// Credential is one of the ways that an account can prove who it is: a secret,
+// or a certificate if Certificate is not nil.
+type Credential struct {
+	Account     model.AccountRef
+	ID          string
+	Title       string
+	Hash        [32]byte // of the secret, which is itself not kept
+	Certificate *Certificate
+	Created     Created
+}
+
+// Certificate says which certificates belong to an account. That is either one
+// in particular, or those that a CA issues to a subject or a DNS name. Any one
+// of these can belong to only one account.
+type Certificate struct {
+	Pinned  []byte   // the certificate itself, in DER form
+	KeyHash [32]byte // of the key in it, which is what identifies it
+
+	CA      string // the name of the CA in the server's configuration
+	Subject string // in the form that certs.ParseSubject returns
+	DNSName string // in lower case
+
+	// Expires is when the certificate most recently presented runs out. It is
+	// zero if there has been none. It can be out of date by CertificateNews.
+	Expires time.Time
+}
+
+// CertificateNews is how often to update the expiry date of a certificate. Many
+// machines may share a subject, and take turns to present different ones.
+const CertificateNews = time.Hour
+
+// Check reports whether the record is acceptable.
+func (c Credential) Check() error {
+	t := c.Certificate
+	switch {
+	case t == nil:
+		return nil
+	case t.Pinned != nil:
+		if t.CA+t.Subject+t.DNSName != "" {
+			return model.InvalidField("certificate", "give either a certificate, or a CA with a subject or DNS name")
+		}
+	case t.CA == "":
+		return model.InvalidField("ca", "give either a certificate, or a CA with a subject or DNS name")
+	case (t.Subject == "") == (t.DNSName == ""):
+		return model.InvalidField("subject", "with a CA, give either a subject or a DNS name")
+	}
+	return nil
+}
+
+// Presented is what a client's certificate says about it, once it has been
+// checked.
+type Presented struct {
+	KeyHash  [32]byte
+	CAs      []string // that issued it, among those in the configuration
+	Subject  string
+	DNSNames []string // in lower case
+	Expires  time.Time
+	At       time.Time // when it was presented
+	Problem  string    // why it is from none of the CAs, if there is more to say
 }
 
 // Shortcut says how widely to look for a file that need not be uploaded
@@ -362,18 +414,29 @@ type Catalogue interface {
 	// it collects from.
 	Roles(context.Context, model.AccountRef) ([]Role, error)
 
-	CreateSecret(context.Context, Secret) error
+	// CreateCredential fails as the other Create methods do. ErrExists means
+	// that a certificate belongs to an account already, perhaps another.
+	CreateCredential(context.Context, Credential) error
 
-	// ListSecrets lists an account's secrets, oldest first.
-	ListSecrets(context.Context, model.AccountRef) ([]Secret, error)
+	// ListCredentials lists an account's credentials, oldest first.
+	ListCredentials(context.Context, model.AccountRef) ([]Credential, error)
 
-	// RevokeSecret deletes a secret. It fails with model.ErrNotFound if the
+	// RevokeCredential deletes a credential. It fails with model.ErrNotFound if the
 	// account has none with that ID.
-	RevokeSecret(ctx context.Context, a model.AccountRef, id string) error
+	RevokeCredential(ctx context.Context, a model.AccountRef, id string) error
 
 	// Authenticate returns the account that a secret belongs to. It fails with
 	// model.ErrBadSecret if that is not a, or if the account is disabled.
 	Authenticate(ctx context.Context, a model.AccountRef, hash [32]byte) (Account, error)
+
+	// AuthenticateCertificate returns the account that a certificate belongs
+	// to, and records when it expires. One that is registered itself belongs to
+	// that account, whatever its subject.
+	//
+	// It fails with model.ErrUnknownCertificate if there is no such account, or
+	// it is disabled, and with model.ErrAmbiguousCertificate if there are
+	// several.
+	AuthenticateCertificate(context.Context, Presented) (Account, error)
 
 	// IsPublisher reports whether an account is a publisher on any channel.
 	IsPublisher(context.Context, model.AccountRef) (bool, error)
