@@ -155,6 +155,10 @@ func TestCheckContent(t *testing.T) {
 	spoil(b[:3_000_000])
 	check("cut short", 0, 2)
 	now = now.Add(every)
+	check("still cut short, which is no news", 0, 2)
+	spoil(b)
+	check("whole again", 0, 2)
+	now = now.Add(every)
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}

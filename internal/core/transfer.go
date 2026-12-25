@@ -229,8 +229,11 @@ func (s *Storage) open(ctx context.Context, p catalogue.Pending, again func() (c
 	}
 	// Otherwise it is damage, because the catalogue never refers to content that
 	// does not exist. It must not look like an ordinary "not found".
-	if _, err := s.Catalogue.Checked(ctx, now.Content, s.Now(), false); err != nil {
+	news, err := s.Catalogue.Checked(ctx, now.Content, s.Now(), false)
+	if err != nil {
 		return nil, err
+	} else if !news {
+		return nil, model.ErrDamaged // somebody else found it at the same time
 	}
 	if err := s.reportDamage(ctx, now.Content, errors.New("it is missing")); err != nil {
 		return nil, err

@@ -141,6 +141,10 @@ func (s *Server) Handler(port Port, certificates Certificates) http.Handler {
 		on(server)("GET /v1/-/administrators", administrator(s.listAdministrators))
 		on(server)("POST /v1/-/administrators", administrator(s.addAdministrator))
 		on(server)("DELETE /v1/-/administrators/{group}/{account}", administrator(s.removeAdministrator))
+		on(channel)("GET /v1/{group}/{channel}/dump", administrator(s.dumpChannel))
+		on(server)("POST /v1/-/channels/restore", administrator(s.restoreChannel))
+		on(channel)("GET /v1/{group}/{channel}/messages/{message}/content", administrator(s.readContent))
+		on(channel)("PUT /v1/{group}/{channel}/messages/{message}/content", administrator(s.supplyContent))
 		on(server)("GET /v1/-/clock", administrator(s.clockState))
 		on(server)("POST /v1/-/clock/accept", administrator(s.acceptClock))
 		on(channel)("GET /v1/{group}/{channel}/messages/{message}", s.getMessage)
@@ -353,6 +357,7 @@ func explain(err error) (int, problem) {
 		{model.ErrEnded, http.StatusConflict, "ended"},
 		{model.ErrDamaged, http.StatusServiceUnavailable, "damaged"},
 		{model.ErrSettled, http.StatusGone, "gone"},
+		{model.ErrNotKept, http.StatusGone, "gone"},
 	} {
 		if errors.Is(err, c.err) {
 			p.Code = c.code

@@ -1,8 +1,8 @@
-# Panama API description, draft 13. See docs/SPEC.md for behaviour.
+# Panama API description, draft 14. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.13
+  version: 1.0.0-draft.14
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -48,6 +48,8 @@ tags:
 - name: Groups and accounts
 - name: Observation
 - name: Server
+- name: Moving
+  description: Moving channels between servers. See docs/MOVING.md.
 paths:
   /v1/~/staging:
     get:
@@ -2716,6 +2718,184 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
       description: The events that somebody is answerable for
+  /v1/{group}/{channel}/dump:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    get:
+      operationId: dumpChannel
+      summary: Describe a channel and all that it needs, for another server
+      tags:
+      - Moving
+      x-panama-stage: 2
+      x-panama-role: administrator
+      description: 'It holds the channel, its publishers, subscriptions, notes and messages, and the groups and
+        accounts that these need. It does not hold the content of any file. It is not taken at one moment: whatever
+        is acknowledged meanwhile may be offered again by the other server. Claimed work is dumped as waiting.'
+      parameters:
+      - name: messages
+        in: query
+        description: Which messages to include. `owed` means those that some subscription has yet to finish with.
+        schema:
+          type: string
+          enum:
+          - owed
+          - all
+          - none
+          default: owed
+      - name: credentials
+        in: query
+        description: 'Include what a server needs to recognise the secrets and certificates of the accounts: hashes,
+          and never a secret itself'
+        schema:
+          type: boolean
+          default: false
+      responses:
+        '200':
+          description: The dump
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChannelDump'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/-/channels/restore:
+    post:
+      operationId: restoreChannel
+      summary: Create a channel from a dump
+      tags:
+      - Moving
+      x-panama-stage: 2
+      x-panama-role: administrator
+      description: Creates the channel, and any group or account that is not here yet. Whatever is here already
+        is left as it is, so make sure that an account of the same name belongs to the same party. Files that are
+        owed and are not here are marked as missing, and subscribers get `503` for them until somebody supplies
+        them. All of it is done, or nothing.
+      parameters:
+      - name: as
+        in: query
+        description: What to call the channel here, as `{group}/{channel}`. By default it keeps its name.
+        schema:
+          type: string
+      - name: dry_run
+        in: query
+        description: Only say what would be done
+        schema:
+          type: boolean
+          default: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChannelDump'
+      responses:
+        '200':
+          description: What it would do (with `dry_run`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Restored'
+        '201':
+          description: What it did
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Restored'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/{group}/{channel}/messages/{message}/content:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_channel'
+    - $ref: '#/components/parameters/path_message'
+    get:
+      operationId: readContent
+      summary: Read a file as an administrator
+      tags:
+      - Moving
+      x-panama-stage: 2
+      x-panama-role: administrator
+      description: This does not count as collecting it. It is recorded in the audit log. `Range` works as it does
+        for subscribers.
+      responses:
+        '200':
+          description: The content
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: Part of the content
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '416':
+          $ref: '#/components/responses/BadRange'
+        '503':
+          $ref: '#/components/responses/Damaged'
+    put:
+      operationId: supplyContent
+      summary: Supply a file that is damaged or missing
+      tags:
+      - Moving
+      x-panama-stage: 2
+      x-panama-role: administrator
+      description: The content must match the fingerprint of the message. This repairs every message with the same
+        content.
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '204':
+          description: The file is here now
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '411':
+          $ref: '#/components/responses/LengthRequired'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '507':
+          $ref: '#/components/responses/NoSpace'
   /v1/-/clock:
     get:
       operationId: getClock
@@ -3337,6 +3517,7 @@ components:
       - withdrawn_by
       - withdrawal_reason
       - content_available
+      - content_missing
       - declared_only
       - deliveries
       properties:
@@ -3373,7 +3554,12 @@ components:
           - 'null'
         content_available:
           type: boolean
-          description: False once the content was deleted, or the message was withdrawn
+          description: False once the content was deleted, or the message was withdrawn, or if the content is damaged
+            or missing
+        content_missing:
+          type: boolean
+          description: The content is still needed, but it is damaged, or it did not come with a dump. Uploading
+            or supplying it puts that right.
         declared_only:
           type: boolean
           description: The publisher quoted the fingerprint and did not upload the content
@@ -4417,6 +4603,99 @@ components:
           - 'null'
           format: date-time
           description: When Panama will accept the clock, if it goes on running and nobody says anything
+    ChannelDump:
+      type: object
+      description: Meant for a Panama server to read. A server refuses a version that it does not know, and any
+        field that it does not know.
+      required:
+      - panama_channel_dump
+      - made
+      - channel
+      - record
+      - groups
+      - accounts
+      - publishers
+      - subscriptions
+      - notes
+      - messages
+      properties:
+        panama_channel_dump:
+          type: integer
+          description: The version of the format
+          enum:
+          - 1
+        made:
+          type: object
+        channel:
+          type: string
+          description: '`{group}/{channel}`'
+        record:
+          type: object
+        groups:
+          type: array
+          items:
+            type: object
+        accounts:
+          type: array
+          items:
+            type: object
+        publishers:
+          type: array
+          items:
+            type: object
+        subscriptions:
+          type: array
+          items:
+            type: object
+        notes:
+          type: array
+          items:
+            type: object
+        messages:
+          type: array
+          items:
+            type: object
+        credentials:
+          type: array
+          items:
+            type: object
+          description: Only if asked for
+    Restored:
+      type: object
+      required:
+      - channel
+      - groups_created
+      - accounts_created
+      - accounts_existing
+      - messages
+      - messages_owed
+      - files_missing
+      - bytes_missing
+      properties:
+        channel:
+          type: string
+        groups_created:
+          type: array
+          items:
+            type: string
+        accounts_created:
+          type: array
+          items:
+            type: string
+        accounts_existing:
+          type: array
+          items:
+            type: string
+        messages:
+          type: integer
+        messages_owed:
+          type: integer
+        files_missing:
+          type: integer
+          description: Files that are owed, and that somebody must supply
+        bytes_missing:
+          type: integer
+          format: int64
   headers:
     Notice:
       description: Sent once for each channel that is `deprecated`, `closed` or `archived`. In ASCII; the channel's

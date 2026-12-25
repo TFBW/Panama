@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 20, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 21, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -263,7 +263,7 @@ Only a publisher can ask, and knowing a fingerprint does not permit download. **
 
 With any setting, repeating a completed but unpublished upload is recognised as a retry, and partial uploads can be resumed.
 
-**Integrity.** Content is checked on arrival, by the subscriber's acknowledgement, and by a background scan that rereads stored files. Deduplication makes this matter more: one damaged copy affects every message that uses it. A damaged file is not served (`503`) or counted as held, so uploading it again repairs it, whoever does so. It is still owed to whoever was waiting for it.
+**Integrity.** Content is checked on arrival, by the subscriber's acknowledgement, and by a background scan that rereads stored files. Deduplication makes this matter more: one damaged copy affects every message that uses it. A damaged file is not served (`503`) or counted as held, so uploading it again repairs it, whoever does so. It is still owed to whoever was waiting for it. A file that is missing altogether, such as after restoring a server (9.5), is treated the same.
 
 The scan reads each file every 30 days by default, at no more than 50 MB/s, starting with whichever has waited longest. At that speed it can keep up with about 130 TB. It does not look at each file as it is served: the subscriber's own check does that.
 
@@ -302,7 +302,7 @@ It keeps a **trusted time**, which moves on with the clock for as long as the cl
 - **everything is deleted by whichever time is earlier:** deadlines, reclaiming, staging and old records
 - everything else goes by the clock, including who is late
 
-It is settled when an administrator accepts the clock; when the clock comes right by itself; or when Panama has run for 72 hours with nobody saying anything (`clock_wait_hours`). It cannot wait for ever, because deleting files on time can be a duty.
+It is settled when an administrator accepts the clock, after which whatever is overdue is deleted at once; when the clock comes right by itself; or when Panama has run for 72 hours with nobody saying anything (`clock_wait_hours`). It cannot wait for ever, because deleting files on time can be a duty.
 
 What was published while a clock was wrong keeps the wrong time.
 
@@ -345,7 +345,7 @@ A channel's page shows its impact: every publisher and subscription that has not
 
 - A channel can go from any stage to any other. Archiving cancels whatever was still owed, and opening the channel again does not bring that back.
 - A closed or archived channel takes no new publishers or subscriptions, and nobody on it is overdue.
-- The notice also appears when a closed channel is collected from, because nothing more will come. The shell client prints it to standard error, where scheduled jobs usually report trouble.
+- The notice also appears when a closed channel is collected from, because nothing more will come, and in the error that anyone gets who is refused because of the stage. The shell client prints it to standard error, where scheduled jobs usually report trouble.
 
 ### 5.5 Ending one relation
 
@@ -671,6 +671,25 @@ Panama must be fully usable without a certificate. No core UI function may depen
 
 The file is the only place to change settings; `/v1/-/settings` will show them. If changing one of them through the API becomes important, the database will be able to override the file. **[Agreed]**
 
+### 9.5 Copies, and moving to another server
+
+None of these includes the files that people sent, apart from those that `fill` copies. `docs/MOVING.md` has the procedures.
+
+| Command | What it does |
+|---|---|
+| `panama dump` | Copies all records and settings of a server, as they are at one moment, while it runs |
+| `panama restore` | Makes a new server of that, which then finds out which files it has |
+| `panama export` | Writes one channel, and the groups and accounts it needs, as JSON |
+| `panama import` | Creates it on another server, or only says what it would do (`--dry-run`) |
+| `panama fill` | Copies the files that are still owed and are not there yet, from the old server to the new. It can be repeated |
+
+- **A channel moves in the open.** It is deprecated, closed, copied, opened on the new server and archived on the old one, whose errors then say where it went. Clients must change the address that they use.
+- **Nothing is lost, but something can arrive twice:** whatever somebody collects from the old server after the export is offered again by the new one.
+- What a channel has is all restored, or nothing is. Groups and accounts that exist already are left as they are, and **are assumed to be the same party.**
+- Hashes of secrets are included only if asked for. Then clients can keep their secrets.
+- Deadlines are not extended by moving.
+- Only administrators can do any of this, and it is all in the audit log, except for `panama dump`, which needs access to the server's own disk.
+
 ## 10. Metrics
 
 All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metrics`. The port defaults to localhost because the labels reveal names. A tenant can read metrics for its own group at `/v1/{group}/-/metrics`, using Basic authentication, which Prometheus supports. **Every channel, publisher, subscription and account label below is accompanied by a `group` label.**
@@ -745,7 +764,7 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
 2. **Visibility,** in four parts:
    1. Noticing silence: retention, health, overdue publishers, notes, reviews, following up, impact and metrics. *Done.*
    2. Endings: withdrawing messages, ending publishers and subscriptions, the stages of a channel, the history of messages, pruning old records, the integrity scan, and a guaranteed minimum and maximum retention. *Done.*
-   3. Control: roles, the audit log and the event feed, noticing when the clock jumps, and dumping and restoring.
+   3. Control: roles, the audit log and the event feed, noticing when the clock jumps, dumping and restoring, and moving channels between servers. *Done.*
    4. Naming policies, and the rest of the management API.
 3. **Browser UI:** sign-in, roles, records and the follow-up page. *Scenarios B and D are now served.*
 4. **Stated identity,** for networks that are themselves the security. *Scenario C.*

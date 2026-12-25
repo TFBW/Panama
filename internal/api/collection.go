@@ -94,6 +94,13 @@ func (s *Server) fetch(w http.ResponseWriter, r *http.Request, by model.AccountR
 }
 
 func (s *Server) download(w http.ResponseWriter, r *http.Request, sub model.SubscriptionRef, p catalogue.Pending, f io.ReadSeeker) {
+	sendFile(w, r, p, f)
+	if l, ok := w.(*loggedWriter); ok {
+		s.events().FetchedBytes.Add(float64(l.sent), sub.Group, sub.Channel, sub.Subscription)
+	}
+}
+
+func sendFile(w http.ResponseWriter, r *http.Request, p catalogue.Pending, f io.ReadSeeker) {
 	h := w.Header()
 	// Whatever the file is, it is only ever a download. A browser that showed a
 	// published web page could be made to act as if Panama had written it.
@@ -103,9 +110,6 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, sub model.Subs
 	h.Set("Cache-Control", "private, no-cache")
 	h.Set("ETag", `"`+p.Fingerprint.String()+`"`)
 	http.ServeContent(w, r, "", time.Time{}, f) // it takes care of ranges
-	if l, ok := w.(*loggedWriter); ok {
-		s.events().FetchedBytes.Add(float64(l.sent), sub.Group, sub.Channel, sub.Subscription)
-	}
 }
 
 func (s *Server) acknowledge(w http.ResponseWriter, r *http.Request, by model.AccountRef) error {

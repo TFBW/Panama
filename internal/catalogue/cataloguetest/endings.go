@@ -178,6 +178,19 @@ func stages(t *testing.T, c catalogue.Catalogue) {
 	want(t, "acknowledge on it", c.Acknowledge(ctx, loader, logsBilling, m, fp, now), nil)
 
 	try(catalogue.Archived, model.ErrClosed)
+	ch, err := c.GetChannel(ctx, logs)
+	want(t, "get channel", err, nil)
+	ch.Notice = "Now at https://new"
+	want(t, "say where it went", c.UpdateChannel(ctx, ch, by), nil)
+	_, listing := c.Pending(ctx, loader, logsBilling, 1)
+	f := file()
+	stage(t, c, site1, f, "")
+	_, publishing := c.Publish(ctx, request(site1, f, logs))
+	for _, err := range []error{listing, publishing} {
+		if w := "no longer in use: channel isp/logs is archived. Now at https://new"; err == nil || err.Error() != w {
+			t.Errorf("whoever tries it is told %v, want %q", err, w)
+		}
+	}
 	for _, s := range []model.SubscriptionRef{logsArchive, logsBilling, jobs} {
 		if b := get(t, c, s).Backlog; b.Messages != 0 {
 			t.Errorf("%s is still owed %+v", s, b)
@@ -202,7 +215,7 @@ func stages(t *testing.T, c catalogue.Catalogue) {
 	wantPending(t, c, logsArchive, m)
 	wantLastNote(t, c, catalogue.Subject{Channel: logs}, catalogue.Automatic, `Changed by `+by.By+`: stage was "archived".`)
 
-	ch, err := c.GetChannel(ctx, logs)
+	ch, err = c.GetChannel(ctx, logs)
 	want(t, "get", err, nil)
 	for what, change := range map[string]func(*catalogue.Channel){
 		"no such stage":    func(ch *catalogue.Channel) { ch.Stage = "x" },
@@ -394,10 +407,10 @@ func damage(t *testing.T, c catalogue.Catalogue) {
 			t.Errorf("LeastChecked = %s, %s, %v, %v; want %s, %s", got, when, ok, err, w, at)
 		}
 	}
-	check := func(k content.Key, at time.Time, sound, found bool) {
+	check := func(k content.Key, at time.Time, sound, news bool) {
 		t.Helper()
-		if got, err := c.Checked(ctx, k, at, sound); got != found || err != nil {
-			t.Errorf("Checked(%s) = %v, %v; want %v", k, got, err, found)
+		if got, err := c.Checked(ctx, k, at, sound); got != news || err != nil {
+			t.Errorf("Checked(%s) = %v, %v; want %v", k, got, err, news)
 		}
 	}
 	held := func(a model.AccountRef, fp model.Fingerprint, w bool) {
@@ -416,12 +429,13 @@ func damage(t *testing.T, c catalogue.Catalogue) {
 		}
 	}
 	least(k, now)
-	check(k, now.Add(2*time.Hour), true, true)
+	check(k, now.Add(2*time.Hour), true, false)
 	least(k2, now.Add(time.Hour))
 	check(content.NewKey(fp), now, true, false)
 
 	check(k, now.Add(3*time.Hour), false, true)
 	check(k2, now.Add(3*time.Hour), false, true)
+	check(k2, now.Add(3*time.Hour), false, false) // it was known
 	damaged(2)
 	held(site2, fp, false)
 	held(site1, r.Fingerprint, false) // though it is in this account's own staging area

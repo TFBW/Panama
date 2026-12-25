@@ -449,12 +449,13 @@ func findOpen(ctx context.Context, q querier, by model.AccountRef, s model.Subsc
 	}
 	var ended bool
 	var stage catalogue.Stage
-	if err := q.QueryRowContext(ctx, "SELECT s.ended_at IS NOT NULL, c.stage FROM subscriptions s JOIN channels c ON c.id = s.channel_id WHERE s.id = ?", id).Scan(&ended, &stage); err != nil {
+	var notice string
+	if err := q.QueryRowContext(ctx, "SELECT s.ended_at IS NOT NULL, c.stage, c.notice FROM subscriptions s JOIN channels c ON c.id = s.channel_id WHERE s.id = ?", id).Scan(&ended, &stage, &notice); err != nil {
 		return 0, err
 	} else if ended {
 		return 0, fmt.Errorf("%w: subscription %s has ended", model.ErrClosed, s)
 	} else if !stage.Collecting() {
-		return 0, fmt.Errorf("%w: channel %s is archived", model.ErrClosed, s.ChannelRef)
+		return 0, stage.Refusal(s.ChannelRef, notice)
 	}
 	return id, nil
 }

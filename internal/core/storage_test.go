@@ -59,8 +59,14 @@ func each(t *testing.T, fn func(t *testing.T, s *core.Storage)) {
 			fn(t, &core.Storage{Content: files, Catalogue: cat, Settings: core.DefaultSettings, Now: time.Now})
 		})
 	}
-	run("memory", func(*testing.T) (content.Store, catalogue.Catalogue) { return memstore.New(), memory.New() })
-	run("disk", func(t *testing.T) (content.Store, catalogue.Catalogue) {
+	run("memory", kinds[0])
+	run("disk", kinds[1])
+}
+
+// kinds open the storage used in tests, and that used in production.
+var kinds = []func(t *testing.T) (content.Store, catalogue.Catalogue){
+	func(*testing.T) (content.Store, catalogue.Catalogue) { return memstore.New(), memory.New() },
+	func(t *testing.T) (content.Store, catalogue.Catalogue) {
 		files, err := fsstore.Open(filepath.Join(t.TempDir(), "files"))
 		if err != nil {
 			t.Fatal(err)
@@ -71,7 +77,7 @@ func each(t *testing.T, fn func(t *testing.T, s *core.Storage)) {
 		}
 		t.Cleanup(func() { cat.Close(); files.Close() })
 		return files, cat
-	})
+	},
 }
 
 func upload(t *testing.T, s *core.Storage, by model.AccountRef, data []byte) model.Fingerprint {

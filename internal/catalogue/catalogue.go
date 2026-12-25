@@ -14,17 +14,17 @@ import (
 
 // Created says when a record was made, and by whom.
 type Created struct {
-	At time.Time
-	By string // an account, or "panama" for the server itself
+	At time.Time `json:"at"`
+	By string    `json:"by"` // an account, or "panama" for the server itself
 }
 
 // About is the part of a record that is there for people: what it is for, and
 // whom to ask about it. See section 3 of the specification.
 type About struct {
-	Title   string
-	Purpose string // required
-	Team    string // required
-	Contact string
+	Title   string `json:"title,omitempty"`
+	Purpose string `json:"purpose"` // required
+	Team    string `json:"team"`    // required
+	Contact string `json:"contact,omitempty"`
 }
 
 func (a About) check() error {
@@ -528,7 +528,36 @@ type Catalogue interface {
 	// If before is not empty, it starts after the message with that ID.
 	ListMessages(ctx context.Context, ch model.ChannelRef, before string, limit int) ([]Message, error)
 
-	// GetMessage returns one of them.
+	// RestoreChannel puts a channel from another server under the given name,
+	// along with whatever groups and accounts it needs that are not here. Those
+	// that are here are left as they are, and so are their credentials.
+	//
+	// Content does not come with it. Whatever is still owed and is not here
+	// counts as damaged, and can be repaired in the same way. Work that was
+	// claimed is waiting again.
+	//
+	// It fails with model.ErrExists if the channel is here, or a message with
+	// the same ID is, or a certificate belongs to another account; and with
+	// model.ErrInvalid if the dump makes no sense. If dry, it does everything
+	// but keep the result.
+	RestoreChannel(ctx context.Context, d ChannelDump, as model.ChannelRef, by Created, dry bool) (Restored, error)
+
+	// Supply gives content to a file that is damaged. It fails with
+	// model.ErrNotFound if there is no record of the file, and with
+	// model.ErrExists if there is nothing wrong with it. On success, old is the
+	// key of what it replaces, for the caller to delete.
+	Supply(ctx context.Context, key content.Key, at time.Time) (old content.Key, err error)
+
+	// Reconcile is for after the database was restored. present are the files
+	// that there are. Any others that the catalogue knows of are damaged, and
+	// those present are to be checked before any other. It returns how many of
+	// each there are.
+	Reconcile(ctx context.Context, present []content.Key, now time.Time) (sound, damaged int, err error)
+
+	// RecheckDamaged makes damaged files the first to be checked again.
+	RecheckDamaged(context.Context) error
+
+	// GetMessage returns one message.
 	GetMessage(ctx context.Context, ch model.ChannelRef, message string) (Message, error)
 
 	// Involved reports whether an account publishes to a channel, or collects
@@ -548,8 +577,8 @@ type Catalogue interface {
 	// Checked records what a check found. Damaged content cannot be collected
 	// or published, and is not held as far as Stage, StageHeld and IsHeld are
 	// concerned, so that uploading it again repairs it. A later check can also
-	// find that nothing is wrong after all. It returns false if there is no
-	// longer any such file.
+	// find that nothing is wrong after all. It returns whether this is news:
+	// false if it was known already, or if there is no longer any such file.
 	Checked(ctx context.Context, key content.Key, at time.Time, sound bool) (bool, error)
 
 	// ListAccountSubscriptions lists the subscriptions that an account may

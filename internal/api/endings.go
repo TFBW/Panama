@@ -27,6 +27,7 @@ type messageJSON struct {
 	Publisher   string         `json:"publisher"`
 	Published   string         `json:"published"`
 	Available   bool           `json:"content_available"`
+	Missing     bool           `json:"content_missing"`
 	Declared    bool           `json:"declared_only"`
 	Withdrawn   *string        `json:"withdrawn"`
 	WithdrawnBy *string        `json:"withdrawn_by"`
@@ -48,7 +49,7 @@ func (s *Server) showMessages(r *http.Request, by caller, ch model.ChannelRef, m
 	out := []messageJSON{}
 	for _, m := range ms {
 		j := messageJSON{Message: m.ID, Name: m.Name, Description: m.Description, Publisher: m.Publisher, Published: stamp(m.Published),
-			Available: m.Kept, Declared: !m.Uploaded, Withdrawn: stampOrNull(m.Withdrawal.At), Deliveries: []deliveryJSON{}}
+			Available: m.Kept && !m.Damaged, Missing: m.Damaged, Declared: !m.Uploaded, Withdrawn: stampOrNull(m.Withdrawal.At), Deliveries: []deliveryJSON{}}
 		if trusted {
 			fp := m.Fingerprint.String()
 			j.Fingerprint = &fp

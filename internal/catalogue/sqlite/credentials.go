@@ -24,6 +24,15 @@ func (c *Catalogue) CreateCredential(ctx context.Context, k catalogue.Credential
 	if err := k.Check(); err != nil {
 		return err
 	}
+	return c.change(ctx, func(tx *sql.Tx) error {
+		if err := createCredential(ctx, tx, k); err != nil {
+			return err
+		}
+		return record(ctx, tx, k.Creation())
+	})
+}
+
+func createCredential(ctx context.Context, tx *sql.Tx, k catalogue.Credential) error {
 	var hash, pinned, keyHash, expires any
 	t := k.Certificate
 	if t == nil {
@@ -36,20 +45,15 @@ func (c *Catalogue) CreateCredential(ctx context.Context, k catalogue.Credential
 	if !t.Expires.IsZero() {
 		expires = t.Expires.UnixMilli()
 	}
-	return c.change(ctx, func(tx *sql.Tx) error {
-		account, err := findAccount(ctx, tx, k.Account)
-		if err != nil {
-			return err
-		}
-		_, err = insert(ctx, tx, "the certificate is registered already", `
+	account, err := findAccount(ctx, tx, k.Account)
+	if err != nil {
+		return err
+	}
+	_, err = insert(ctx, tx, "the certificate is registered already", `
 			INSERT INTO credentials (id, account_id, title, hash, certificate, key_hash, ca, subject, dns_name, expires_at, created_at, created_by)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			k.ID, account, k.Title, hash, pinned, keyHash, orNull(t.CA), orNull(t.Subject), orNull(t.DNSName), expires, k.Created.At.UnixMilli(), k.Created.By)
-		if err != nil {
-			return err
-		}
-		return record(ctx, tx, k.Creation())
-	})
+		k.ID, account, k.Title, hash, pinned, keyHash, orNull(t.CA), orNull(t.Subject), orNull(t.DNSName), expires, k.Created.At.UnixMilli(), k.Created.By)
+	return err
 }
 
 func (c *Catalogue) ListCredentials(ctx context.Context, r model.AccountRef) ([]catalogue.Credential, error) {

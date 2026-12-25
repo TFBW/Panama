@@ -9,8 +9,8 @@ port=${PORT:-8493}
 admin_port=$((port + 1))
 metrics_port=$((port + 2))
 dir=$(mktemp -d)
-pid=
-trap 'stop; rm -rf "$dir"' EXIT
+pid= pid2=
+trap 'stop; [ -z "$pid2" ] || kill "$pid2"; rm -rf "$dir"' EXIT
 export PANAMA_URL="http://127.0.0.1:$port"
 channel=isp-ops/frobnicator-logs
 
@@ -216,6 +216,83 @@ if client/panama.sh claim $channel/jobs 2>"$dir/advice" || ! grep -q "has ended"
 as admin2
 manage apply "$dir/queue.yaml" 2>&1 | grep -q "it ended at" || fail "apply did not notice that a subscription has ended"
 echo "ok: endings"
+
+# Move the channel to another server, along with whatever is still owed.
+as site1
+echo "for the move" >"$dir/late.csv"
+late=$(client/panama.sh send "$dir/late.csv" $channel | cut -f2)
+as loader
+owed=$(client/panama.sh list $channel/billing 2>"$dir/ignored" | wc -l)
+[ "$owed" -gt 0 ] || fail "nothing is owed, so there is nothing to test"
+as admin2
+printf 'groups: {isp-ops: {channels: {frobnicator-logs: {stage: closed, notice: Moved}}}}\n' >"$dir/closed.yaml"
+manage apply "$dir/closed.yaml" >"$dir/ignored"
+manage export $channel --credentials --output "$dir/channel.json"
+[ "$(find "$dir/channel.json" -perm /077)" = "" ] || fail "others can read the dump of a channel"
+if manage export $channel --output "$dir/channel.json" 2>"$dir/ignored"; then fail "export replaced a file"; fi
+if manage export isp-ops/nothing --output "$dir/nothing.json" 2>"$dir/ignored" || [ -e "$dir/nothing.json" ]; then fail "a failed export left a file"; fi
+port2=$((port + 3)); admin_port2=$((port + 4))
+"$dir/panama" init --data "$dir/data2" --admin it/boss --output "$dir/boss.curlrc" 2>"$dir/ignored"
+printf 'transfer: {listen: "127.0.0.1:%s"}\nmanagement: {listen: "127.0.0.1:%s"}\nfree_space_floor_percent: 1\n' $port2 $admin_port2 >"$dir/data2/panama.yaml"
+"$dir/panama" serve --data "$dir/data2" 2>>"$dir/log" & pid2=$!
+sleep 1
+there() { command=$1; shift; "$dir/panama" "$command" --server "http://127.0.0.1:$admin_port2" --as "$dir/boss.curlrc" "$@"; }
+there import "$dir/channel.json" --dry-run | grep -q "^would have created channel $channel, with $owed messages" || fail "import --dry-run"
+there import "$dir/channel.json" >"$dir/imported"
+grep -q "^created account billing/loader" "$dir/imported" && grep -q "^$owed messages are owed, and $owed files" "$dir/imported" || fail "import: $(cat "$dir/imported")"
+if there import "$dir/channel.json" 2>"$dir/ignored"; then fail "the same channel was imported twice"; fi
+as loader # with the secret from the old server
+if PANAMA_URL="http://127.0.0.1:$port2" client/panama.sh fetch $channel/billing "$late" "$dir/moved" 2>"$dir/ignored" >&2; then fail "a file that has yet to arrive"; fi
+there fill $channel --from "http://127.0.0.1:$admin_port" --from-as "$dir/admin2.curlrc" | grep -q "^$owed files copied .*, 0 failed" || fail "fill"
+there fill $channel --from "http://127.0.0.1:$admin_port" --from-as "$dir/admin2.curlrc" | grep -q "^0 files copied" || fail "filling it again"
+PANAMA_URL="http://127.0.0.1:$port2" client/panama.sh fetch $channel/billing "$late" "$dir/moved" >"$dir/ignored" 2>&1
+cmp "$dir/late.csv" "$dir/moved" || fail "the file that moved is different"
+kill "$pid2"; wait "$pid2" || fail "the second server failed"; pid2=
+echo "ok: a channel moved to another server, with $owed files"
+
+# Dump the whole server while it runs, and make another of that.
+"$dir/panama" dump --data "$dir/data" --output "$dir/server.dump"
+[ "$(find "$dir/server.dump" -perm /077)" = "" ] || fail "others can read the dump of a server"
+[ "$(find "$dir" -maxdepth 1 -name '.panama-dump-*')" = "" ] || fail "dump left something behind"
+stop
+if "$dir/panama" restore --data "$dir/data" "$dir/server.dump" 2>"$dir/ignored"; then fail "restore replaced a server"; fi
+head -c 1000 "$dir/server.dump" >"$dir/short.dump"
+if "$dir/panama" restore --data "$dir/data3" "$dir/short.dump" 2>"$dir/ignored" || [ "$(ls -A "$dir/data3")" != "" ]; then fail "part of a dump was restored"; fi
+"$dir/panama" restore --data "$dir/data3" "$dir/server.dump" 2>"$dir/ignored"
+cp -r "$dir/data/files" "$dir/data3/files"
+"$dir/panama" restore --data "$dir/data4" "$dir/server.dump" 2>"$dir/ignored"
+mv "$dir/data" "$dir/data0"
+for n in 3 4; do
+  mv "$dir/data$n" "$dir/data"
+  : >"$dir/log.restored"; mv "$dir/log" "$dir/log.before"
+  start
+  cat "$dir/log" >"$dir/log.restored"; cat "$dir/log.before" "$dir/log.restored" >"$dir/log"
+  line=$(grep 'restored from a dump' "$dir/log.restored") || fail "it did not notice that it was restored"
+  as loader
+  if [ $n = 3 ]; then
+    case $line in *"missing=0") ;; *) fail "with its files: $line" ;; esac
+    client/panama.sh fetch $channel/billing "$late" "$dir/again" >"$dir/ignored" 2>&1
+    cmp "$dir/late.csv" "$dir/again" || fail "the file is different after restoring the server"
+  else
+    case $line in *"files=0 missing="[1-9]*) ;; *) fail "without its files: $line" ;; esac
+    if client/panama.sh fetch $channel/billing "$late" "$dir/again" >"$dir/ignored" 2>&1; then fail "a file that is not there"; fi
+  fi
+  stop
+  mv "$dir/data" "$dir/data$n"
+done
+mv "$dir/data0" "$dir/data"
+start
+as admin2
+printf 'groups: {isp-ops: {channels: {frobnicator-logs: {stage: archived, notice: "Moved to https://new"}}}}\n' >"$dir/archived.yaml"
+manage apply "$dir/archived.yaml" >"$dir/ignored"
+as loader
+client/panama.sh list $channel/billing 2>&1 | grep -q "Moved to https://new" || fail "subscribers are not told where it went: $(client/panama.sh list $channel/billing 2>&1)"
+as site1
+client/panama.sh send "$dir/late.csv" $channel 2>&1 | grep -q "Moved to https://new" || fail "publishers are not told where it went: $(client/panama.sh send "$dir/late.csv" $channel 2>&1)"
+as admin2
+printf 'groups: {isp-ops: {channels: {frobnicator-logs: {stage: active, notice: ""}}}}\n' >"$dir/open.yaml"
+manage apply "$dir/open.yaml" >"$dir/ignored"
+echo "ok: a whole server, dumped and restored"
 
 # HTTPS, with certificates from a home-made CA, and none of the secrets above.
 stop

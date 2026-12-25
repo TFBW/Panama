@@ -15,10 +15,11 @@ import (
 // allows fails unless a channel's stage still allows something.
 func allows(ctx context.Context, q querier, ref model.ChannelRef, channel int64, what func(catalogue.Stage) bool) error {
 	var stage catalogue.Stage
-	if err := q.QueryRowContext(ctx, "SELECT stage FROM channels WHERE id = ?", channel).Scan(&stage); err != nil {
+	var notice string
+	if err := q.QueryRowContext(ctx, "SELECT stage, notice FROM channels WHERE id = ?", channel).Scan(&stage, &notice); err != nil {
 		return err
 	} else if !what(stage) {
-		return fmt.Errorf("%w: channel %s is %s", model.ErrClosed, ref, stage)
+		return stage.Refusal(ref, notice)
 	}
 	return nil
 }
@@ -152,7 +153,7 @@ type numbered struct {
 
 func scanMessage(rows *sql.Rows) (m numbered, err error) {
 	var fp string
-	if err := rows.Scan(&m.seq, &m.ID, &fp, &m.Name, &m.Description, &m.Publisher, milli{&m.Published}, &m.Uploaded, &m.Kept,
+	if err := rows.Scan(&m.seq, &m.ID, &fp, &m.Name, &m.Description, &m.Publisher, &m.By.Group, &m.By.Account, milli{&m.Published}, &m.Uploaded, &m.Kept, &m.Damaged, &m.Content,
 		milli{&m.Withdrawal.At}, &m.Withdrawal.By, &m.Withdrawal.Reason); err != nil {
 		return m, err
 	}
@@ -167,9 +168,11 @@ func (c *Catalogue) messages(ctx context.Context, where string, args ...any) ([]
 	}
 	defer func() { _ = tx.Rollback() }()
 	found, err := collect(ctx, tx, scanMessage, `
-		SELECT m.seq, m.id, m.fingerprint, m.name, m.description, p.name, m.published_at, m.uploaded, m.needs_content,
+		SELECT m.seq, m.id, m.fingerprint, m.name, m.description, p.name, ag.name, a.name, m.published_at, m.uploaded, m.needs_content,
+			m.needs_content AND EXISTS (SELECT 1 FROM blobs WHERE fingerprint = m.fingerprint AND damaged_at IS NOT NULL),
+			CASE WHEN m.needs_content THEN (SELECT key FROM blobs WHERE fingerprint = m.fingerprint) ELSE '' END,
 			m.withdrawn_at, coalesce(m.withdrawn_by, ''), coalesce(m.withdrawn_why, '')
-		FROM messages m JOIN publishers p ON p.id = m.publisher_id `+where, args...)
+		FROM messages m JOIN publishers p ON p.id = m.publisher_id JOIN accounts a ON a.id = m.account_id JOIN groups ag ON ag.id = a.group_id `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -277,15 +280,16 @@ func (c *Catalogue) LeastChecked(ctx context.Context) (k content.Key, at time.Ti
 	return k, at, err == nil, err
 }
 
-func (c *Catalogue) Checked(ctx context.Context, key content.Key, at time.Time, sound bool) (found bool, err error) {
+func (c *Catalogue) Checked(ctx context.Context, key content.Key, at time.Time, sound bool) (news bool, err error) {
 	err = c.change(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, "UPDATE blobs SET checked_at = ?1, damaged_at = CASE WHEN ?2 THEN NULL ELSE coalesce(damaged_at, ?1) END WHERE key = ?3", at.UnixMilli(), sound, key)
-		if err != nil {
+		err := tx.QueryRowContext(ctx, "SELECT (damaged_at IS NULL) <> ? FROM blobs WHERE key = ?", sound, key).Scan(&news)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		} else if err != nil {
 			return err
 		}
-		n, err := res.RowsAffected()
-		found = n > 0
+		_, err = tx.ExecContext(ctx, "UPDATE blobs SET checked_at = ?1, damaged_at = CASE WHEN ?2 THEN NULL ELSE coalesce(damaged_at, ?1) END WHERE key = ?3", at.UnixMilli(), sound, key)
 		return err
 	})
-	return found && err == nil, err
+	return news && err == nil, err
 }

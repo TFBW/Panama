@@ -17,11 +17,10 @@ const hour = time.Hour
 // watch is a machine with a clock that can be wrong.
 type watch struct {
 	*testing.T
-	s         *core.Storage
-	wall      time.Time
-	ran       time.Duration
-	happened  []string
-	delivered int
+	s        *core.Storage
+	wall     time.Time
+	ran      time.Duration
+	happened []string
 }
 
 func newWatch(t *testing.T, s *core.Storage) *watch {

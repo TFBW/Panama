@@ -180,6 +180,21 @@ func ReclaimedEvent(r Removed, at time.Time) Event {
 	return happened("storage.reclaimed", "", "server", By(at), Data{"files": len(r.Files), "bytes": r.Bytes})
 }
 
+// ReadingEvent is for when an administrator reads the content of a message.
+func ReadingEvent(ch model.ChannelRef, message, name string, by Created) Event {
+	return audited("message.read", ch.Group, ch.String(), by, Data{"message": message, "name": name})
+}
+
+// SupplyEvent is for when an administrator supplies it.
+func SupplyEvent(ch model.ChannelRef, message, name string, by Created) Event {
+	return audited("message.supplied", ch.Group, ch.String(), by, Data{"message": message, "name": name})
+}
+
+// DumpEvent is for when a channel is dumped.
+func DumpEvent(ch model.ChannelRef, credentials bool, by Created) Event {
+	return audited("channel.dumped", ch.Group, ch.String(), by, Data{"credentials": credentials})
+}
+
 // These are for when the clock is found to disagree with what is known about the
 // time, and for when that is over.
 

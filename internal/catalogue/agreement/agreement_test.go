@@ -277,6 +277,7 @@ func (w *world) describe(s *side) string {
 		fmt.Fprintln(&b, ch, c.Stage, c.Version, c.Readers, c.Withdrawals, failure(err))
 		ms, err := s.ListMessages(ctx, ch, "", 1000)
 		for _, m := range ms {
+			m.Content = "" // which is different
 			fmt.Fprintln(&b, " ", m)
 		}
 		ns, err2 := s.ListNotes(ctx, catalogue.Subject{Channel: ch}, "", 5)

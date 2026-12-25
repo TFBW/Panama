@@ -64,18 +64,18 @@ func (r Retention) check() error {
 		return model.InvalidField("retention.min_days", "files must be kept for at least 1 to %d days", MaxRetentionDays)
 	}
 	if r.MaxDays != nil && (*r.MaxDays < r.MinDays || *r.MaxDays > MaxRetentionDays) {
-		return model.InvalidField("retention.max_days", "it must be from min_days, which is %d, to %d", r.MinDays, MaxRetentionDays)
+		return model.InvalidField("retention.max_days", "max_days must be from min_days, which is %d, to %d", r.MinDays, MaxRetentionDays)
 	}
 	// Written so as to refuse NaN as well.
 	if a := r.AlertAfterDays; a != nil && !(*a > 0 && *a <= float64(r.MinDays)) {
-		return model.InvalidField("retention.alert_after_days", "it must be more than 0, and at most min_days, which is %d", r.MinDays)
+		return model.InvalidField("retention.alert_after_days", "alert_after_days must be more than 0, and at most min_days, which is %d", r.MinDays)
 	}
 	return nil
 }
 
 func checkGap(hours *float64) error {
 	if hours != nil && !(*hours > 0 && *hours <= MaxRetentionDays*24) {
-		return model.InvalidField("expected_gap_hours", "it must be more than 0, and at most %d", MaxRetentionDays*24)
+		return model.InvalidField("expected_gap_hours", "expected_gap_hours must be more than 0, and at most %d", MaxRetentionDays*24)
 	}
 	return nil
 }

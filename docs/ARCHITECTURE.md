@@ -93,7 +93,7 @@ Operations: write to an upload from a given offset, open, delete, list by age, r
 - Content is stored before the catalogue is told of it.
 - Content is deleted after the catalogue has forgotten it.
 
-The catalogue therefore never refers to content that does not exist. A crash between the steps leaves a file that nothing refers to, which a regular tidy-up removes once it is a day old.
+The catalogue therefore never refers to content that does not exist, unless it is marked as damaged or missing. Restoring a dump is what makes such marks: records can come back without their files. A crash between the steps leaves a file that nothing refers to, which a regular tidy-up removes once it is a day old.
 
 The filesystem store locks its directory, so that two servers cannot use it at once.
 

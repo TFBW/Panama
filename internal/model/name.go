@@ -79,3 +79,13 @@ func ParseAccountRef(s string) (AccountRef, error) {
 	r := AccountRef{group, account}
 	return r, r.Check()
 }
+
+// ParseChannelRef parses "group/channel".
+func ParseChannelRef(s string) (ChannelRef, error) {
+	group, channel, ok := strings.Cut(s, "/")
+	if !ok {
+		return ChannelRef{}, fmt.Errorf("%w: channel %q is not in the form group/channel", ErrInvalid, s)
+	}
+	r := ChannelRef{group, channel}
+	return r, r.Check()
+}

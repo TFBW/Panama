@@ -84,7 +84,8 @@ func New(url, path string) (*Client, error) {
 	}
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.TLSClientConfig = conf
-	c.http = &http.Client{Timeout: time.Minute, Transport: t}
+	t.ResponseHeaderTimeout = 10 * time.Minute // a server checks and stores a large file before it answers
+	c.http = &http.Client{Transport: t}
 	return c, nil
 }
 
@@ -138,47 +139,69 @@ func parseCurlConfig(text string) (map[string]string, error) {
 // PATCH needs the ETag of what it changes. Do returns the ETag of the reply.
 func (c *Client) Do(ctx context.Context, method, path, etag string, in, out any) (string, error) {
 	var body io.Reader
+	size := int64(0)
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
 			return "", err
 		}
-		body = bytes.NewReader(b)
+		body, size = bytes.NewReader(b), int64(len(b))
 	}
-	r, err := http.NewRequestWithContext(ctx, method, c.url+path, body)
-	if err != nil {
-		return "", err
-	}
-	if c.user != "" {
-		r.SetBasicAuth(c.user, c.secret)
-	}
-	r.Header.Set("Accept", "application/json")
+	h := http.Header{}
 	if method == http.MethodPatch {
-		r.Header.Set("Content-Type", "application/merge-patch+json")
-		r.Header.Set("If-Match", etag)
+		h.Set("Content-Type", "application/merge-patch+json")
+		h.Set("If-Match", etag)
 	} else if in != nil {
-		r.Header.Set("Content-Type", "application/json")
+		h.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http.Do(r)
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	resp, err := c.Send(ctx, method, path, h, body, size)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
-	d := json.NewDecoder(resp.Body)
-	d.UseNumber()
-	if resp.StatusCode/100 != 2 {
-		e := &Error{Status: resp.StatusCode}
-		if d.Decode(e) != nil || e.Message == "" {
-			e.Message = fmt.Sprintf("%s answered %s; is it the management port of a Panama server?", c.url, resp.Status)
-		}
-		return "", e
-	}
 	if out != nil {
+		d := json.NewDecoder(resp.Body)
+		d.UseNumber()
 		if err := d.Decode(out); err != nil {
 			return "", fmt.Errorf("the reply from %s makes no sense: %w", c.url, err)
 		}
 	}
 	return resp.Header.Get("ETag"), nil
+}
+
+// Send sends anything, and returns the reply, whose body the caller must close.
+// If the server refuses, it returns an *Error instead. There is no limit on how
+// long a transfer may take.
+func (c *Client) Send(ctx context.Context, method, path string, h http.Header, body io.Reader, size int64) (*http.Response, error) {
+	r, err := http.NewRequestWithContext(ctx, method, c.url+path, body)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range h {
+		r.Header[k] = v
+	}
+	if body != nil {
+		r.ContentLength = size
+	}
+	if c.user != "" {
+		r.SetBasicAuth(c.user, c.secret)
+	}
+	r.Header.Set("Accept", "application/json")
+	resp, err := c.http.Do(r)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode/100 == 2 {
+		return resp, nil
+	}
+	defer resp.Body.Close()
+	e := &Error{Status: resp.StatusCode}
+	if json.NewDecoder(resp.Body).Decode(e) != nil || e.Message == "" {
+		e.Message = fmt.Sprintf("%s answered %s; is it the management port of a Panama server?", c.url, resp.Status)
+	}
+	return nil, e
 }
 
 // List returns every item of a list, however many pages it takes.

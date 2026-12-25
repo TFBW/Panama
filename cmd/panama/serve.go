@@ -124,6 +124,33 @@ func serve(ctx context.Context, args []string) (err error) {
 		})
 		listeners = append(listeners, l)
 	}
+	// Put everything in order before the first request is answered.
+	// Accepting the clock can make a deadline pass at once.
+	clockSettled := make(chan struct{}, 1)
+	storage.ClockEvent = func(e catalogue.Event) {
+		log.Warn(e.Type, "by", e.Actor, "details", e.Data.Text())
+		select {
+		case clockSettled <- struct{}{}:
+		default:
+		}
+	}
+	if err := storage.WatchClock(ctx); err != nil {
+		return err
+	}
+	if marker := filepath.Join(*data, restored); exists(marker) {
+		present, missing, err := storage.Reconcile(ctx)
+		if err != nil {
+			return err
+		}
+		log.Warn("this server was restored from a dump", "files", present, "missing", missing)
+		if err := os.Remove(marker); err != nil {
+			return err
+		}
+	}
+	// Somebody may have put right what was damaged.
+	if err := storage.Catalogue.RecheckDamaged(ctx); err != nil {
+		return err
+	}
 	failed := make(chan error, len(servers))
 	for i, server := range servers {
 		go func() {
@@ -139,13 +166,9 @@ func serve(ctx context.Context, args []string) (err error) {
 		log.Warn("management is over plain HTTP, so anyone watching the network can steal an administrator's secret")
 	}
 
-	storage.ClockEvent = func(e catalogue.Event) { log.Warn(e.Type, "by", e.Actor, "details", e.Data.Text()) }
-	if err := storage.WatchClock(ctx); err != nil {
-		return err
-	}
 	chores, stopChores := context.WithCancel(ctx)
 	var done sync.WaitGroup
-	done.Go(func() { tidy(chores, storage, events, log) })
+	done.Go(func() { tidy(chores, clockSettled, storage, events, log) })
 	done.Go(func() { recordSeen(chores, storage, log) })
 	done.Go(func() { announce(chores, storage, log) })
 	if every := conf.IntegrityScan(); every > 0 {
@@ -183,8 +206,8 @@ func serve(ctx context.Context, args []string) (err error) {
 
 // tidy keeps removing what is no longer needed, and what has reached its
 // deadline.
-func tidy(ctx context.Context, s *core.Storage, events *metrics.Events, log *slog.Logger) {
-	repeat(ctx, func() time.Duration {
+func tidy(ctx context.Context, wake <-chan struct{}, s *core.Storage, events *metrics.Events, log *slog.Logger) {
+	repeat(ctx, wake, func() time.Duration {
 		t, err := s.Tidy(ctx)
 		// Even if it failed, some of it may have been done.
 		unpublished := 0
@@ -215,7 +238,7 @@ func logMissed(log *slog.Logger, what string, missed map[model.SubscriptionRef]i
 
 // recordSeen keeps writing down who was seen, and what the time is.
 func recordSeen(ctx context.Context, s *core.Storage, log *slog.Logger) {
-	repeat(ctx, func() time.Duration {
+	repeat(ctx, nil, func() time.Duration {
 		if err := s.RecordSeen(ctx); err != nil && ctx.Err() == nil {
 			log.Error("the latest activity was not recorded", "error", err)
 		}
@@ -229,7 +252,7 @@ func recordSeen(ctx context.Context, s *core.Storage, log *slog.Logger) {
 // announce keeps looking for whoever has become late or overdue, for the event
 // feed.
 func announce(ctx context.Context, s *core.Storage, log *slog.Logger) {
-	repeat(ctx, func() time.Duration {
+	repeat(ctx, nil, func() time.Duration {
 		if _, err := s.Catalogue.Announce(ctx, s.Now()); err != nil && ctx.Err() == nil {
 			log.Error("looking for what to announce failed", "error", err)
 		}
@@ -239,7 +262,7 @@ func announce(ctx context.Context, s *core.Storage, log *slog.Logger) {
 
 // checkContent keeps looking for stored files that have been damaged.
 func checkContent(ctx context.Context, s *core.Storage, every time.Duration, log *slog.Logger) {
-	repeat(ctx, func() time.Duration {
+	repeat(ctx, nil, func() time.Duration {
 		wait, err := s.CheckContent(ctx, every)
 		if err != nil && ctx.Err() == nil {
 			log.Error("checking stored files failed", "error", err)
@@ -249,12 +272,13 @@ func checkContent(ctx context.Context, s *core.Storage, every time.Duration, log
 	})
 }
 
-// repeat does something now, and again each time that it asks for, until ctx
-// ends.
-func repeat(ctx context.Context, do func() time.Duration) {
+// repeat calls f until ctx is done, waiting between calls for as long as f says,
+// or until something arrives on wake, which may be nil.
+func repeat(ctx context.Context, wake <-chan struct{}, f func() time.Duration) {
 	for {
 		select {
-		case <-time.After(do()):
+		case <-time.After(f()):
+		case <-wake:
 		case <-ctx.Done():
 			return
 		}

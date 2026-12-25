@@ -13,8 +13,8 @@ import (
 )
 
 func (c *Catalogue) allows(ref model.ChannelRef, what func(catalogue.Stage) bool) error {
-	if s := c.channels[ref].Stage; !what(s) {
-		return fmt.Errorf("%w: channel %s is %s", model.ErrClosed, ref, s)
+	if ch := c.channels[ref]; !what(ch.Stage) {
+		return ch.Stage.Refusal(ref, ch.Notice)
 	}
 	return nil
 }
@@ -138,8 +138,13 @@ func (c *Catalogue) Withdraw(_ context.Context, by model.AccountRef, ch model.Ch
 }
 
 func (c *Catalogue) describe(m *message) catalogue.Message {
-	out := catalogue.Message{ID: m.id, Fingerprint: m.fp, Name: m.name, Description: m.description, Publisher: m.publisher.Publisher,
+	out := catalogue.Message{ID: m.id, Fingerprint: m.fp, Name: m.name, Description: m.description, Publisher: m.publisher.Publisher, By: m.account,
 		Published: m.at, Uploaded: m.uploaded, Kept: !m.done, Withdrawal: m.withdrawal}
+	if b := c.blobs[m.fp]; b != nil {
+		if out.Kept {
+			out.Damaged, out.Content = b.damaged, b.key
+		}
+	}
 	for ref, s := range c.subscriptions {
 		for _, d := range s.deliveries {
 			if d.m == m {
@@ -240,8 +245,9 @@ func (c *Catalogue) Checked(_ context.Context, key content.Key, at time.Time, so
 	defer c.lock()()
 	for _, b := range c.blobs {
 		if b.key == key {
+			news := b.damaged == sound
 			b.checked, b.damaged = at.Truncate(time.Millisecond), !sound
-			return true, nil
+			return news, nil
 		}
 	}
 	return false, nil

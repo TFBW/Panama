@@ -77,14 +77,18 @@ func (c *Catalogue) CreateGroup(ctx context.Context, g catalogue.Group) error {
 		return err
 	}
 	return c.change(ctx, func(tx *sql.Tx) error {
-		_, err := insert(ctx, tx, "group "+g.Name,
-			"INSERT INTO groups (name, title, team, contact, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)",
-			g.Name, g.Title, g.Team, g.Contact, g.Created.At.UnixMilli(), g.Created.By)
-		if err != nil {
+		if err := createGroup(ctx, tx, g); err != nil {
 			return err
 		}
 		return record(ctx, tx, g.Creation())
 	})
+}
+
+func createGroup(ctx context.Context, tx *sql.Tx, g catalogue.Group) error {
+	_, err := insert(ctx, tx, "group "+g.Name,
+		"INSERT INTO groups (name, title, team, contact, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)",
+		g.Name, g.Title, g.Team, g.Contact, g.Created.At.UnixMilli(), g.Created.By)
+	return err
 }
 
 func (c *Catalogue) GetGroup(ctx context.Context, name string) (catalogue.Group, error) {
@@ -135,19 +139,23 @@ func (c *Catalogue) CreateAccount(ctx context.Context, a catalogue.Account) erro
 		return err
 	}
 	return c.change(ctx, func(tx *sql.Tx) error {
-		group, err := findGroup(ctx, tx, a.Group)
-		if err != nil {
-			return err
-		}
-		_, err = insert(ctx, tx, "account "+a.String(),
-			`INSERT INTO accounts (group_id, name, title, kind, team, contact, staging_quota, disabled, created_at, created_by)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			group, a.Account, a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.Disabled, a.Created.At.UnixMilli(), a.Created.By)
-		if err != nil {
+		if err := createAccount(ctx, tx, a); err != nil {
 			return err
 		}
 		return record(ctx, tx, a.Creation())
 	})
+}
+
+func createAccount(ctx context.Context, tx *sql.Tx, a catalogue.Account) error {
+	group, err := findGroup(ctx, tx, a.Group)
+	if err != nil {
+		return err
+	}
+	_, err = insert(ctx, tx, "account "+a.String(),
+		`INSERT INTO accounts (group_id, name, title, kind, team, contact, staging_quota, disabled, created_at, created_by)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		group, a.Account, a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.Disabled, a.Created.At.UnixMilli(), a.Created.By)
+	return err
 }
 
 func (c *Catalogue) GetAccount(ctx context.Context, r model.AccountRef) (catalogue.Account, error) {
@@ -243,19 +251,23 @@ func (c *Catalogue) CreateChannel(ctx context.Context, ch catalogue.Channel) err
 		return err
 	}
 	return c.change(ctx, func(tx *sql.Tx) error {
-		group, err := findGroup(ctx, tx, ch.Group)
-		if err != nil {
-			return err
-		}
-		_, err = insert(ctx, tx, "channel "+ch.String(),
-			`INSERT INTO channels (group_id, name, title, purpose, team, contact, content, min_days, max_days, alert_after_days, early_release, stage, notice, created_at, created_by)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			group, ch.Channel, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.EarlyRelease, ch.Stage, ch.Notice, ch.Created.At.UnixMilli(), ch.Created.By)
-		if err != nil {
+		if err := createChannel(ctx, tx, ch); err != nil {
 			return err
 		}
 		return record(ctx, tx, ch.Creation())
 	})
+}
+
+func createChannel(ctx context.Context, tx *sql.Tx, ch catalogue.Channel) error {
+	group, err := findGroup(ctx, tx, ch.Group)
+	if err != nil {
+		return err
+	}
+	_, err = insert(ctx, tx, "channel "+ch.String(),
+		`INSERT INTO channels (group_id, name, title, purpose, team, contact, content, min_days, max_days, alert_after_days, early_release, stage, notice, created_at, created_by)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		group, ch.Channel, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.EarlyRelease, ch.Stage, ch.Notice, ch.Created.At.UnixMilli(), ch.Created.By)
+	return err
 }
 
 func (c *Catalogue) GetChannel(ctx context.Context, r model.ChannelRef) (catalogue.Channel, error) {
@@ -374,14 +386,7 @@ func (k kind) create(ctx context.Context, c *Catalogue, ch model.ChannelRef, wha
 		if err := allows(ctx, tx, ch, channel, catalogue.Stage.Publishing); err != nil {
 			return err
 		}
-		columns := append(k.columns(), "channel_id", "name", "created_at", "created_by")
-		id, err := insert(ctx, tx, string(k)+" "+what,
-			fmt.Sprintf("INSERT INTO %ss (%s) VALUES (?%s)", k, strings.Join(columns, ", "), strings.Repeat(", ?", len(columns)-1)),
-			append(k.values(r), channel, r.name, r.created.At.UnixMilli(), r.created.By)...)
-		if err != nil {
-			return err
-		}
-		if err := k.setAccounts(ctx, tx, id, r.accounts); err != nil {
+		if _, err := k.insert(ctx, tx, channel, what, r); err != nil {
 			return err
 		}
 		if k == subscribing {
@@ -389,6 +394,17 @@ func (k kind) create(ctx context.Context, c *Catalogue, ch model.ChannelRef, wha
 		}
 		return record(ctx, tx, r.toPublisher().Creation())
 	})
+}
+
+func (k kind) insert(ctx context.Context, tx *sql.Tx, channel int64, what string, r relation) (int64, error) {
+	columns := append(k.columns(), "channel_id", "name", "created_at", "created_by")
+	id, err := insert(ctx, tx, string(k)+" "+what,
+		fmt.Sprintf("INSERT INTO %ss (%s) VALUES (?%s)", k, strings.Join(columns, ", "), strings.Repeat(", ?", len(columns)-1)),
+		append(k.values(r), channel, r.name, r.created.At.UnixMilli(), r.created.By)...)
+	if err != nil {
+		return 0, err
+	}
+	return id, k.setAccounts(ctx, tx, id, r.accounts)
 }
 
 func (k kind) setAccounts(ctx context.Context, tx *sql.Tx, id int64, accounts []model.AccountRef) error {

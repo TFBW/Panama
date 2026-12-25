@@ -14,6 +14,7 @@ helps you to find out why. There is no user interface yet.
 - [API description](api/openapi.yaml)
 - [HTTPS and certificates](docs/CERTIFICATES.md)
 - [Collecting metrics](docs/METRICS.md)
+- [Moving and copying servers and channels](docs/MOVING.md)
 
 ## Trying it
 
@@ -69,6 +70,16 @@ sends nothing for longer than its `expected_gap_hours`. On the management port:
 
 Metrics for Prometheus are at `http://127.0.0.1:8482/metrics`, and
 [docs/METRICS.md](docs/METRICS.md) says how best to collect them, and what alerts to set.
+
+### Who did what
+
+    curl -K admin.curlrc http://127.0.0.1:8481/v1/-/audit
+    curl -K admin.curlrc 'http://127.0.0.1:8481/v1/-/events?after=latest'   # then follow "next", with wait=60
+
+### Copies
+
+    ./panama dump --data /tmp/panama --output panama.dump      # all the records, while it runs
+    ./panama restore --data /tmp/panama2 panama.dump           # another server with the same records
 
 ## Clients and settings
 

@@ -61,8 +61,13 @@ var (
 	// ErrEnded means that something cannot be changed because it has ended.
 	ErrEnded = errors.New("it has already ended")
 
-	// ErrDamaged means that content was damaged while it was stored.
-	ErrDamaged = errors.New("the stored file is damaged; uploading it again will repair it")
+	// ErrDamaged means that content was damaged while it was stored, or never
+	// arrived with the rest of a channel.
+	ErrDamaged = errors.New("the stored file is damaged or missing; uploading it again will repair it")
+
+	// ErrNotKept means that content was deleted, because nobody needed it any
+	// longer.
+	ErrNotKept = errors.New("the content is no longer kept")
 
 	// ErrSettled means a delivery was missed or cancelled, so it can no longer
 	// be acknowledged.

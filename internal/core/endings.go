@@ -51,9 +51,9 @@ func (s *Storage) CheckContent(ctx context.Context, every time.Duration) (time.D
 	if ctx.Err() != nil {
 		return 0, ctx.Err()
 	}
-	// It may have been deleted meanwhile, which is no fault.
-	found, err := s.Catalogue.Checked(ctx, key, s.Now(), fault == nil)
-	if err == nil && found && fault != nil {
+	// It may have been deleted meanwhile, which is no fault, or be known already.
+	news, err := s.Catalogue.Checked(ctx, key, s.Now(), fault == nil)
+	if err == nil && news && fault != nil {
 		err = s.reportDamage(ctx, key, fault)
 	}
 	return 0, err

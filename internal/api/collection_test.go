@@ -151,7 +151,7 @@ func TestMissingContent(t *testing.T) {
 	var faults []string
 	f.storage.Damaged = func(_ content.Key, fault error) { faults = append(faults, fault.Error()) }
 	for range 2 {
-		f.want("fetch", f.do(reader, "GET", archive+"/"+id+"/content", nil), 503, "damaged; uploading it again will repair it")
+		f.want("fetch", f.do(reader, "GET", archive+"/"+id+"/content", nil), 503, "damaged or missing; uploading it again will repair it")
 	}
 	if len(faults) != 1 || faults[0] != "it is missing" {
 		t.Errorf("the faults reported are %q", faults)

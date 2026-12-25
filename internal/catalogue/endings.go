@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TFBW/Panama/internal/content"
 	"github.com/TFBW/Panama/internal/model"
 )
 
@@ -26,6 +27,15 @@ func (s Stage) Publishing() bool { return s != Closed && s != Archived }
 
 // Collecting reports whether files can still be collected.
 func (s Stage) Collecting() bool { return s != Archived }
+
+// Refusal is the error for something that a channel's stage does not allow. It
+// includes the notice, because whoever is turned away needs that the most.
+func (s Stage) Refusal(ref model.ChannelRef, notice string) error {
+	if notice != "" {
+		notice = ". " + notice
+	}
+	return fmt.Errorf("%w: channel %s is %s%s", model.ErrClosed, ref, s, notice)
+}
 
 func (s Stage) check() error {
 	switch s {
@@ -56,9 +66,12 @@ type Message struct {
 	Name        string
 	Description string
 	Publisher   string
+	By          model.AccountRef // the account that published it
 	Published   time.Time
-	Uploaded    bool // by the publisher, who otherwise only quoted the fingerprint
-	Kept        bool // whether its content is still there
+	Uploaded    bool        // by the publisher, who otherwise only quoted the fingerprint
+	Kept        bool        // whether its content was not given up
+	Damaged     bool        // whether it is damaged, or missing
+	Content     content.Key // if Kept
 	Withdrawal  Withdrawal
 	Deliveries  []Delivery // in order of subscription
 }
