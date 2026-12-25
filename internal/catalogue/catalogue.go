@@ -139,9 +139,9 @@ type Backlog struct {
 	Claimed  int64     // messages claimed from a queue and not finished
 	Oldest   time.Time // when the oldest was published; zero if there are none
 
-	// Since is when the first that will be deleted joined the queue, leaving
-	// out those claimed. That is when it was published or, if later, queued
-	// again.
+	// Since is when the minimum retention started of whichever comes to the end
+	// of that first, leaving out those claimed. That is when it was published
+	// or, if later, queued again.
 	Since time.Time
 
 	OldestClaim time.Time // when the oldest current claim was made
@@ -414,6 +414,17 @@ type Statistics struct {
 	Staging       []StagingStatistics // only of accounts with something there
 	Certificates  []CertificateExpiry // the latest for each account that has one
 	HeldBytes     int64               // of content, for the whole server; each file counts once
+
+	// These are the parts of HeldBytes that can be reclaimed: without loss, and
+	// only by losing files that somebody is still owed.
+	Reclaimable, ReclaimableAtLoss int64
+}
+
+// Removed is what was lost to make room, or because its time was up.
+type Removed struct {
+	Missed map[model.SubscriptionRef]int // messages that nobody had collected; those with none are left out
+	Files  []content.Key                 // for the caller to delete
+	Bytes  int64                         // in Files
 }
 
 // StagingStatistics is what an account has staged and not published.
@@ -509,7 +520,7 @@ type Catalogue interface {
 
 	// Statistics returns the records of a group, or of all groups if it is
 	// empty. To save time, Accounts are left out of them.
-	Statistics(ctx context.Context, group string) (Statistics, error)
+	Statistics(ctx context.Context, group string, now time.Time) (Statistics, error)
 
 	// MakeAdministrator lets an account do anything.
 	MakeAdministrator(context.Context, model.AccountRef) error
@@ -593,8 +604,8 @@ type Catalogue interface {
 	Pending(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, limit int) ([]Pending, error)
 
 	// Fetch returns a message so that its content can be collected, and records
-	// the time. Messages already acknowledged can be fetched again while their
-	// content lasts. It fails as Acknowledge does, except that there is no
+	// the time. Messages already acknowledged can be fetched again until their
+	// content is given up. It fails as Acknowledge does, except that there is no
 	// fingerprint to be wrong.
 	//
 	// Both fail with model.ErrClaimFirst if the subscription is a queue, or was
@@ -631,7 +642,7 @@ type Catalogue interface {
 	// the message. Repeating it is harmless. It fails with model.ErrNotFound if
 	// the item is not there, as when the message was queued again; and with
 	// model.ErrMismatch if fp is neither nil nor that of the message; and with
-	// model.ErrSettled if the age limit ended the claim first.
+	// model.ErrSettled if the content was given up first.
 	FinishWork(ctx context.Context, by model.AccountRef, item string, fp *model.Fingerprint, at time.Time) error
 
 	// Requeue puts a message, claimed or finished, back in its queue, in its
@@ -641,8 +652,8 @@ type Catalogue interface {
 	// Subscribers and administrators may do so. It fails with
 	// model.ErrNotQueue if the subscription is not a queue, unless the message
 	// was claimed when it was; with model.ErrSettled if the delivery was missed
-	// or cancelled, or the content is gone; and otherwise as Claimed does.
-	// Its age limit starts again.
+	// or cancelled, or the content was given up; and otherwise as Claimed does.
+	// Its minimum retention starts again.
 	Requeue(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, message string, at time.Time) error
 
 	// ExpireStaging empties staging areas of everything that expired at or
@@ -650,22 +661,32 @@ type Catalogue interface {
 	// published, leaving out those with none.
 	ExpireStaging(ctx context.Context, now time.Time) (map[model.AccountRef]int, error)
 
-	// Expire applies the age limits of channels. It returns how many messages
-	// each subscription missed, leaving out those with none.
+	// Shred makes every message that has reached its channel's deadline let go
+	// of its content, whether or not anybody still waits for it or has claimed
+	// it. Files are those that nothing else needs. It also returns the next
+	// deadline that there is, or zero if there is none.
 	//
-	// A message that waits is missed once it has waited for the whole limit.
-	// One that was claimed is missed once the claim is as old as that, and the
-	// claim ends. A message that nobody waits for, or has claimed, lets go of
-	// its content at the limit; or at once, if the channel allows early release
-	// and there was somebody to collect it.
-	Expire(ctx context.Context, now time.Time) (map[model.SubscriptionRef]int, error)
+	// If the caller fails to delete a file, Forgotten will find it.
+	Shred(ctx context.Context, now time.Time) (Removed, time.Time, error)
 
-	// TakeGarbage forgets up to limit files that nothing has needed for as long
-	// as keep, and returns their keys, for the caller to delete. If the caller
-	// fails to, Forgotten will find them.
+	// Reclaim gives up the content of enough messages to free the given number
+	// of bytes. If there are not enough to do so, it does nothing, and returns
+	// false.
 	//
-	// The time counts from the first call to notice that a file is not needed.
-	TakeGarbage(ctx context.Context, now time.Time, keep time.Duration, limit int) ([]content.Key, error)
+	// First to go are those that nobody will miss, from the oldest: whose
+	// minimum retention is over, or that every subscription has settled if the
+	// channel allows early release. After them come those that somebody is
+	// still owed, once their minimum retention is over, again from the oldest.
+	// For a delivery in a queue, that starts again when it is claimed, and when
+	// it is queued again.
+	//
+	// Content goes only if everything that needs it can be given up. That
+	// includes messages in other channels, and staging areas.
+	Reclaim(ctx context.Context, now time.Time, bytes int64) (Removed, bool, error)
+
+	// TakeGarbage forgets up to limit files that no message or staging area
+	// needs any longer, and returns their keys, for the caller to delete.
+	TakeGarbage(ctx context.Context, limit int) ([]content.Key, error)
 
 	// Forgotten returns those of the given keys that are not in the catalogue.
 	Forgotten(context.Context, []content.Key) ([]content.Key, error)

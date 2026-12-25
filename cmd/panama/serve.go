@@ -13,10 +13,12 @@ import (
 	"time"
 
 	"github.com/TFBW/Panama/internal/api"
+	"github.com/TFBW/Panama/internal/catalogue"
 	"github.com/TFBW/Panama/internal/certs"
 	"github.com/TFBW/Panama/internal/config"
 	"github.com/TFBW/Panama/internal/core"
 	"github.com/TFBW/Panama/internal/metrics"
+	"github.com/TFBW/Panama/internal/model"
 )
 
 const (
@@ -56,6 +58,11 @@ func serve(ctx context.Context, args []string) (err error) {
 		}
 	}
 	events := metrics.NewEvents()
+	storage.Reclaimed = func(r catalogue.Removed) {
+		events.ReclaimedBytes.Add(float64(r.Bytes))
+		log.Info("made room", "files", len(r.Files), "bytes", r.Bytes)
+		logMissed(log, "files were removed to make room before they were collected", r.Missed)
+	}
 	handlers := &api.Server{Storage: storage, Log: log, Trusted: conf.Trusted(), Authorities: files.Authorities(), Events: events, IdleTimeout: idleTimeout, Stopping: ctx.Done()}
 	var servers []*http.Server
 	var listeners []net.Listener
@@ -101,8 +108,8 @@ func serve(ctx context.Context, args []string) (err error) {
 		log.Info("listening", "for", "metrics", "address", "http://"+l.Addr().String()+"/metrics")
 		servers = append(servers, &http.Server{
 			Handler: handlers.MetricsHandler(func(ctx context.Context) (metrics.Server, error) {
-				free, _, err := storage.Content.Space(ctx)
-				return metrics.Server{FreeBytes: free, Certificates: files.ServerExpiry()}, err
+				free, total, err := storage.Content.Space(ctx)
+				return metrics.Server{FreeBytes: free, FloorBytes: storage.Floor(total), Certificates: files.ServerExpiry()}, err
 			}),
 			ReadHeaderTimeout: 30 * time.Second,
 			WriteTimeout:      time.Minute,
@@ -160,9 +167,10 @@ func serve(ctx context.Context, args []string) (err error) {
 	return nil
 }
 
-// tidy keeps removing what is no longer needed.
+// tidy keeps removing what is no longer needed, and what has reached its
+// deadline.
 func tidy(ctx context.Context, s *core.Storage, events *metrics.Events, log *slog.Logger) {
-	repeat(ctx, tidyEvery, func() {
+	repeat(ctx, func() time.Duration {
 		t, err := s.Tidy(ctx)
 		// Even if it failed, some of it may have been done.
 		unpublished := 0
@@ -170,35 +178,43 @@ func tidy(ctx context.Context, s *core.Storage, events *metrics.Events, log *slo
 			unpublished += n
 			events.StagingExpired.Add(float64(n), a.Group, a.Account)
 		}
-		for sub, n := range t.Missed {
-			log.Warn("files reached their age limit before they were collected", "subscription", sub.String(), "files", n)
-		}
-		if t.Unfinished+unpublished+t.Unneeded+t.Orphans > 0 {
-			log.Info("tidied", "unfinished", t.Unfinished, "unpublished", unpublished, "unneeded", t.Unneeded, "orphans", t.Orphans)
+		logMissed(log, "files reached their deadline before they were collected", t.Missed)
+		if t.Unfinished+unpublished+t.Shredded+t.Unneeded+t.Orphans > 0 {
+			log.Info("tidied", "unfinished", t.Unfinished, "unpublished", unpublished, "deadline", t.Shredded, "unneeded", t.Unneeded, "orphans", t.Orphans)
 		}
 		if err != nil && ctx.Err() == nil {
 			log.Error("tidying failed", "error", err)
+			return time.Minute
 		}
+		if t.Next.IsZero() {
+			return tidyEvery
+		}
+		return min(tidyEvery, max(time.Until(t.Next), time.Second))
 	})
+}
+
+func logMissed(log *slog.Logger, what string, missed map[model.SubscriptionRef]int) {
+	for sub, n := range missed {
+		log.Warn(what, "subscription", sub.String(), "files", n)
+	}
 }
 
 // recordSeen keeps writing down who was seen.
 func recordSeen(ctx context.Context, s *core.Storage, log *slog.Logger) {
-	repeat(ctx, seenEvery, func() {
+	repeat(ctx, func() time.Duration {
 		if err := s.RecordSeen(ctx); err != nil && ctx.Err() == nil {
 			log.Error("the latest activity was not recorded", "error", err)
 		}
+		return seenEvery
 	})
 }
 
-// repeat does something now, and then at intervals until ctx ends.
-func repeat(ctx context.Context, interval time.Duration, do func()) {
-	every := time.NewTicker(interval)
-	defer every.Stop()
+// repeat does something now, and again each time that it asks for, until ctx
+// ends.
+func repeat(ctx context.Context, do func() time.Duration) {
 	for {
-		do()
 		select {
-		case <-every.C:
+		case <-time.After(do()):
 		case <-ctx.Done():
 			return
 		}

@@ -16,7 +16,7 @@ groups:
         purpose: Daily logs from the frobnicators, for whoever needs them
         team: ISP Operations
         content: Plain text, one event to a line
-        retention: {days: 30, alert_after_days: 3}  # billing needs time to recover
+        retention: {min_days: 30, alert_after_days: 3}  # billing needs time to recover
         publishers:
           sites:
             purpose: Each site sends its own log, nightly

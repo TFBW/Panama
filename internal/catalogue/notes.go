@@ -103,6 +103,13 @@ func number(f *float64) string {
 	return strconv.FormatFloat(*f, 'g', -1, 64)
 }
 
+func whole(n *int) string {
+	if n == nil {
+		return ""
+	}
+	return strconv.Itoa(*n)
+}
+
 func date(t time.Time) string {
 	if t.IsZero() {
 		return ""
@@ -122,7 +129,8 @@ func (c Channel) Change(old Channel, by Created) (Note, bool) {
 	var d differences
 	d.about(old.About, c.About)
 	d.add("content", old.Content, c.Content)
-	d.add("retention days", strconv.Itoa(old.Retention.Days), strconv.Itoa(c.Retention.Days))
+	d.add("minimum days", strconv.Itoa(old.MinDays), strconv.Itoa(c.MinDays))
+	d.add("maximum days", whole(old.MaxDays), whole(c.MaxDays))
 	d.add("alert after days", number(old.Retention.AlertAfterDays), number(c.Retention.AlertAfterDays))
 	d.add("early release", strconv.FormatBool(old.Retention.EarlyRelease), strconv.FormatBool(c.Retention.EarlyRelease))
 	return d.note(by)

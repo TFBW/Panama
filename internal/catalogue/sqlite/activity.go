@@ -155,7 +155,7 @@ func (c *Catalogue) Seen(ctx context.Context, s catalogue.Sightings) error {
 	})
 }
 
-func (c *Catalogue) Statistics(ctx context.Context, group string) (out catalogue.Statistics, err error) {
+func (c *Catalogue) Statistics(ctx context.Context, group string, now time.Time) (out catalogue.Statistics, err error) {
 	tx, err := c.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true}) // so that it all agrees
 	if err != nil {
 		return out, err
@@ -203,5 +203,13 @@ func (c *Catalogue) Statistics(ctx context.Context, group string) (out catalogue
 	    WHERE k.expires_at IS NOT NULL AND ?1 IN ('', g.name) GROUP BY a.id ORDER BY g.name, a.name`, group); err != nil {
 		return out, err
 	}
-	return out, tx.QueryRowContext(ctx, "SELECT coalesce(sum(length), 0) FROM blobs").Scan(&out.HeldBytes)
+	if err := tx.QueryRowContext(ctx, "SELECT coalesce(sum(length), 0) FROM blobs").Scan(&out.HeldBytes); err != nil || group != "" {
+		return out, err
+	}
+	if out.Reclaimable, err = reclaimable(ctx, tx, now, unmissed); err != nil {
+		return out, err
+	}
+	out.ReclaimableAtLoss, err = reclaimable(ctx, tx, now, unguarded)
+	out.ReclaimableAtLoss -= out.Reclaimable
+	return out, err
 }

@@ -96,7 +96,7 @@ func (f FollowUp) draft(now time.Time) string {
 	line("")
 	switch n := s.Backlog.Messages; {
 	case n > 0:
-		line("%s waiting (%s), the oldest since %s.%s", files(n), size(s.Backlog.Bytes), s.Backlog.Oldest.UTC().Format(dayFormat), loss(s.FirstLoss(), now))
+		line("%s waiting (%s), the oldest since %s.%s", files(n), size(s.Backlog.Bytes), s.Backlog.Oldest.UTC().Format(dayFormat), safety(s, now))
 	default:
 		line("Nothing is waiting at the moment.")
 	}
@@ -114,14 +114,23 @@ func (f FollowUp) draft(now time.Time) string {
 	return b.String()
 }
 
-func loss(at, now time.Time) string {
+// safety says how long what is waiting will be there.
+func safety(s catalogue.Subscription, now time.Time) string {
+	first, deadline := s.FirstLoss(), s.Deadline()
+	var out string
 	switch {
-	case at.IsZero():
-		return ""
-	case !at.After(now):
-		return " They are about to be deleted."
+	case first.IsZero():
+	case !deadline.IsZero() && !deadline.After(first):
+		return " Unless they are collected, we must start deleting them on " + deadline.UTC().Format(dayFormat) + "."
+	case first.After(now):
+		out = " We will keep them until " + first.UTC().Format(dayFormat) + ". After that, we start deleting them if we need the space."
+	default:
+		out = " We have kept them for as long as we promised, and will delete them when we need the space."
 	}
-	return " Unless they are collected, we start deleting them on " + at.UTC().Format(dayFormat) + "."
+	if !deadline.IsZero() {
+		out += " In any case, we must start deleting them on " + deadline.UTC().Format(dayFormat) + "."
+	}
+	return out
 }
 
 func files(n int64) string {

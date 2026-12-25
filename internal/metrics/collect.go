@@ -14,6 +14,7 @@ type Events struct {
 	AckMismatches  *Counter   // group, channel, subscription
 	StagingExpired *Counter   // group, account
 	AuthFailures   *Counter   // reason
+	ReclaimedBytes *Counter   // no labels
 	Requests       *Histogram // operation, code
 }
 
@@ -24,6 +25,7 @@ func NewEvents() *Events {
 		AckMismatches:  newCounter("panama_ack_mismatches", "Acknowledgements refused because the fingerprint was wrong.", "group", "channel", "subscription"),
 		StagingExpired: newCounter("panama_staging_expired", "Files that were staged, and never published.", "group", "account"),
 		AuthFailures:   newCounter("panama_auth_failures", "Requests that did not prove who they were from.", "reason"),
+		ReclaimedBytes: newCounter("panama_reclaimed_bytes", "Content removed to make room for more."),
 		Requests:       newHistogram("panama_http_request_duration_seconds", "How long requests took, including any waiting that the client asked for.", "operation", "code"),
 	}
 }
@@ -31,13 +33,14 @@ func NewEvents() *Events {
 // Server is what to report about the server as a whole.
 type Server struct {
 	FreeBytes    int64
+	FloorBytes   int64                // of free space, below which uploads are refused
 	Certificates map[string]time.Time // when that of each port expires
 }
 
 // Records describes a group, or all of them. Accounts are left out of the
 // description of one group.
 func Records(ctx context.Context, c catalogue.Catalogue, group string, now time.Time) (catalogue.Statistics, []Family, error) {
-	s, err := c.Statistics(ctx, group)
+	s, err := c.Statistics(ctx, group, now)
 	if err != nil {
 		return s, nil, err
 	}
@@ -95,13 +98,13 @@ func Records(ctx context.Context, c catalogue.Catalogue, group string, now time.
 		return func(f *Family, x sub, l []string) { at(f, fn(x), l...) }
 	}
 	subscriptions("panama_deliveries_acknowledged", "counter", "Messages acknowledged, ever.", value(func(x sub) float64 { return float64(x.Activity.Acknowledgements) }))
-	subscriptions("panama_deliveries_missed", "counter", "Messages deleted before they were collected, ever.", value(func(x sub) float64 { return float64(x.Activity.Misses) }))
+	subscriptions("panama_deliveries_missed", "counter", "Messages lost before they were collected, ever.", value(func(x sub) float64 { return float64(x.Activity.Misses) }))
 	subscriptions("panama_subscription_pending_messages", "gauge", "Messages waiting, including those claimed.", value(func(x sub) float64 { return float64(x.Backlog.Messages) }))
 	subscriptions("panama_subscription_pending_bytes", "gauge", "Size of the messages waiting.", value(func(x sub) float64 { return float64(x.Backlog.Bytes) }))
 	subscriptions("panama_subscription_claimed_messages", "gauge", "Messages claimed from a queue and not finished.", value(func(x sub) float64 { return float64(x.Backlog.Claimed) }))
 	subscriptions("panama_subscription_oldest_pending_timestamp_seconds", "gauge", "When the oldest message waiting was published.", when(func(x sub) time.Time { return x.Backlog.Oldest }))
 	subscriptions("panama_subscription_oldest_claimed_timestamp_seconds", "gauge", "When the oldest unfinished claim was made.", when(func(x sub) time.Time { return x.Backlog.OldestClaim }))
-	subscriptions("panama_subscription_first_loss_timestamp_seconds", "gauge", "When the next message will be deleted, if it is not collected.", when(sub.FirstLoss))
+	subscriptions("panama_subscription_first_loss_timestamp_seconds", "gauge", "When the next message can be lost, if it is not collected.", when(sub.FirstLoss))
 	subscriptions("panama_subscription_last_ack_timestamp_seconds", "gauge", "When a message was last acknowledged.", when(func(x sub) time.Time { return x.Activity.Acknowledged }))
 	subscriptions("panama_subscription_last_seen_timestamp_seconds", "gauge", "When a subscriber last asked for anything.", when(func(x sub) time.Time { return x.Activity.LastSeen() }))
 	subscriptions("panama_subscription_late", "gauge", "Whether a message has waited for too long.", value(func(x sub) float64 { return yes(x.Late(now)) }))
@@ -142,13 +145,17 @@ func All(ctx context.Context, c catalogue.Catalogue, e *Events, server Server, n
 	}
 	gauge("panama_storage_used_bytes", "Size of the content held. Each file counts once, however many need it.", float64(s.HeldBytes))
 	gauge("panama_storage_free_bytes", "Free space on the disk that holds the content.", float64(server.FreeBytes))
+	gauge("panama_storage_floor_bytes", "How much space must stay free. If an upload would leave less, and not enough can be reclaimed, it is refused.", float64(server.FloorBytes))
+	out = append(out, Family{Name: "panama_storage_reclaimable_bytes", Type: "gauge", Labels: []string{"collected"},
+		Help:    "Size of the content that can be removed if its space is needed, by whether everybody has collected it.",
+		Samples: []Sample{{Values: []string{"yes"}, Value: float64(s.Reclaimable)}, {Values: []string{"no"}, Value: float64(s.ReclaimableAtLoss)}}})
 	f := Family{Name: "panama_server_certificate_expiry_timestamp_seconds", Type: "gauge", Help: "When the certificate of a port expires.", Labels: []string{"port"}}
 	for _, port := range []string{"transfer", "management"} {
 		if t, ok := server.Certificates[port]; ok {
 			f.Samples = append(f.Samples, Sample{Values: []string{port}, Value: float64(t.Unix())})
 		}
 	}
-	return append(out, f, e.FetchedBytes.Family(""), e.AckMismatches.Family(""), e.StagingExpired.Family(""), e.AuthFailures.Family(""), e.Requests.Family()), nil
+	return append(out, f, e.FetchedBytes.Family(""), e.AckMismatches.Family(""), e.StagingExpired.Family(""), e.AuthFailures.Family(""), e.ReclaimedBytes.Family(""), e.Requests.Family()), nil
 }
 
 // Group describes one group.

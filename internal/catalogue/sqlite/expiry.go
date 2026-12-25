@@ -3,8 +3,11 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"time"
 
+	"github.com/TFBW/Panama/internal/catalogue"
 	"github.com/TFBW/Panama/internal/content"
 	"github.com/TFBW/Panama/internal/model"
 )
@@ -34,55 +37,54 @@ func (c *Catalogue) ExpireStaging(ctx context.Context, now time.Time) (map[model
 
 const dayMilli = 24 * 60 * 60 * 1000
 
-func (c *Catalogue) Expire(ctx context.Context, now time.Time) (map[model.SubscriptionRef]int, error) {
-	out := map[model.SubscriptionRef]int{}
-	err := c.change(ctx, func(tx *sql.Tx) error {
-		// End claims that are too old. Their deliveries are dealt with below,
-		// along with the rest.
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE work SET ended_at = ?1, outcome = 'expired' WHERE ended_at IS NULL AND EXISTS (
-				SELECT 1 FROM subscriptions s JOIN channels c ON c.id = s.channel_id
-				WHERE s.id = work.subscription_id AND work.claimed_at <= ?1 - c.keep_days * ?2)`, now.UnixMilli(), dayMilli); err != nil {
+// giveUp makes messages let go of their content. Whoever is still owed one has
+// missed it.
+func giveUp(ctx context.Context, tx *sql.Tx, now time.Time, messages []int64, out *catalogue.Removed) error {
+	for _, m := range messages {
+		if _, err := tx.ExecContext(ctx, "UPDATE messages SET needs_content = 0 WHERE seq = ?", m); err != nil {
 			return err
 		}
 		type missed struct {
-			subscription, message int64
-			ref                   model.SubscriptionRef
+			id  int64
+			ref model.SubscriptionRef
 		}
 		found, err := collect(ctx, tx, func(rows *sql.Rows) (m missed, err error) {
-			return m, rows.Scan(&m.subscription, &m.message, &m.ref.Group, &m.ref.Channel, &m.ref.Subscription)
-		}, `
-			SELECT d.subscription_id, d.message_seq, g.name, c.name, s.name
-			FROM subscriptions s JOIN channels c ON c.id = s.channel_id JOIN groups g ON g.id = c.group_id
-			JOIN deliveries d ON d.subscription_id = s.id AND d.settled_at IS NULL JOIN messages m ON m.seq = d.message_seq
-			WHERE (d.state = 'pending' AND coalesce(d.requeued_at, m.published_at) <= ?1 - c.keep_days * ?2)
-			OR (d.state = 'claimed' AND NOT EXISTS (
-				SELECT 1 FROM work w WHERE w.subscription_id = d.subscription_id AND w.message_seq = d.message_seq AND w.ended_at IS NULL))`,
-			now.UnixMilli(), dayMilli)
+			return m, rows.Scan(&m.id, &m.ref.Group, &m.ref.Channel, &m.ref.Subscription)
+		}, `SELECT s.id, g.name, c.name, s.name FROM deliveries d JOIN subscriptions s ON s.id = d.subscription_id
+		    JOIN channels c ON c.id = s.channel_id JOIN groups g ON g.id = c.group_id
+		    WHERE d.message_seq = ? AND d.settled_at IS NULL`, m)
 		if err != nil {
 			return err
 		}
-		for _, m := range found {
-			if _, err := tx.ExecContext(ctx, "UPDATE deliveries SET state = 'missed', settled_at = ? WHERE subscription_id = ? AND message_seq = ?", now.UnixMilli(), m.subscription, m.message); err != nil {
+		for _, f := range found {
+			if _, err := tx.ExecContext(ctx, "UPDATE work SET ended_at = ?, outcome = 'missed' WHERE subscription_id = ? AND message_seq = ? AND ended_at IS NULL", now.UnixMilli(), f.id, m); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, "UPDATE subscriptions SET missed_at = max(?, coalesce(missed_at, 0)), misses = misses + 1 WHERE id = ?", now.UnixMilli(), m.subscription); err != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE deliveries SET state = 'missed', settled_at = ? WHERE subscription_id = ? AND message_seq = ?", now.UnixMilli(), f.id, m); err != nil {
 				return err
 			}
-			out[m.ref]++
+			if _, err := tx.ExecContext(ctx, "UPDATE subscriptions SET missed_at = max(?, coalesce(missed_at, 0)), misses = misses + 1 WHERE id = ?", now.UnixMilli(), f.id); err != nil {
+				return err
+			}
+			if out.Missed == nil {
+				out.Missed = map[model.SubscriptionRef]int{}
+			}
+			out.Missed[f.ref]++
 		}
-		_, err = tx.ExecContext(ctx, `
-			UPDATE messages SET needs_content = 0 WHERE needs_content = 1
-			AND NOT EXISTS (SELECT 1 FROM deliveries WHERE message_seq = messages.seq AND settled_at IS NULL)
-			AND EXISTS (SELECT 1 FROM channels c WHERE c.id = messages.channel_id AND (
-				messages.published_at <= ?1 - c.keep_days * ?2
-				OR c.early_release AND EXISTS (SELECT 1 FROM deliveries WHERE message_seq = messages.seq)))`, now.UnixMilli(), dayMilli)
-		return err
-	})
-	if err != nil {
-		return nil, err
 	}
-	return out, nil
+	return nil
+}
+
+// kept fails if a message has let go of its content. Some other message may
+// still have the same.
+func kept(ctx context.Context, q querier, message int64) error {
+	var kept bool
+	if err := q.QueryRowContext(ctx, "SELECT needs_content FROM messages WHERE seq = ?", message).Scan(&kept); err != nil {
+		return err
+	} else if !kept {
+		return fmt.Errorf("%w: its content is no longer kept", model.ErrSettled)
+	}
+	return nil
 }
 
 // unneeded is a condition on a row of blobs, called b.
@@ -90,14 +92,152 @@ const unneeded = `
 	NOT EXISTS (SELECT 1 FROM staging WHERE fingerprint = b.fingerprint AND published = 0)
 	AND NOT EXISTS (SELECT 1 FROM messages WHERE fingerprint = b.fingerprint AND needs_content = 1)`
 
-func (c *Catalogue) TakeGarbage(ctx context.Context, now time.Time, keep time.Duration, limit int) (keys []content.Key, err error) {
+// forget deletes the row of some content, if nothing needs it.
+func forget(ctx context.Context, tx *sql.Tx, fingerprint string, out *catalogue.Removed) error {
+	var k content.Key
+	var n int64
+	err := tx.QueryRowContext(ctx, "DELETE FROM blobs AS b WHERE fingerprint = ? AND "+unneeded+" RETURNING key, length", fingerprint).Scan(&k, &n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	out.Files, out.Bytes = append(out.Files, k), out.Bytes+n
+	return err
+}
+
+type held struct {
+	message     int64
+	fingerprint string
+	length      int64
+}
+
+func scanHeld(rows *sql.Rows) (h held, err error) {
+	return h, rows.Scan(&h.message, &h.fingerprint, &h.length)
+}
+
+func (c *Catalogue) Shred(ctx context.Context, now time.Time) (out catalogue.Removed, next time.Time, err error) {
 	err = c.change(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "UPDATE blobs AS b SET unneeded_since = ? WHERE unneeded_since IS NULL AND "+unneeded, now.UnixMilli()); err != nil {
+		due, err := collect(ctx, tx, scanHeld, `
+			SELECT m.seq, m.fingerprint, m.length FROM channels c JOIN messages m ON m.channel_id = c.id AND m.needs_content = 1
+			WHERE c.max_days IS NOT NULL AND m.published_at <= ? - c.max_days * ? ORDER BY m.seq`, now.UnixMilli(), dayMilli)
+		if err != nil {
 			return err
 		}
+		for _, h := range due {
+			if err := giveUp(ctx, tx, now, []int64{h.message}, &out); err != nil {
+				return err
+			}
+			if err := forget(ctx, tx, h.fingerprint, &out); err != nil {
+				return err
+			}
+		}
+		return tx.QueryRowContext(ctx, `
+			SELECT min((SELECT min(published_at) FROM messages WHERE channel_id = c.id AND needs_content = 1) + c.max_days * ?)
+			FROM channels c WHERE c.max_days IS NOT NULL`, dayMilli).Scan(milli{&next})
+	})
+	if err != nil {
+		return catalogue.Removed{}, time.Time{}, err
+	}
+	return out, next, nil
+}
+
+// These are conditions on a row of messages called m, and its channel c. The
+// parameters are the time, and the length of a day.
+const (
+	// unmissed is true if nobody would miss the message's content.
+	unmissed = `(
+		(m.published_at <= ?1 - c.min_days * ?2 OR c.early_release AND EXISTS (SELECT 1 FROM deliveries WHERE message_seq = m.seq))
+		AND NOT EXISTS (SELECT 1 FROM deliveries WHERE message_seq = m.seq AND settled_at IS NULL))`
+
+	// unguarded is true if it has no guarantee, whoever would miss it.
+	unguarded = `(
+		(m.published_at <= ?1 - c.min_days * ?2 OR c.early_release AND EXISTS (SELECT 1 FROM deliveries WHERE message_seq = m.seq))
+		AND NOT EXISTS (
+			SELECT 1 FROM deliveries d WHERE d.message_seq = m.seq AND d.settled_at IS NULL AND ?1 - c.min_days * ?2 < coalesce(
+				(SELECT claimed_at FROM work w WHERE w.subscription_id = d.subscription_id AND w.message_seq = d.message_seq AND w.ended_at IS NULL),
+				d.requeued_at, m.published_at)))`
+)
+
+// giveable selects messages whose content can go, because the condition is true
+// of every message that has it, and nobody has it staged.
+func giveable(condition string) string {
+	return `FROM messages m JOIN channels c ON c.id = m.channel_id
+		WHERE m.needs_content = 1 AND ` + condition + `
+		AND NOT EXISTS (SELECT 1 FROM staging WHERE fingerprint = m.fingerprint AND published = 0)
+		AND NOT EXISTS (
+			SELECT 1 FROM messages o WHERE o.fingerprint = m.fingerprint AND o.needs_content = 1 AND o.seq <> m.seq
+			AND NOT EXISTS (SELECT 1 FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.seq = o.seq AND ` + condition + `))`
+}
+
+// reclaimable returns how much content meets a condition.
+func reclaimable(ctx context.Context, q querier, now time.Time, condition string) (n int64, err error) {
+	err = q.QueryRowContext(ctx, "SELECT coalesce(sum(length), 0) FROM (SELECT DISTINCT m.fingerprint, m.length "+giveable(condition)+")", now.UnixMilli(), dayMilli).Scan(&n)
+	return n, err
+}
+
+func (c *Catalogue) Reclaim(ctx context.Context, now time.Time, bytes int64) (out catalogue.Removed, ok bool, err error) {
+	err = c.change(ctx, func(tx *sql.Tx) error {
+		var chosen []string
+		seen := map[string]bool{}
+		found := int64(0)
+		for _, condition := range []string{unmissed, unguarded} {
+			err := choose(ctx, tx, "SELECT m.seq, m.fingerprint, m.length "+giveable(condition)+" ORDER BY m.seq", func(h held) bool {
+				if found < bytes && !seen[h.fingerprint] {
+					seen[h.fingerprint] = true
+					chosen = append(chosen, h.fingerprint)
+					found += h.length
+				}
+				return found < bytes
+			}, now.UnixMilli(), dayMilli)
+			if err != nil {
+				return err
+			}
+		}
+		if ok = found >= bytes; !ok {
+			return nil
+		}
+		for _, fp := range chosen {
+			ms, err := collect(ctx, tx, func(rows *sql.Rows) (m int64, err error) { return m, rows.Scan(&m) }, "SELECT seq FROM messages WHERE fingerprint = ? AND needs_content = 1", fp)
+			if err != nil {
+				return err
+			}
+			if err := giveUp(ctx, tx, now, ms, &out); err != nil {
+				return err
+			}
+			if err := forget(ctx, tx, fp, &out); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return catalogue.Removed{}, false, err
+	}
+	return out, ok, nil
+}
+
+// choose passes rows to more until it returns false.
+func choose(ctx context.Context, tx *sql.Tx, query string, more func(held) bool, args ...any) error {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		h, err := scanHeld(rows)
+		if err != nil {
+			return err
+		}
+		if !more(h) {
+			break
+		}
+	}
+	return errors.Join(rows.Err(), rows.Close())
+}
+
+func (c *Catalogue) TakeGarbage(ctx context.Context, limit int) (keys []content.Key, err error) {
+	err = c.change(ctx, func(tx *sql.Tx) error {
 		keys, err = collect(ctx, tx, scanKey, `
-			DELETE FROM blobs WHERE fingerprint IN (SELECT fingerprint FROM blobs b WHERE unneeded_since <= ? AND `+unneeded+` LIMIT ?)
-			RETURNING key`, now.Add(-keep).UnixMilli(), limit)
+			DELETE FROM blobs WHERE fingerprint IN (SELECT fingerprint FROM blobs b WHERE `+unneeded+` LIMIT ?) RETURNING key`, limit)
 		return err
 	})
 	if err != nil {

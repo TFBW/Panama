@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/TFBW/Panama/internal/catalogue"
+	"github.com/TFBW/Panama/internal/content"
 	"github.com/TFBW/Panama/internal/content/contenttest"
 	"github.com/TFBW/Panama/internal/core"
 	"github.com/TFBW/Panama/internal/model"
@@ -154,9 +155,10 @@ func TestExpiryDuringFetch(t *testing.T) {
 		}
 		e := &expiring{Catalogue: s.Catalogue}
 		s.Catalogue = e
+		setMaximum(t, e.Catalogue, 14)
 		e.then = func() {
 			s.Now = func() time.Time { return time.Now().Add(15 * 24 * time.Hour) }
-			wantTidied(t, s, core.Tidied{Missed: map[model.SubscriptionRef]int{archive(logs): 1}, Unneeded: 1})
+			wantTidied(t, s, core.Tidied{Missed: map[model.SubscriptionRef]int{archive(logs): 1}, Shredded: 1})
 		}
 		if _, _, err := s.Fetch(ctx, reader, archive(logs), ms.Messages[0].Message); !errors.Is(err, model.ErrSettled) {
 			t.Errorf("Fetch = %v, want ErrSettled", err)
@@ -164,24 +166,113 @@ func TestExpiryDuringFetch(t *testing.T) {
 	})
 }
 
-// Content stays for a while after the last subscriber has it, and then goes.
-func TestKeptAWhile(t *testing.T) {
+// setMaximum gives logs a deadline.
+func setMaximum(t *testing.T, c catalogue.Catalogue, days int) {
+	t.Helper()
+	ch, err := c.GetChannel(ctx, logs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch.MaxDays = &days
+	if err := c.UpdateChannel(ctx, ch, catalogue.Created{At: time.Now(), By: "test"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// small is a disk with room for 1000 bytes.
+type small struct {
+	content.Store
+	other int64 // space that something else has taken
+}
+
+func (s *small) Space(ctx context.Context) (free, total int64, err error) {
+	free = 1000 - s.other
+	err = s.Keys(ctx, time.Now().Add(time.Hour), func(k content.Key) error {
+		fp, err := k.Fingerprint()
+		free -= fp.Length
+		return err
+	})
+	return free, 1000, err
+}
+
+func TestMakingRoom(t *testing.T) {
 	each(t, func(t *testing.T, s *core.Storage) {
-		s.Settings.KeepUnneeded = 24 * time.Hour
+		disk := &small{Store: s.Content}
+		s.Content = disk
+		now := time.Now()
+		s.Now = func() time.Time { return now }
+		var made []catalogue.Removed
+		s.Reclaimed = func(r catalogue.Removed) { made = append(made, r) }
+		send := func(size int) (string, model.Fingerprint) {
+			t.Helper()
+			data := contenttest.Data(size)
+			if _, err := s.Accept(ctx, site, contenttest.Fingerprint(data), ""); err != nil {
+				t.Fatal(err)
+			}
+			fp := upload(t, s, site, data)
+			ms, err := s.Catalogue.Publish(ctx, catalogue.PublishRequest{Account: site, Fingerprint: fp, Targets: []catalogue.Target{{Channel: logs}}, At: now, RememberUntil: now})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ms.Messages[0].Message, fp
+		}
+		refused := func(what string, size int) {
+			t.Helper()
+			before := countFiles(t, s)
+			if _, err := s.Accept(ctx, site, contenttest.Fingerprint(contenttest.Data(size)), ""); !errors.Is(err, content.ErrNoSpace) {
+				t.Errorf("%s: Accept = %v, want ErrNoSpace", what, err)
+			}
+			if after := countFiles(t, s); after != before {
+				t.Errorf("%s: %d files became %d, though the upload was refused", what, before, after)
+			}
+		}
+
+		// The floor is 100 bytes, so 900 can be used.
+		m1, fp1 := send(300)
+		send(300)
+		send(300)
+		refused("while all of it is owed, and safe", 1)
+		if err := s.Acknowledge(ctx, reader, archive(logs), m1, fp1); err != nil {
+			t.Fatal(err)
+		}
+		refused("too large for what everybody has", 301)
+		send(300)
+		if len(made) != 1 || len(made[0].Files) != 1 || made[0].Bytes != 300 || len(made[0].Missed) != 0 {
+			t.Errorf("made room with %+v", made)
+		}
+		if n := countFiles(t, s); n != 3 {
+			t.Errorf("%d files are left, want 3", n)
+		}
+
+		now = now.Add(14 * 24 * time.Hour)
+		wantTidied(t, s, core.Tidied{}) // which leaves everything, because nobody needs the room
+		disk.other = 100
+		wantTidied(t, s, core.Tidied{}) // even so
+		send(200)
+		if len(made) != 2 || len(made[1].Files) != 1 || made[1].Missed[archive(logs)] != 1 {
+			t.Errorf("made room with %+v", made)
+		}
+		refused("larger than everything that can go", 900)
+	})
+}
+
+func TestDeadlines(t *testing.T) {
+	each(t, func(t *testing.T, s *core.Storage) {
+		setMaximum(t, s.Catalogue, 20)
 		now := time.Now()
 		s.Now = func() time.Time { return now }
 		fp := upload(t, s, site, contenttest.Data(100))
-		ms, err := s.Catalogue.Publish(ctx, catalogue.PublishRequest{Account: site, Fingerprint: fp, Targets: []catalogue.Target{{Channel: logs}}, At: now, RememberUntil: now})
-		if err != nil {
+		if _, err := s.Catalogue.Publish(ctx, catalogue.PublishRequest{Account: site, Fingerprint: fp, Targets: []catalogue.Target{{Channel: logs}}, At: now, RememberUntil: now}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Acknowledge(ctx, reader, archive(logs), ms.Messages[0].Message, fp); err != nil {
-			t.Fatal(err)
+		deadline := now.Truncate(time.Millisecond).Add(20 * 24 * time.Hour)
+		if got, err := s.Tidy(ctx); err != nil || !got.Next.Equal(deadline) {
+			t.Errorf("Tidy = %+v, %v; want the next at %s", got, err, deadline)
 		}
-		wantTidied(t, s, core.Tidied{})
-		now = now.Add(23 * time.Hour)
-		wantTidied(t, s, core.Tidied{})
-		now = now.Add(time.Hour)
-		wantTidied(t, s, core.Tidied{Unneeded: 1})
+		now = deadline
+		wantTidied(t, s, core.Tidied{Shredded: 1, Missed: map[model.SubscriptionRef]int{archive(logs): 1}})
+		if n := countFiles(t, s); n != 0 {
+			t.Errorf("%d files are left after the deadline", n)
+		}
 	})
 }

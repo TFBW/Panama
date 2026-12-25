@@ -152,7 +152,7 @@ func (c *Catalogue) FinishWork(ctx context.Context, by model.AccountRef, item st
 			return model.ErrMismatch
 		case outcome == "finished":
 			return nil
-		case outcome == "expired":
+		case outcome == "missed":
 			return settled("missed")
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE work SET ended_at = ?, outcome = 'finished' WHERE id = ?", at.UnixMilli(), item); err != nil {
@@ -172,7 +172,7 @@ func (c *Catalogue) Requeue(ctx context.Context, by model.AccountRef, s model.Su
 		if err != nil {
 			return err
 		}
-		seq, state, fp, err := findDelivery(ctx, tx, id, message)
+		seq, state, _, err := findDelivery(ctx, tx, id, message)
 		switch {
 		case err != nil:
 			return err
@@ -183,19 +183,10 @@ func (c *Catalogue) Requeue(ctx context.Context, by model.AccountRef, s model.Su
 		case state != "claimed" && state != "acknowledged":
 			return settled(state)
 		}
-		var held bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM blobs WHERE fingerprint = ?)", fp).Scan(&held); err != nil {
+		if err := kept(ctx, tx, seq); err != nil {
 			return err
-		} else if !held {
-			return fmt.Errorf("%w: its content is no longer kept", model.ErrSettled)
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE work SET ended_at = ?, outcome = 'requeued' WHERE subscription_id = ? AND message_seq = ? AND ended_at IS NULL", at.UnixMilli(), id, seq); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE messages SET needs_content = 1 WHERE seq = ?", seq); err != nil {
-			return err
-		}
-		if err := needed(ctx, tx, fp); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, "UPDATE deliveries SET state = 'pending', settled_at = NULL, requeued_at = ? WHERE subscription_id = ? AND message_seq = ?", at.UnixMilli(), id, seq)

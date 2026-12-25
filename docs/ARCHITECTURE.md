@@ -65,7 +65,7 @@ Email, chat and ticketing are not modules. The management API offers an **event 
 - publish a staged upload to a set of channels, creating every message and delivery
 - claim the oldest message in a queue
 - acknowledge a delivery
-- expire messages up to a given time
+- give up enough content to free some space, noting who missed what
 
 Each is atomic. An implementation may achieve that however its database does it best. A generic "read and write rows" interface would push locking differences between databases up into the core.
 

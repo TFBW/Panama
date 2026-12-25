@@ -65,7 +65,7 @@ func (c *Catalogue) Claimed(_ context.Context, by model.AccountRef, ref model.Su
 
 func (c *Catalogue) findWork(by model.AccountRef, item string) (*claim, error) {
 	i := slices.IndexFunc(c.claims, func(w *claim) bool { return w.id == item && w.account == by })
-	if i < 0 || c.claims[i].ended && !c.claims[i].finished && !c.claims[i].expired {
+	if i < 0 || c.claims[i].ended && !c.claims[i].finished && !c.claims[i].missed {
 		return nil, need(false, "work item", item)
 	}
 	return c.claims[i], nil
@@ -98,7 +98,7 @@ func (c *Catalogue) FinishWork(_ context.Context, by model.AccountRef, item stri
 	if fp != nil && *fp != w.d.m.fp {
 		return model.ErrMismatch
 	}
-	if w.expired {
+	if w.missed {
 		return settled("missed")
 	}
 	if !w.ended {
@@ -129,14 +129,12 @@ func (c *Catalogue) Requeue(_ context.Context, by model.AccountRef, ref model.Su
 	if d.missed {
 		return settled("missed")
 	}
-	b := c.blobs[d.m.fp]
-	if b == nil {
+	if d.m.done {
 		return fmt.Errorf("%w: its content is no longer kept", model.ErrSettled)
 	}
 	if w != nil {
 		w.ended = true
 	}
 	d.acknowledged, d.requeued = time.Time{}, at.Truncate(time.Millisecond)
-	d.m.done, b.unneeded = false, time.Time{}
 	return nil
 }

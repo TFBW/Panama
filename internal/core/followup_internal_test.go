@@ -80,7 +80,7 @@ func TestDraft(t *testing.T) {
 		"- What depends on them: The invoices\n",
 		"- Set up: Thursday 13 February 2025, by it/admin\n",
 		"- Last collected: Tuesday 10 March 2026. Until then it was usually about every day\n",
-		"12 files are waiting (34.5 MB), the oldest since Tuesday 10 March 2026. Unless they are collected, we start deleting them on Tuesday 24 March 2026.\n",
+		"12 files are waiting (34.5 MB), the oldest since Tuesday 10 March 2026. We will keep them until Tuesday 24 March 2026. After that, we start deleting them if we need the space.\n",
 		"1 file has been deleted before anyone collected it, most recently on Sunday 1 September 2025.\n",
 		"subscription isp/logs/billing.\n",
 	} {
@@ -89,8 +89,18 @@ func TestDraft(t *testing.T) {
 		}
 	}
 
-	if draft := f.draft(now.AddDate(0, 0, 5)); !strings.Contains(draft, "They are about to be deleted.") || strings.Contains(draft, "start deleting") {
+	if draft := f.draft(now.AddDate(0, 0, 5)); !strings.Contains(draft, "for as long as we promised") || strings.Contains(draft, "We will keep") {
 		t.Errorf("after the time has come:\n%s", draft)
+	}
+
+	for days, want := range map[int]string{
+		14: " Unless they are collected, we must start deleting them on Tuesday 24 March 2026.\n",
+		20: " if we need the space. In any case, we must start deleting them on Monday 30 March 2026.\n",
+	} {
+		f.Subscription.Retention.MaxDays = &days
+		if draft := f.draft(now); !strings.Contains(draft, want) {
+			t.Errorf("no %q in:\n%s", want, draft)
+		}
 	}
 
 	f.Subscription.Activity, f.Subscription.Backlog, f.Subscription.Depends = catalogue.Activity{}, catalogue.Backlog{}, ""

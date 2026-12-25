@@ -1,8 +1,5 @@
-# Alerts for Prometheus. Point it at the metrics port:
-#
-#   scrape_configs:
-#     - job_name: panama
-#       static_configs: [{targets: ["127.0.0.1:8482"]}]
+# Alerts for Panama, in the form that Prometheus and vmalert both read. See
+# docs/METRICS.md for how to collect the metrics that they need.
 #
 # Panama decides what counts as late, overdue or lost, from what each channel
 # and publisher says is normal, so the rules need no thresholds of their own.
@@ -24,12 +21,13 @@ groups:
         annotations:
           summary: "{{ $labels.group }}/{{ $labels.channel }}/{{ $labels.subscription }} has stopped collecting its files"
 
-      # This one ignores silence, because the files are about to go.
+      # This one ignores silence. It need not mean that anything is lost: that
+      # depends on whether Panama needs the space, and the channel's max_days.
       - alert: PanamaFilesAboutToBeLost
         expr: panama_subscription_late == 1 and panama_subscription_first_loss_timestamp_seconds - time() < 86400
         labels: {severity: critical}
         annotations:
-          summary: "{{ $labels.group }}/{{ $labels.channel }}/{{ $labels.subscription }} loses its first file within a day"
+          summary: "{{ $labels.group }}/{{ $labels.channel }}/{{ $labels.subscription }} can lose files from tomorrow, or sooner"
 
       - alert: PanamaPublisherOverdue
         expr: panama_publisher_overdue == 1
@@ -57,14 +55,36 @@ groups:
         for: 5m
         labels: {severity: critical}
         annotations:
-          summary: "Panama's metrics cannot be read"
+          summary: "{{ $labels.instance }}: Panama's metrics cannot be read"
 
-      - alert: PanamaDiskFilling
-        expr: predict_linear(panama_storage_free_bytes[6h], 2 * 86400) < 0
+      # If metrics are pushed from Panama's own machine, and that goes down, there
+      # is nothing left to say so. This notices the gap, for a day.
+      - alert: PanamaVanished
+        expr: last_over_time(up{job="panama"}[1d]) unless up{job="panama"}
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }}: nothing has been heard from Panama's machine"
+
+      # Files that everybody has collected make way for new ones. These say when
+      # there will be too few of those, and then when there will be none at all.
+      - alert: PanamaMustLoseFiles
+        expr: |
+          predict_linear((panama_storage_free_bytes - panama_storage_floor_bytes
+            + ignoring(collected) panama_storage_reclaimable_bytes{collected="yes"})[6h:5m], 2 * 86400) < 0
         for: 1h
         labels: {severity: warning}
         annotations:
-          summary: "At this rate, Panama's disk will be full within two days"
+          summary: "{{ $labels.instance }}: within two days, Panama must delete files that nobody has collected, or refuse uploads"
+
+      - alert: PanamaDiskFull
+        expr: |
+          predict_linear((panama_storage_free_bytes - panama_storage_floor_bytes
+            + sum without (collected) (panama_storage_reclaimable_bytes))[6h:5m], 86400) < 0
+        for: 1h
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }}: within a day, Panama must refuse uploads"
 
       - alert: PanamaCertificateExpiring
         expr: panama_server_certificate_expiry_timestamp_seconds - time() < 14 * 86400

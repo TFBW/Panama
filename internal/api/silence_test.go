@@ -97,10 +97,14 @@ func TestSilence(t *testing.T) {
 	f.later(4 * days)
 	f.has("the silence is over", get(), `{"silenced_until":null,"health":"late"}`)
 
-	// Too late.
+	// Too late: after 15 days, somebody else needs the space.
 	f.later(3 * days)
-	if _, err := f.storage.Tidy(ctx); err != nil {
-		t.Fatal(err)
+	f.has("kept for now", get(), `{"health":"late","pending_messages":1}`)
+	f.storage.Settings.MinFree = 1
+	f.want("no room for it", f.do(site, "PUT", staging([]byte("x")), []byte("x")), 507, "")
+	f.storage.Settings.MinFree = 0
+	if _, ok, err := f.storage.Catalogue.Reclaim(ctx, f.storage.Now(), 10); !ok || err != nil {
+		t.Fatal(ok, err)
 	}
 	f.has("lost", get(), `{"health":"missing_data","missed_messages":1,"pending_messages":0}`)
 

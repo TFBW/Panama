@@ -5,6 +5,8 @@ package core
 import (
 	"context"
 	"io"
+	"math"
+	"sync"
 	"time"
 
 	"github.com/TFBW/Panama/internal/catalogue"
@@ -28,9 +30,13 @@ type Storage struct {
 	Settings  Settings
 	Now       func() time.Time // time.Now, unless testing
 
-	arrivals signal // set off by each publication
-	arriving uploads
-	seen     sightings
+	// Reclaimed, if not nil, is told what was removed to make room.
+	Reclaimed func(catalogue.Removed)
+
+	reclaiming sync.Mutex
+	arrivals   signal // set off by each publication
+	arriving   uploads
+	seen       sightings
 }
 
 // Settings are the limits that Storage applies.
@@ -56,10 +62,6 @@ type Settings struct {
 	// bytes, unless it has a quota of its own. Nil means no limit.
 	StagingQuota *int64
 
-	// KeepUnneeded is how long to keep content that nothing needs any longer, so
-	// that a mistake can be put right.
-	KeepUnneeded time.Duration
-
 	// ReviewMonths is how long until somebody should confirm that a new
 	// subscription is still needed. Zero means never.
 	ReviewMonths int
@@ -73,7 +75,6 @@ var DefaultSettings = Settings{
 	StagingLife:  7 * 24 * time.Hour,
 	OrphanLife:   24 * time.Hour,
 	RepeatLife:   7 * 24 * time.Hour,
-	KeepUnneeded: 24 * time.Hour,
 	ReviewMonths: 12,
 	MinFree:      0.10,
 }
@@ -116,41 +117,88 @@ type Tidied struct {
 	Unfinished  int                           // partial uploads that were abandoned
 	Unpublished map[model.AccountRef]int      // staged files that were never published
 	Missed      map[model.SubscriptionRef]int // messages that nobody collected in time
-	Unneeded    int                           // content that nothing needed any longer
-	Orphans     int                           // content that the catalogue did not know of
+	Shredded    int                           // files that reached their deadline
+	Unneeded    int                           // files that nothing refers to any longer
+	Orphans     int                           // files that the catalogue did not know of
+
+	Next time.Time // the next deadline, by which to call Tidy again; zero if there is none
+}
+
+// deleteAll deletes files that the catalogue has forgotten.
+func (s *Storage) deleteAll(ctx context.Context, keys []content.Key) error {
+	for _, k := range keys {
+		if err := s.Content.Delete(ctx, k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// makeRoom reclaims space if storing so many more bytes would leave too little
+// free. It returns false if that is not possible, in which case nothing is lost.
+func (s *Storage) makeRoom(ctx context.Context, bytes int64) (bool, error) {
+	// One at a time, or several uploads could each reclaim the same shortfall.
+	s.reclaiming.Lock()
+	defer s.reclaiming.Unlock()
+	free, total, err := s.Content.Space(ctx)
+	if err != nil {
+		return false, err
+	}
+	short := s.Floor(total) - (free - bytes)
+	if short <= 0 {
+		return true, nil
+	}
+	removed, ok, err := s.Catalogue.Reclaim(ctx, s.Now(), short)
+	if err != nil || !ok {
+		return false, err
+	}
+	if s.Reclaimed != nil {
+		s.Reclaimed(removed)
+	}
+	// Whoever wanted the room may leave, but these are gone from the catalogue.
+	return true, s.deleteAll(context.WithoutCancel(ctx), removed.Files)
+}
+
+// Floor is how much space to leave free, in bytes.
+func (s *Storage) Floor(total int64) int64 {
+	return int64(math.Ceil(s.Settings.MinFree * float64(total)))
 }
 
 const batch = 500
 
-// Tidy removes whatever has expired or is no longer needed. It is safe to run
-// at any time, and to interrupt.
+// Tidy removes whatever has reached its deadline, has expired, or is no longer
+// needed. It does not reclaim space; Accept does, when somebody needs it. It is
+// safe to run at any time, and to interrupt.
 func (s *Storage) Tidy(ctx context.Context) (t Tidied, err error) {
 	now := s.Now()
+	// Deadlines come first, so that no other failure can get in their way.
+	shredded, next, err := s.Catalogue.Shred(ctx, now)
+	if err != nil {
+		return t, err
+	}
+	t.Next, t.Shredded, t.Missed = next, len(shredded.Files), shredded.Missed
+	if err := s.deleteAll(ctx, shredded.Files); err != nil {
+		return t, err
+	}
 	if t.Unfinished, err = s.Content.DiscardStale(ctx, now.Add(-s.Settings.StagingLife)); err != nil {
 		return t, err
 	}
 	if t.Unpublished, err = s.Catalogue.ExpireStaging(ctx, now); err != nil {
 		return t, err
 	}
-	if t.Missed, err = s.Catalogue.Expire(ctx, now); err != nil {
-		return t, err
-	}
 	for {
-		keys, err := s.Catalogue.TakeGarbage(ctx, now, s.Settings.KeepUnneeded, batch)
+		keys, err := s.Catalogue.TakeGarbage(ctx, batch)
 		if err != nil {
 			return t, err
 		}
-		for _, k := range keys {
-			if err := s.Content.Delete(ctx, k); err != nil {
-				return t, err
-			}
-			t.Unneeded++
+		if err := s.deleteAll(ctx, keys); err != nil {
+			return t, err
 		}
+		t.Unneeded += len(keys)
 		if len(keys) < batch {
 			break
 		}
 	}
-
 	var keys []content.Key
 	flush := func() error {
 		orphans, err := s.Catalogue.Forgotten(ctx, keys)

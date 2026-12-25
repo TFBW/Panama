@@ -1,8 +1,8 @@
-# Panama API description, draft 10. See docs/SPEC.md for behaviour.
+# Panama API description, draft 11. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.10
+  version: 1.0.0-draft.11
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -3287,13 +3287,24 @@ components:
           - Australia/Sydney
     Retention:
       type: object
+      description: Between `min_days` and `max_days`, a file stays for as long as there is room, and is deleted
+        when its space is needed.
       properties:
-        days:
+        min_days:
           type: integer
-          description: Content is deleted at this age, collected or not
+          description: How long a file is safe while somebody waits for it. In a queue, that starts again when it
+            is claimed or queued again.
           minimum: 1
           maximum: 3650
           default: 14
+        max_days:
+          type:
+          - integer
+          - 'null'
+          description: When a file must be deleted, counting from when it was published, whoever still wants it.
+            Null means never. At least `min_days`. The same content may remain in other channels and staging areas.
+          minimum: 1
+          maximum: 3650
         messages:
           type:
           - integer
@@ -3303,13 +3314,14 @@ components:
           x-panama-planned: true
         early_release:
           type: boolean
-          description: Delete content once every subscription has settled, not at its age limit
+          description: Once every subscription is done with a file, it is no longer protected by `min_days`. If
+            this is false, or there are no subscriptions, it is.
           default: true
         alert_after_days:
           type:
           - number
           - 'null'
-          description: When a file that waits counts as late. Null means half of `days`. At most `days`.
+          description: When a file that waits counts as late. Null means half of `min_days`. At most `min_days`.
     ChannelInput:
       type: object
       required:
@@ -3646,7 +3658,7 @@ components:
           - late
           - missing_data
           description: '`late` if a file has waited for longer than the channel allows. `missing_data` if files
-            were deleted before they were collected, and none has been acknowledged since.'
+            were lost before they were collected, and none has been acknowledged since.'
         silenced_until:
           type:
           - string
@@ -4092,7 +4104,7 @@ components:
           type:
           - string
           - 'null'
-          description: When the oldest pending file will be deleted
+          description: Until when everything that waits is safe. After that, the oldest can be deleted.
           format: date-time
         notes:
           type: array

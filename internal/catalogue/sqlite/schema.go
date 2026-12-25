@@ -8,7 +8,7 @@ package sqlite
 // of misunderstood.
 //
 // Times are in milliseconds since 1970, UTC.
-const baseline = 5
+const baseline = 6
 
 var migrations = []string{`
 CREATE TABLE groups (
@@ -76,7 +76,8 @@ CREATE TABLE channels (
 	team       TEXT NOT NULL,
 	contact    TEXT NOT NULL,
 	content    TEXT NOT NULL,
-	keep_days        INTEGER NOT NULL,
+	min_days         INTEGER NOT NULL,
+	max_days         INTEGER,
 	alert_after_days REAL,
 	early_release    INTEGER NOT NULL,
 	created_at INTEGER NOT NULL,
@@ -146,8 +147,7 @@ CREATE INDEX subscription_accounts_by_account ON subscription_accounts (account_
 CREATE TABLE blobs (
 	fingerprint TEXT NOT NULL PRIMARY KEY,
 	key         TEXT NOT NULL UNIQUE,
-	length      INTEGER NOT NULL,
-	unneeded_since INTEGER -- NULL if something needs it, or nobody has noticed yet
+	length      INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
 
 -- An unpublished row keeps its content from being deleted. A published one
@@ -180,12 +180,13 @@ CREATE TABLE messages (
 	description  TEXT NOT NULL,
 	uploaded     INTEGER NOT NULL, -- as in staging
 	published_at INTEGER NOT NULL,
-	needs_content INTEGER NOT NULL DEFAULT 1
+	needs_content INTEGER NOT NULL DEFAULT 1 -- 0 once its content was given up
 ) STRICT;
 CREATE INDEX messages_by_fingerprint ON messages (fingerprint);
 CREATE INDEX messages_by_staging ON messages (staging_id) WHERE staging_id IS NOT NULL;
 CREATE INDEX messages_by_channel ON messages (channel_id, seq);
-CREATE INDEX messages_needing_content ON messages (channel_id, seq) WHERE needs_content = 1;
+CREATE INDEX messages_with_content ON messages (seq) WHERE needs_content = 1;
+CREATE INDEX messages_to_shred ON messages (channel_id, published_at) WHERE needs_content = 1;
 
 CREATE TABLE deliveries (
 	subscription_id INTEGER NOT NULL REFERENCES subscriptions,
@@ -214,7 +215,7 @@ CREATE TABLE work (
 	worker          TEXT NOT NULL,
 	claimed_at      INTEGER NOT NULL,
 	ended_at        INTEGER,
-	outcome         TEXT CHECK (outcome IN ('finished', 'requeued', 'expired')),
+	outcome         TEXT CHECK (outcome IN ('finished', 'requeued', 'missed')),
 	FOREIGN KEY (subscription_id, message_seq) REFERENCES deliveries,
 	CHECK ((ended_at IS NULL) = (outcome IS NULL))
 ) STRICT;

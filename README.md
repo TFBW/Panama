@@ -13,6 +13,7 @@ helps you to find out why. There is no user interface yet.
 - [Architecture](docs/ARCHITECTURE.md): how it is put together
 - [API description](api/openapi.yaml)
 - [HTTPS and certificates](docs/CERTIFICATES.md)
+- [Collecting metrics](docs/METRICS.md)
 
 ## Trying it
 
@@ -49,7 +50,7 @@ If a worker dies, its job stays claimed until something else queues it again.
 ### Noticing silence
 
 A subscription is `late` when a file has waited for half as long as its channel
-keeps files, or for as long as `alert_after_days` says. A publisher is overdue if it
+promises to keep files, or for as long as `alert_after_days` says. A publisher is overdue if it
 sends nothing for longer than its `expected_gap_hours`. On the management port:
 
     m=http://127.0.0.1:8481/v1/isp-ops/frobnicator-logs
@@ -58,8 +59,7 @@ sends nothing for longer than its `expected_gap_hours`. On the management port:
     curl -K admin.curlrc $m/subscriptions/billing/notes
 
 Metrics for Prometheus are at `http://127.0.0.1:8482/metrics`, and
-[examples/prometheus-rules.yaml](examples/prometheus-rules.yaml) has alerts to go
-with them.
+[docs/METRICS.md](docs/METRICS.md) says how best to collect them, and what alerts to set.
 
 ## Clients and settings
 

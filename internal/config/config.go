@@ -35,7 +35,6 @@ type Config struct {
 	StagingDays     int      `yaml:"staging_days"`
 	StagingQuota    *int64   `yaml:"staging_quota_bytes"`
 	UploadShortcut  string   `yaml:"upload_shortcut"`
-	KeepUnneeded    int      `yaml:"keep_unreferenced_hours"`
 	ReviewMonths    int      `yaml:"review_months"`
 	FreeSpaceFloor  float64  `yaml:"free_space_floor_percent"`
 
@@ -129,15 +128,14 @@ staging_quota_bytes: null
 # account's own "group", on the whole "server", or not at all ("off").
 upload_shortcut: group
 
-# How long to keep a file after nothing needs it any longer. That is time to put
-# a mistake right, such as by queueing finished work again.
-keep_unreferenced_hours: 24
-
 # How long until somebody should confirm that a new subscription is still needed.
 # Nothing happens if nobody does, except that it is flagged. 0 means never.
 review_months: 12
 
-# Refuse uploads that would leave less of the disk free than this.
+# How much of the disk to leave free. When an upload would leave less, Panama
+# removes files to make room: first those that everybody has collected, and then
+# those older than their channel's min_days. If that is not enough, it removes
+# nothing, and refuses the upload.
 free_space_floor_percent: 10
 `
 
@@ -152,7 +150,6 @@ func Default() Config {
 	c.Management.Listen = "127.0.0.1:8481"
 	c.StagingDays = 7
 	c.Metrics.Listen = "127.0.0.1:8482"
-	c.KeepUnneeded = 24
 	c.ReviewMonths = 12
 	c.UploadShortcut = "group"
 	c.FreeSpaceFloor = 10
@@ -243,8 +240,6 @@ func (c *Config) check() error {
 		return fmt.Errorf("staging_days must be from 1 to %d", maxStagingDays)
 	case c.StagingQuota != nil && *c.StagingQuota < 0:
 		return errors.New("staging_quota_bytes cannot be negative; use null for no limit")
-	case c.KeepUnneeded < 0 || c.KeepUnneeded > 24*maxStagingDays:
-		return fmt.Errorf("keep_unreferenced_hours must be from 0 to %d", 24*maxStagingDays)
 	case c.ReviewMonths < 0 || c.ReviewMonths > 120:
 		return errors.New("review_months must be from 0 to 120")
 	case !(c.FreeSpaceFloor >= 0 && c.FreeSpaceFloor <= 100):
@@ -302,7 +297,6 @@ func (c Config) Settings() core.Settings {
 	}
 	s.StagingLife = time.Duration(c.StagingDays) * 24 * time.Hour
 	s.StagingQuota = c.StagingQuota
-	s.KeepUnneeded = time.Duration(c.KeepUnneeded) * time.Hour
 	s.ReviewMonths = c.ReviewMonths
 	s.Shortcut = shortcuts[c.UploadShortcut]
 	s.MinFree = c.FreeSpaceFloor / 100

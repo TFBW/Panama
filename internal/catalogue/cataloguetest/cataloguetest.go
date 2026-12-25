@@ -109,10 +109,12 @@ func Run(t *testing.T, open func(t *testing.T) catalogue.Catalogue) {
 		{"CertificateNews", certificateNews},
 		{"Disabled", disabled},
 		{"Backlog", backlog},
-		{"AgeLimit", ageLimit},
-		{"AgeLimitOfWork", ageLimitOfWork},
+		{"MinimumRetention", minimumRetention},
+		{"ReclaimingOrder", reclaimingOrder},
+		{"ReclaimingShared", reclaimingShared},
+		{"Deadlines", deadlines},
+		{"RetentionOfWork", retentionOfWork},
 		{"EarlyRelease", earlyRelease},
-		{"KeptAWhile", keptAWhile},
 		{"Activity", activity},
 		{"Notes", notes},
 		{"AutomaticNotes", automaticNotes},
@@ -608,7 +610,7 @@ func expiry(t *testing.T, c catalogue.Catalogue) {
 
 func takeGarbage(t *testing.T, c catalogue.Catalogue, limit int) []content.Key {
 	t.Helper()
-	ks, err := c.TakeGarbage(ctx, now, 0, limit)
+	ks, err := c.TakeGarbage(ctx, limit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -737,7 +739,7 @@ func concurrentStaging(t *testing.T, c catalogue.Catalogue) {
 					if err != nil && !errors.Is(err, model.ErrNotFound) { // others share the account
 						t.Error(err)
 					}
-					ks, err := c.TakeGarbage(ctx, now, 0, 10)
+					ks, err := c.TakeGarbage(ctx, 10)
 					if err != nil {
 						t.Error(err)
 					}

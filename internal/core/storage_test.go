@@ -48,13 +48,6 @@ func setUp(c catalogue.Catalogue) error {
 	return errors.Join(errs...)
 }
 
-// settings are the usual, except that content goes as soon as nothing needs it.
-func settings() core.Settings {
-	s := core.DefaultSettings
-	s.KeepUnneeded = 0
-	return s
-}
-
 // each runs a test with the storage used in production, and that used in tests.
 func each(t *testing.T, fn func(t *testing.T, s *core.Storage)) {
 	run := func(name string, open func(t *testing.T) (content.Store, catalogue.Catalogue)) {
@@ -63,7 +56,7 @@ func each(t *testing.T, fn func(t *testing.T, s *core.Storage)) {
 			if err := setUp(cat); err != nil {
 				t.Fatal(err)
 			}
-			fn(t, &core.Storage{Content: files, Catalogue: cat, Settings: settings(), Now: time.Now})
+			fn(t, &core.Storage{Content: files, Catalogue: cat, Settings: core.DefaultSettings, Now: time.Now})
 		})
 	}
 	run("memory", func(*testing.T) (content.Store, catalogue.Catalogue) { return memstore.New(), memory.New() })
@@ -159,7 +152,7 @@ func TestTidy(t *testing.T) {
 }
 
 func TestTidyInBatches(t *testing.T) {
-	s := &core.Storage{Content: memstore.New(), Catalogue: memory.New(), Settings: settings(), Now: time.Now}
+	s := &core.Storage{Content: memstore.New(), Catalogue: memory.New(), Settings: core.DefaultSettings, Now: time.Now}
 	if err := setUp(s.Catalogue); err != nil {
 		t.Fatal(err)
 	}

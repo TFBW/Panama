@@ -17,7 +17,7 @@ func ago(d time.Duration) time.Time { return now.Add(-d) }
 func ptr(f float64) *float64 { return &f }
 
 func TestHealth(t *testing.T) {
-	fortnight := Retention{Days: 14}
+	fortnight := Retention{MinDays: 14}
 	for _, c := range []struct {
 		what string
 		s    Subscription
@@ -27,7 +27,7 @@ func TestHealth(t *testing.T) {
 		{"nothing owed, nobody ever seen", Subscription{Retention: fortnight}, Current, false},
 		{"exactly half", Subscription{Retention: fortnight, Backlog: Backlog{Messages: 1, Oldest: ago(7 * day)}}, Current, false},
 		{"over half", Subscription{Retention: fortnight, Backlog: Backlog{Messages: 1, Oldest: ago(7*day + 1)}}, Late, true},
-		{"over its own limit", Subscription{Retention: Retention{Days: 14, AlertAfterDays: ptr(0.5)}, Backlog: Backlog{Messages: 1, Oldest: ago(13 * time.Hour)}}, Late, true},
+		{"over its own limit", Subscription{Retention: Retention{MinDays: 14, AlertAfterDays: ptr(0.5)}, Backlog: Backlog{Messages: 1, Oldest: ago(13 * time.Hour)}}, Late, true},
 		{"lost some", Subscription{Retention: fortnight, Activity: Activity{Missed: ago(day)}}, MissingData, false},
 		{"lost some, and late", Subscription{Retention: fortnight, Activity: Activity{Missed: ago(day)}, Backlog: Backlog{Messages: 1, Oldest: ago(8 * day)}}, MissingData, true},
 		{"back again", Subscription{Retention: fortnight, Activity: Activity{Missed: ago(day), Acknowledged: ago(1)}}, Current, false},
@@ -72,12 +72,12 @@ func TestLimitsAreChecked(t *testing.T) {
 		field string
 	}{
 		"usual":              {channel(DefaultRetention), ""},
-		"longest":            {channel(Retention{Days: MaxRetentionDays, AlertAfterDays: ptr(MaxRetentionDays)}), ""},
-		"no days":            {channel(Retention{}), "retention.days"},
-		"too many":           {channel(Retention{Days: MaxRetentionDays + 1}), "retention.days"},
-		"no alert":           {channel(Retention{Days: 1, AlertAfterDays: ptr(0)}), "retention.alert_after_days"},
-		"alert after losses": {channel(Retention{Days: 1, AlertAfterDays: ptr(1.1)}), "retention.alert_after_days"},
-		"not a number":       {channel(Retention{Days: 1, AlertAfterDays: ptr(math.NaN())}), "retention.alert_after_days"},
+		"longest":            {channel(Retention{MinDays: MaxRetentionDays, AlertAfterDays: ptr(MaxRetentionDays)}), ""},
+		"no days":            {channel(Retention{}), "retention.min_days"},
+		"too many":           {channel(Retention{MinDays: MaxRetentionDays + 1}), "retention.min_days"},
+		"no alert":           {channel(Retention{MinDays: 1, AlertAfterDays: ptr(0)}), "retention.alert_after_days"},
+		"alert after losses": {channel(Retention{MinDays: 1, AlertAfterDays: ptr(1.1)}), "retention.alert_after_days"},
+		"not a number":       {channel(Retention{MinDays: 1, AlertAfterDays: ptr(math.NaN())}), "retention.alert_after_days"},
 		"gap":                {publisher(25), ""},
 		"no gap":             {publisher(0), "expected_gap_hours"},
 		"endless":            {publisher(math.Inf(1)), "expected_gap_hours"},
@@ -93,7 +93,7 @@ func TestLimitsAreChecked(t *testing.T) {
 			t.Errorf("%s: %v", what, c.err)
 		}
 	}
-	if d := (Retention{Days: MaxRetentionDays}).Keep(); d <= 0 {
+	if d := (Retention{MinDays: MaxRetentionDays}).Min(); d <= 0 {
 		t.Errorf("the longest retention overflows: %s", d)
 	}
 }
@@ -128,9 +128,9 @@ func TestChangeOfRetention(t *testing.T) {
 	one := 1.0
 	old := Channel{Retention: DefaultRetention}
 	for want, r := range map[string]Retention{
-		`Changed by x: retention days was "14".`:    {Days: 15, EarlyRelease: true},
-		`Changed by x: alert after days was empty.`: {Days: 14, AlertAfterDays: &one, EarlyRelease: true},
-		`Changed by x: early release was "true".`:   {Days: 14},
+		`Changed by x: minimum days was "14".`:      {MinDays: 15, EarlyRelease: true},
+		`Changed by x: alert after days was empty.`: {MinDays: 14, AlertAfterDays: &one, EarlyRelease: true},
+		`Changed by x: early release was "true".`:   {MinDays: 14},
 	} {
 		if n, ok := (Channel{Retention: r}).Change(old, Created{By: "x"}); !ok || n.Text != want {
 			t.Errorf("%+v: %q, want %q", r, n.Text, want)

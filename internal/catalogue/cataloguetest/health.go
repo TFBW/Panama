@@ -24,20 +24,41 @@ func setRetention(t *testing.T, c catalogue.Catalogue, r catalogue.Retention) {
 	want(t, "set retention", c.UpdateChannel(ctx, ch, by), nil)
 }
 
-func expire(t *testing.T, c catalogue.Catalogue, at time.Time, want map[model.SubscriptionRef]int) {
+type missed = map[model.SubscriptionRef]int
+
+func shred(t *testing.T, c catalogue.Catalogue, at time.Time, lost missed, next time.Time, files ...content.Key) {
 	t.Helper()
-	if got, err := c.Expire(ctx, at); err != nil || !maps.Equal(got, want) {
-		t.Errorf("Expire at %s = %v, %v; want %v", at.Sub(now), got, err, want)
+	got, n, err := c.Shred(ctx, at)
+	checkRemoved(t, "Shred at "+at.Sub(now).String(), got, err, lost, files)
+	if !n.Equal(next) {
+		t.Errorf("after Shred at %s, the next is at %s, want %s", at.Sub(now), n.Sub(now), next.Sub(now))
 	}
 }
 
-func garbageAt(t *testing.T, c catalogue.Catalogue, at time.Time, keep time.Duration, want ...content.Key) {
+func reclaim(t *testing.T, c catalogue.Catalogue, at time.Time, bytes int64, lost missed, files ...content.Key) {
 	t.Helper()
-	slices.Sort(want)
-	got, err := c.TakeGarbage(ctx, at, keep, 100)
-	slices.Sort(got)
-	if err != nil || !slices.Equal(got, want) {
-		t.Errorf("TakeGarbage at %s = %v, %v; want %v", at.Sub(now), got, err, want)
+	got, ok, err := c.Reclaim(ctx, at, bytes)
+	checkRemoved(t, fmt.Sprintf("Reclaim(%s, %d)", at.Sub(now), bytes), got, err, lost, files)
+	if !ok {
+		t.Errorf("Reclaim(%s, %d) found too little", at.Sub(now), bytes)
+	}
+}
+
+func cannotReclaim(t *testing.T, c catalogue.Catalogue, at time.Time, bytes int64) {
+	t.Helper()
+	got, ok, err := c.Reclaim(ctx, at, bytes)
+	checkRemoved(t, fmt.Sprintf("Reclaim(%s, %d)", at.Sub(now), bytes), got, err, nil, nil)
+	if ok {
+		t.Errorf("Reclaim(%s, %d) says that it found enough", at.Sub(now), bytes)
+	}
+}
+
+func checkRemoved(t *testing.T, what string, got catalogue.Removed, err error, lost missed, files []content.Key) {
+	t.Helper()
+	slices.Sort(files)
+	slices.Sort(got.Files)
+	if err != nil || !maps.Equal(got.Missed, lost) || !slices.Equal(got.Files, files) || got.Bytes != int64(100*len(files)) {
+		t.Errorf("%s = %+v, %v; want %v missed and files %v", what, got, err, lost, files)
 	}
 }
 
@@ -58,24 +79,31 @@ func publishAt(t *testing.T, c catalogue.Catalogue, ch model.ChannelRef, at time
 	return fp, k, publish(t, c, r)[0].Message
 }
 
-func ageLimit(t *testing.T, c catalogue.Catalogue) {
-	setRetention(t, c, catalogue.Retention{Days: 10, EarlyRelease: true})
+// Files that somebody waits for are safe until their minimum retention is over.
+// After that they stay until space is needed.
+func minimumRetention(t *testing.T, c catalogue.Catalogue) {
+	setRetention(t, c, catalogue.Retention{MinDays: 10, EarlyRelease: true})
 	fp1, k1, m1 := publishAt(t, c, logs, now)
 	_, k2, m2 := publishAt(t, c, logs, now.Add(day))
-	_, _, other := publishAt(t, c, usage, now) // which is kept for longer
+	_, _, other := publishAt(t, c, usage, now) // which is safe for longer
 	want(t, "one is collected", c.Acknowledge(ctx, site2, logsArchive, m1, fp1, now), nil)
 
 	limit := now.Add(10 * day)
-	expire(t, c, limit.Add(-time.Millisecond), map[model.SubscriptionRef]int{})
+	cannotReclaim(t, c, limit.Add(-time.Millisecond), 1)
+	shred(t, c, limit.Add(1000*day), nil, time.Time{}) // there is no maximum
 	wantPending(t, c, logsBilling, m1, m2)
-	garbageAt(t, c, limit, 0)
+	cannotReclaim(t, c, limit, 101) // so what there is must not be lost for nothing
+	wantPending(t, c, logsBilling, m1, m2)
 
-	expire(t, c, limit, map[model.SubscriptionRef]int{logsBilling: 1})
-	expire(t, c, limit, map[model.SubscriptionRef]int{}) // it is missed only once
+	reclaim(t, c, limit, 1, missed{logsBilling: 1}, k1)
+	cannotReclaim(t, c, limit, 1)
+	reclaim(t, c, limit, 0, nil)
 	wantPending(t, c, logsBilling, m2)
 	wantPending(t, c, logsArchive, m2)
 	wantPending(t, c, usageLoad, other)
-	garbageAt(t, c, limit, 0, k1)
+	if ks := takeGarbage(t, c, 10); len(ks) != 0 {
+		t.Errorf("%v was left over", ks)
+	}
 
 	s := get(t, c, logsBilling)
 	if a := s.Activity; !a.Missed.Equal(limit) || a.Misses != 1 || s.Backlog.Messages != 1 || !s.Backlog.Since.Equal(now.Add(day)) || !s.FirstLoss().Equal(now.Add(11*day)) {
@@ -94,8 +122,7 @@ func ageLimit(t *testing.T, c catalogue.Catalogue) {
 	want(t, "fetch again what is gone", err, model.ErrSettled)
 	want(t, "acknowledge it again", c.Acknowledge(ctx, site2, logsArchive, m1, fp1, limit), nil)
 
-	expire(t, c, now.Add(11*day), map[model.SubscriptionRef]int{logsBilling: 1, logsArchive: 1})
-	garbageAt(t, c, now.Add(11*day), 0, k2)
+	reclaim(t, c, now.Add(1000*day), 100, missed{logsBilling: 1, logsArchive: 1}, k2)
 
 	// The same content published again is a new message, and must be sent again.
 	if held, err := c.StageHeld(ctx, stageRequest(site1, fp1, ""), catalogue.ShortcutServer); held || err != nil {
@@ -103,9 +130,89 @@ func ageLimit(t *testing.T, c catalogue.Catalogue) {
 	}
 }
 
-func ageLimitOfWork(t *testing.T, c catalogue.Catalogue) {
+// What nobody will miss goes first, however new, and then the oldest.
+func reclaimingOrder(t *testing.T, c catalogue.Catalogue) {
+	setRetention(t, c, catalogue.Retention{MinDays: 10, EarlyRelease: true})
+	done := func(m string, fp model.Fingerprint) {
+		t.Helper()
+		want(t, "acknowledge", c.Acknowledge(ctx, site2, logsArchive, m, fp, now), nil)
+		want(t, "acknowledge", c.Acknowledge(ctx, loader, logsBilling, m, fp, now), nil)
+	}
+	_, k1, _ := publishAt(t, c, logs, now)
+	_, k2, _ := publishAt(t, c, logs, now)
+	fp3, k3, m3 := publishAt(t, c, logs, now.Add(day))
+	fp4, k4, m4 := publishAt(t, c, logs, now.Add(11*day))
+	_, _, m5 := publishAt(t, c, logs, now.Add(11*day))
+	done(m3, fp3)
+	done(m4, fp4)
+
+	at := now.Add(11 * day)
+	stats, err := c.Statistics(ctx, "", at)
+	want(t, "statistics", err, nil)
+	if stats.HeldBytes != 500 || stats.Reclaimable != 200 || stats.ReclaimableAtLoss != 200 {
+		t.Errorf("%d bytes held, of which %d and %d can be reclaimed", stats.HeldBytes, stats.Reclaimable, stats.ReclaimableAtLoss)
+	}
+	cannotReclaim(t, c, at, 401)
+	reclaim(t, c, at, 1, nil, k3)
+	reclaim(t, c, at, 101, missed{logsArchive: 1, logsBilling: 1}, k4, k1)
+	reclaim(t, c, at, 100, missed{logsArchive: 1, logsBilling: 1}, k2)
+	wantPending(t, c, logsArchive, m5)
+}
+
+// A file in several places goes only when all of them allow it.
+func reclaimingShared(t *testing.T, c catalogue.Catalogue) {
+	setRetention(t, c, catalogue.Retention{MinDays: 10, EarlyRelease: true})
+	fp := file()
+	k := stage(t, c, site1, fp, "")
+	publish(t, c, request(site1, fp, logs, usage)) // usage has 14 days
+	cannotReclaim(t, c, now.Add(14*day-time.Millisecond), 1)
+	stage(t, c, site2, fp, "")
+	cannotReclaim(t, c, now.Add(14*day), 1)
+	want(t, "unstage", c.Unstage(ctx, site2, fp), nil)
+	reclaim(t, c, now.Add(14*day), 1, missed{logsArchive: 1, logsBilling: 1, usageLoad: 1}, k)
+}
+
+// At its deadline a file goes, whoever wants it.
+func deadlines(t *testing.T, c catalogue.Catalogue) {
 	makeQueue(t, c)
-	setRetention(t, c, catalogue.Retention{Days: 10, EarlyRelease: true})
+	twenty := 20
+	fp := file()
+	k := stage(t, c, site1, fp, "")
+	ms := publish(t, c, request(site1, fp, logs, usage))
+	want(t, "collected", c.Acknowledge(ctx, site2, logsArchive, ms[0].Message, fp, now), nil)
+	_, k2, m2 := publishAt(t, c, logs, now.Add(day))
+	shred(t, c, now.Add(1000*day), nil, time.Time{})
+	setRetention(t, c, catalogue.Retention{MinDays: 20, MaxDays: &twenty})
+	w := claim(t, c, loader, "", ms[0].Message)
+	want(t, "requeue", c.Requeue(ctx, loader, jobs, ms[0].Message, now.Add(19*day)), nil)
+	if w, _, _ = c.Claim(ctx, catalogue.Claim{Account: loader, Subscription: jobs, At: now.Add(19 * day)}); w.Message != ms[0].Message {
+		t.Fatalf("claimed %+v", w)
+	}
+
+	deadline := now.Add(20 * day)
+	if s := get(t, c, logsBilling); !s.FirstLoss().Equal(deadline) || !s.Deadline().Equal(deadline) {
+		t.Errorf("first loss at %s, and deadline at %s", s.FirstLoss(), s.Deadline())
+	}
+	if s := get(t, c, jobs); !s.FirstLoss().Equal(deadline) { // though both have longer in the queue
+		t.Errorf("first loss of the queue is at %s", s.FirstLoss())
+	}
+	shred(t, c, deadline.Add(-time.Millisecond), nil, deadline)
+	// The other channel still needs the content.
+	shred(t, c, deadline, missed{logsBilling: 1, jobs: 1}, deadline.Add(day))
+	want(t, "finish what was shredded", c.FinishWork(ctx, loader, w.Item, nil, deadline), model.ErrSettled)
+	want(t, "requeue what was shredded", c.Requeue(ctx, loader, jobs, ms[0].Message, deadline), model.ErrSettled)
+	_, err := c.Fetch(ctx, site2, logsArchive, ms[0].Message, deadline)
+	want(t, "fetch what was shredded, but is held for another channel", err, model.ErrSettled)
+	_, err = c.Fetch(ctx, loader, usageLoad, ms[1].Message, deadline)
+	want(t, "fetch it from the other", err, nil)
+	wantPending(t, c, logsBilling, m2)
+	shred(t, c, deadline.Add(day), missed{logsArchive: 1, logsBilling: 1, jobs: 1}, time.Time{}, k2)
+	reclaim(t, c, deadline.Add(day), 100, missed{usageLoad: 1}, k)
+}
+
+func retentionOfWork(t *testing.T, c catalogue.Catalogue) {
+	makeQueue(t, c)
+	setRetention(t, c, catalogue.Retention{MinDays: 10, EarlyRelease: true})
 	fp, k, m := publishAt(t, c, logs, now)
 	for _, s := range []struct {
 		by  model.AccountRef
@@ -121,104 +228,64 @@ func ageLimitOfWork(t *testing.T, c catalogue.Catalogue) {
 		}
 		return w
 	}
-	none, one := map[model.SubscriptionRef]int{}, map[model.SubscriptionRef]int{jobs: 1}
 
-	// A claim makes the limit start again, and so does queueing again.
+	// Its time starts again when it is claimed, and when it is queued again.
 	a := claimAt(now.Add(9 * day))
-	expire(t, c, now.Add(18*day), none)
-	garbageAt(t, c, now.Add(18*day), 0)
+	cannotReclaim(t, c, now.Add(19*day-time.Millisecond), 1)
 	if b := get(t, c, jobs).Backlog; !b.OldestClaim.Equal(now.Add(9*day)) || !b.Since.IsZero() || b.Claimed != 1 {
 		t.Errorf("while claimed: %+v", b)
 	}
 	want(t, "requeue", c.Requeue(ctx, loader, jobs, m, now.Add(18*day)), nil)
 	want(t, "requeue again", c.Requeue(ctx, loader, jobs, m, now.Add(19*day)), nil) // which changes nothing
-	expire(t, c, now.Add(28*day-time.Millisecond), none)
+	cannotReclaim(t, c, now.Add(28*day-time.Millisecond), 1)
 	if b := get(t, c, jobs).Backlog; !b.Since.Equal(now.Add(18*day)) || !b.Oldest.Equal(now) || !b.OldestClaim.IsZero() {
 		t.Errorf("after requeueing: %+v", b)
 	}
 	b := claimAt(now.Add(27 * day))
-	expire(t, c, now.Add(37*day-time.Millisecond), none)
-	expire(t, c, now.Add(37*day), one)
+	cannotReclaim(t, c, now.Add(37*day-time.Millisecond), 1)
+	reclaim(t, c, now.Add(37*day), 1, missed{jobs: 1}, k)
 	wantWork(t, c, loader)
-	garbageAt(t, c, now.Add(37*day), 0, k)
-	want(t, "finish what expired", c.FinishWork(ctx, loader, b.Item, nil, now.Add(37*day)), model.ErrSettled)
+	want(t, "finish what was given up", c.FinishWork(ctx, loader, b.Item, nil, now.Add(37*day)), model.ErrSettled)
 	want(t, "finish what was requeued", c.FinishWork(ctx, loader, a.Item, nil, now.Add(37*day)), model.ErrNotFound)
 	_, err := c.FetchWork(ctx, loader, b.Item, now.Add(37*day))
-	want(t, "fetch what expired", err, model.ErrNotFound)
-	want(t, "requeue what expired", c.Requeue(ctx, loader, jobs, m, now.Add(37*day)), model.ErrSettled)
+	want(t, "fetch what was given up", err, model.ErrNotFound)
+	want(t, "requeue what was given up", c.Requeue(ctx, loader, jobs, m, now.Add(37*day)), model.ErrSettled)
+
+	// Finished work can be done again for as long as its content lasts.
+	fp, k, m = publishAt(t, c, logs, now)
+	want(t, "acknowledge", c.Acknowledge(ctx, site2, logsArchive, m, fp, now), nil)
+	want(t, "acknowledge", c.Acknowledge(ctx, loader, logsBilling, m, fp, now), nil)
+	want(t, "finish", c.FinishWork(ctx, loader, claimAt(now).Item, nil, now), nil)
+	want(t, "requeue", c.Requeue(ctx, loader, jobs, m, now.Add(time.Hour)), nil)
+	cannotReclaim(t, c, now.Add(2*day), 1)
+	want(t, "finish", c.FinishWork(ctx, loader, claimAt(now.Add(2*day)).Item, nil, now.Add(2*day)), nil)
+	reclaim(t, c, now.Add(2*day), 1, nil, k)
+	want(t, "requeue what is gone", c.Requeue(ctx, loader, jobs, m, now.Add(3*day)), model.ErrSettled)
 }
 
 func earlyRelease(t *testing.T, c catalogue.Catalogue) {
-	none := map[model.SubscriptionRef]int{}
 	collect := func(fp model.Fingerprint, m string) {
 		t.Helper()
 		want(t, "acknowledge", c.Acknowledge(ctx, site2, logsArchive, m, fp, now), nil)
-		expire(t, c, now, none)
-		garbageAt(t, c, now, 0) // the other still wants it
+		cannotReclaim(t, c, now, 1) // the other still wants it
 		want(t, "acknowledge", c.Acknowledge(ctx, loader, logsBilling, m, fp, now), nil)
 	}
 	fp, k, m := publishAt(t, c, logs, now)
 	collect(fp, m)
-	garbageAt(t, c, now, 0) // not until Expire says so
-	expire(t, c, now, none)
-	garbageAt(t, c, now, 0, k)
+	reclaim(t, c, now, 1, nil, k)
 
-	setRetention(t, c, catalogue.Retention{Days: 10})
+	setRetention(t, c, catalogue.Retention{MinDays: 10})
 	fp, k, m = publishAt(t, c, logs, now)
 	collect(fp, m)
-	expire(t, c, now.Add(10*day-time.Millisecond), none)
-	garbageAt(t, c, now.Add(10*day), 0)
-	expire(t, c, now.Add(10*day), none)
-	garbageAt(t, c, now.Add(10*day), 0, k)
+	cannotReclaim(t, c, now.Add(10*day-time.Millisecond), 1)
+	reclaim(t, c, now.Add(10*day), 1, nil, k)
 
 	// With nobody to collect it, it is kept for the whole time.
 	want(t, "publisher", c.CreatePublisher(ctx, catalogue.Publisher{PublisherRef: model.PublisherRef{ChannelRef: quiet, Publisher: "p"}, About: why,
 		Accounts: []model.AccountRef{site1}, Created: by}), nil)
 	_, k, _ = publishAt(t, c, quiet, now)
-	expire(t, c, now.Add(14*day-time.Millisecond), none)
-	garbageAt(t, c, now.Add(14*day), 0)
-	expire(t, c, now.Add(14*day), none)
-	garbageAt(t, c, now.Add(14*day), 0, k)
-}
-
-// Content is kept for a while after nothing needs it, so that a mistake can be
-// put right.
-func keptAWhile(t *testing.T, c catalogue.Catalogue) {
-	fp := file()
-	k := stage(t, c, site1, fp, "")
-	want(t, "unstage", c.Unstage(ctx, site1, fp), nil)
-	garbageAt(t, c, now, day)
-	garbageAt(t, c, now.Add(day-time.Millisecond), day)
-
-	// If it is needed again meanwhile, the time starts again too.
-	if held, err := c.StageHeld(ctx, stageRequest(site1, fp, ""), catalogue.ShortcutServer); !held || err != nil {
-		t.Fatalf("StageHeld = %v, %v", held, err)
-	}
-	want(t, "unstage", c.Unstage(ctx, site1, fp), nil)
-	garbageAt(t, c, now.Add(2*day), day)
-	garbageAt(t, c, now.Add(3*day-time.Millisecond), day)
-	garbageAt(t, c, now.Add(3*day), day, k)
-
-	// The same goes for finished work.
-	makeQueue(t, c)
-	fp, k, m := publishAt(t, c, logs, now)
-	want(t, "acknowledge", c.Acknowledge(ctx, site2, logsArchive, m, fp, now), nil)
-	want(t, "acknowledge", c.Acknowledge(ctx, loader, logsBilling, m, fp, now), nil)
-	w := claim(t, c, loader, "", m)
-	want(t, "finish", c.FinishWork(ctx, loader, w.Item, nil, now), nil)
-	expire(t, c, now, map[model.SubscriptionRef]int{})
-	garbageAt(t, c, now, day)
-	want(t, "requeue", c.Requeue(ctx, loader, jobs, m, now.Add(time.Hour)), nil)
-	expire(t, c, now.Add(2*day), map[model.SubscriptionRef]int{})
-	garbageAt(t, c, now.Add(2*day), day)
-	w = claim(t, c, loader, "", m)
-	if _, err := c.FetchWork(ctx, loader, w.Item, now); err != nil {
-		t.Errorf("FetchWork: %v", err)
-	}
-	want(t, "finish", c.FinishWork(ctx, loader, w.Item, nil, now), nil)
-	expire(t, c, now.Add(3*day), map[model.SubscriptionRef]int{})
-	garbageAt(t, c, now.Add(3*day), 0, k)
-	want(t, "requeue what is gone", c.Requeue(ctx, loader, jobs, m, now.Add(3*day)), model.ErrSettled)
+	cannotReclaim(t, c, now.Add(14*day-time.Millisecond), 1)
+	reclaim(t, c, now.Add(14*day), 1, nil, k)
 }
 
 func activity(t *testing.T, c catalogue.Catalogue) {
@@ -321,14 +388,14 @@ func automaticNotes(t *testing.T, c catalogue.Catalogue) {
 	who := catalogue.Created{At: now.Add(time.Hour), By: "it/alice"}
 	ch, err := c.GetChannel(ctx, logs)
 	want(t, "get", err, nil)
-	ch.Contact, ch.Days = "Bob", 7
+	ch.Contact, ch.MinDays = "Bob", 7
 	want(t, "change", c.UpdateChannel(ctx, ch, who), nil)
 	want(t, "refused change", c.UpdateChannel(ctx, ch, who), model.ErrStale)
 	ch.Version++
 	want(t, "change nothing", c.UpdateChannel(ctx, ch, who), nil)
 	ch.Contact, ch.Version = "", ch.Version+1
 	want(t, "change back", c.UpdateChannel(ctx, ch, who), nil)
-	w := []string{`panama: Changed by it/alice: contact was "Bob".`, `panama: Changed by it/alice: contact was empty; retention days was "14".`}
+	w := []string{`panama: Changed by it/alice: contact was "Bob".`, `panama: Changed by it/alice: contact was empty; minimum days was "14".`}
 	if got := texts(t, c, catalogue.Subject{Channel: logs}); !slices.Equal(got, w) {
 		t.Errorf("notes on the channel are %q", got)
 	}
@@ -437,7 +504,7 @@ func accountSubscriptions(t *testing.T, c catalogue.Catalogue) {
 	list(catalogue.Page{Limit: 2}, usageLoad, logsBilling)
 	list(catalogue.Page{After: logsBilling.String(), Limit: 2}, jobs)
 	got, err := c.ListAccountSubscriptions(ctx, loader, catalogue.Page{Limit: 9})
-	if err != nil || got[1].Backlog.Messages != 1 || len(got[1].Accounts) != 1 || got[1].Retention.Days != 14 {
+	if err != nil || got[1].Backlog.Messages != 1 || len(got[1].Accounts) != 1 || got[1].Retention.MinDays != 14 {
 		t.Errorf("list has %+v, %v", got, err)
 	}
 	if got, err := c.ListAccountSubscriptions(ctx, site1, catalogue.Page{Limit: 9}); err != nil || len(got) != 0 {
@@ -456,7 +523,7 @@ func statistics(t *testing.T, c catalogue.Catalogue) {
 	want(t, "certificate", c.CreateCredential(ctx, catalogue.Credential{Account: loader, ID: "k", Title: "T", Created: by,
 		Certificate: &catalogue.Certificate{Pinned: []byte("x"), Expires: now.Add(day)}}), nil)
 
-	all, err := c.Statistics(ctx, "")
+	all, err := c.Statistics(ctx, "", now)
 	want(t, "statistics", err, nil)
 	if len(all.Staging) != 1 || all.Staging[0].Account != site1 || all.Staging[0].Files != 2 || all.Staging[0].Bytes != 200 || !all.Staging[0].Oldest.Equal(now) {
 		t.Errorf("staging is %+v", all.Staging)
@@ -485,12 +552,12 @@ func statistics(t *testing.T, c catalogue.Catalogue) {
 		t.Errorf("%d channels, %d publishers, %d subscriptions, %d readers", len(all.Channels), len(all.Publishers), len(all.Subscriptions), readers)
 	}
 
-	isp, err := c.Statistics(ctx, "isp")
+	isp, err := c.Statistics(ctx, "isp", now)
 	want(t, "statistics of a group", err, nil)
 	if len(isp.Channels) != 3 || len(isp.Certificates) != 0 || len(isp.Staging) != 1 || slices.ContainsFunc(isp.Subscriptions, func(s catalogue.Subscription) bool { return s.Group != "isp" }) ||
 		slices.ContainsFunc(isp.Publishers, func(p catalogue.Publisher) bool { return p.Group != "isp" }) {
 		t.Errorf("the group has %+v", isp)
 	}
-	_, err = c.Statistics(ctx, "x")
+	_, err = c.Statistics(ctx, "x", now)
 	want(t, "statistics of nothing", err, model.ErrNotFound)
 }

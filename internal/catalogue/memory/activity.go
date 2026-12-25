@@ -147,7 +147,7 @@ func inOrder[K comparable, V any](m map[K]V, group string, parts func(K) []strin
 	return keys
 }
 
-func (c *Catalogue) Statistics(_ context.Context, group string) (out catalogue.Statistics, _ error) {
+func (c *Catalogue) Statistics(_ context.Context, group string, now time.Time) (out catalogue.Statistics, _ error) {
 	defer c.lock()()
 	if group != "" && c.groups[group] == nil {
 		return out, need(false, "group", group)
@@ -191,6 +191,11 @@ func (c *Catalogue) Statistics(_ context.Context, group string) (out catalogue.S
 	}
 	for fp := range c.blobs {
 		out.HeldBytes += fp.Length
+		if group == "" && c.giveable(fp, func(m *message) bool { return c.unmissed(m, now) }) {
+			out.Reclaimable += fp.Length
+		} else if group == "" && c.giveable(fp, func(m *message) bool { return c.unguarded(m, now) }) {
+			out.ReclaimableAtLoss += fp.Length
+		}
 	}
 	return out, nil
 }

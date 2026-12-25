@@ -185,22 +185,12 @@ func (c *Catalogue) Stage(ctx context.Context, r catalogue.StageRequest, key con
 	return surplus, nil
 }
 
-// needed notes that content is in use, so that when it no longer is, the time
-// for which it is kept starts from there.
-func needed(ctx context.Context, tx *sql.Tx, fingerprint string) error {
-	_, err := tx.ExecContext(ctx, "UPDATE blobs SET unneeded_since = NULL WHERE fingerprint = ? AND unneeded_since IS NOT NULL", fingerprint)
-	return err
-}
-
 // stage adds or refreshes a staging entry. An entry already published is
 // replaced, so that it gets a new ID and is no longer tied to the messages
 // that came from it.
 func stage(ctx context.Context, tx *sql.Tx, account int64, r catalogue.StageRequest, uploaded bool) error {
 	fp := r.Fingerprint.String()
 	if _, err := tx.ExecContext(ctx, "DELETE FROM staging WHERE account_id = ? AND fingerprint = ? AND published = 1", account, fp); err != nil {
-		return err
-	}
-	if err := needed(ctx, tx, fp); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx,
@@ -526,20 +516,17 @@ func (c *Catalogue) Fetch(ctx context.Context, by model.AccountRef, s model.Subs
 		} else if state != "pending" && state != "acknowledged" {
 			return settled(state)
 		}
+		if err := kept(ctx, tx, seq); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, "UPDATE deliveries SET first_fetched = coalesce(first_fetched, ?1), last_fetched = ?1 WHERE subscription_id = ?2 AND message_seq = ?3", at.UnixMilli(), id, seq); err != nil {
 			return err
 		}
 		if err := fetched(ctx, tx, id, at); err != nil {
 			return err
 		}
-		found, err := collect(ctx, tx, scanPending, selectPending+"WHERE d.subscription_id = ? AND d.message_seq = ?", id, seq)
-		if err != nil {
-			return err
-		} else if len(found) == 0 {
-			return fmt.Errorf("%w: its content is no longer kept", model.ErrSettled)
-		}
-		p = found[0]
-		return nil
+		p, err = one(ctx, tx, "message "+message, scanPending, selectPending+"WHERE d.subscription_id = ? AND d.message_seq = ?", id, seq)
+		return err
 	})
 	if err != nil {
 		return catalogue.Pending{}, err

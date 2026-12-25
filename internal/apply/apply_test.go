@@ -248,14 +248,14 @@ func TestApplyRetention(t *testing.T) {
 	c, cat := setup(t)
 	head := "groups:\n  ops:\n    channels:\n      c: {purpose: P, team: T"
 	logs := model.ChannelRef{Group: "ops", Channel: "c"}
-	two := 2.0
+	two, sixty := 2.0, 60
 	for i, step := range []struct {
 		text string
 		want catalogue.Retention
 	}{
-		{", retention: {days: 30}", catalogue.Retention{Days: 30, EarlyRelease: true}},
-		{", retention: {alert_after_days: 2, early_release: false}", catalogue.Retention{Days: 30, AlertAfterDays: &two}},
-		{", retention: {days: null, early_release: null}", catalogue.Retention{Days: 14, AlertAfterDays: &two, EarlyRelease: true}},
+		{", retention: {min_days: 30, max_days: 60}", catalogue.Retention{MinDays: 30, MaxDays: &sixty, EarlyRelease: true}},
+		{", retention: {alert_after_days: 2, early_release: false}", catalogue.Retention{MinDays: 30, MaxDays: &sixty, AlertAfterDays: &two}},
+		{", retention: {min_days: null, max_days: null, early_release: null}", catalogue.Retention{MinDays: 14, AlertAfterDays: &two, EarlyRelease: true}},
 		{", retention: null", catalogue.DefaultRetention},
 	} {
 		first := Result{Changed: 1, Unchanged: 1, Unlisted: 1}

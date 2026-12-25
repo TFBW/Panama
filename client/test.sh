@@ -186,7 +186,7 @@ manage apply "$dir/impatient.yaml" | grep -q ' channel .*retention' || fail "cha
 manage apply "$dir/impatient.yaml" | grep -q '^0 created, 0 changed' || fail "changing it again"
 [ "$(metric panama_subscription_late billing)" = 1 ] || fail "billing is not late"
 [ "$(metric panama_subscription_late jobs)" = 0 ] || fail "jobs is late"
-api $channel | grep -q '"days":30,' || fail "a change to part of retention changed the rest"
+api $channel | grep -q '"min_days":30,' || fail "a change to part of retention changed the rest"
 api $channel/subscriptions/billing | grep -q '"health":"late"' || fail "billing does not say that it is late"
 api $channel/subscriptions/billing/follow-up | grep -q 'Subject: Does anyone still need the files' || fail "following up"
 api $channel/notes | grep -q 'Changed by it/admin: alert after days was' || fail "a change left no note"

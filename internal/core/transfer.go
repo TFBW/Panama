@@ -70,13 +70,11 @@ func (s *Storage) Accept(ctx context.Context, by model.AccountRef, fp model.Fing
 	if err != nil {
 		return false, err
 	}
-	free, total, err := s.Content.Space(ctx)
-	if err != nil {
-		return false, err
-	}
 	// Other uploads may be competing for the same space, so this is no
 	// guarantee. If the disk does fill up, Upload fails cleanly.
-	if float64(free-(fp.Length-held)) < s.Settings.MinFree*float64(total) {
+	if room, err := s.makeRoom(ctx, fp.Length-held); err != nil {
+		return false, err
+	} else if !room {
 		return false, content.ErrNoSpace
 	}
 	return false, nil

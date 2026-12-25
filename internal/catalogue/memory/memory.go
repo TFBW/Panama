@@ -36,7 +36,7 @@ type message struct {
 	uploaded              bool
 	fp                    model.Fingerprint
 	at                    time.Time
-	done                  bool // it no longer needs its content
+	done                  bool // its content was given up
 }
 
 type delivery struct {
@@ -53,18 +53,18 @@ func (d *delivery) waiting() bool { return d.owed() && d.current() == nil }
 
 func (d *delivery) owed() bool { return d.acknowledged.IsZero() && !d.missed }
 
-// since is when its age limit started.
+// since is when its minimum retention started.
 func (d *delivery) since() time.Time {
+	if w := d.current(); w != nil {
+		return w.at
+	}
 	if d.requeued.IsZero() {
 		return d.m.at
 	}
 	return d.requeued
 }
 
-type blob struct {
-	key      content.Key
-	unneeded time.Time // when somebody noticed; zero if it is needed
-}
+type blob struct{ key content.Key }
 
 type note struct {
 	about catalogue.Subject
@@ -79,7 +79,7 @@ type claim struct {
 	d            *delivery
 	ended        bool
 	finished     bool
-	expired      bool
+	missed       bool
 }
 
 // current returns the claim on a message that has not ended, or nil.
@@ -147,9 +147,6 @@ func (c *Catalogue) stage(r catalogue.StageRequest, uploaded bool) {
 		c.order++
 		s = &staged{order: c.order}
 		c.staging[id] = s
-	}
-	if b := c.blobs[r.Fingerprint]; b != nil {
-		b.unneeded = time.Time{}
 	}
 	s.name, s.updated, s.expires, s.uploaded = r.Name, r.At, r.Expires, s.uploaded || uploaded
 }
@@ -395,7 +392,7 @@ func (c *Catalogue) Fetch(_ context.Context, by model.AccountRef, ref model.Subs
 	if d.missed {
 		return catalogue.Pending{}, settled("missed")
 	}
-	if c.blobs[d.m.fp] == nil {
+	if d.m.done {
 		return catalogue.Pending{}, fmt.Errorf("%w: its content is no longer kept", model.ErrSettled)
 	}
 	d.fetched = at.Truncate(time.Millisecond)

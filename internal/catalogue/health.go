@@ -13,43 +13,62 @@ import (
 
 const day = 24 * time.Hour
 
-// MaxRetentionDays keeps durations well within what a time.Duration can hold.
+// MaxRetentionDays is the most that either limit can be. It keeps durations well within what a time.Duration can hold.
 const MaxRetentionDays = 3650
 
-// Retention is how long a channel keeps files.
+// Retention is how long a channel keeps files. Between the two limits a file can
+// be reclaimed: it stays for as long as there is room, and goes when its space is
+// needed for something else.
 type Retention struct {
-	// Days is how long to keep a file, whether or not everybody has it.
-	Days int
+	// MinDays is how long a file is safe, once it is published or, in a queue,
+	// claimed or queued again.
+	MinDays int
+
+	// MaxDays is when a file must be gone, counting from when it was published,
+	// whoever still wants it. Nil means that there is no such limit.
+	MaxDays *int
 
 	// AlertAfterDays is when a file that waits counts as late. Nil means half
-	// of Days, which leaves time to do something about it.
+	// of MinDays, which leaves time to do something about it.
 	AlertAfterDays *float64
 
-	// EarlyRelease lets go of a file once every subscription has it.
+	// EarlyRelease lets a file be reclaimed before MinDays, once every
+	// subscription is done with it.
 	EarlyRelease bool
 }
 
 // DefaultRetention is for channels that do not say.
-var DefaultRetention = Retention{Days: 14, EarlyRelease: true}
+var DefaultRetention = Retention{MinDays: 14, EarlyRelease: true}
 
-// Keep is Days as a duration.
-func (r Retention) Keep() time.Duration { return time.Duration(r.Days) * day }
+// Min is MinDays as a duration.
+func (r Retention) Min() time.Duration { return time.Duration(r.MinDays) * day }
+
+// Deadline is when a file must be gone, or zero if never.
+func (r Retention) Deadline(published time.Time) time.Time {
+	if r.MaxDays == nil || published.IsZero() {
+		return time.Time{}
+	}
+	return published.Add(time.Duration(*r.MaxDays) * day)
+}
 
 // AlertAfter is how long a file may wait before it is late.
 func (r Retention) AlertAfter() time.Duration {
 	if r.AlertAfterDays == nil {
-		return r.Keep() / 2
+		return r.Min() / 2
 	}
 	return time.Duration(*r.AlertAfterDays * float64(day))
 }
 
 func (r Retention) check() error {
-	if r.Days < 1 || r.Days > MaxRetentionDays {
-		return model.InvalidField("retention.days", "files must be kept for 1 to %d days", MaxRetentionDays)
+	if r.MinDays < 1 || r.MinDays > MaxRetentionDays {
+		return model.InvalidField("retention.min_days", "files must be kept for at least 1 to %d days", MaxRetentionDays)
+	}
+	if r.MaxDays != nil && (*r.MaxDays < r.MinDays || *r.MaxDays > MaxRetentionDays) {
+		return model.InvalidField("retention.max_days", "it must be from min_days, which is %d, to %d", r.MinDays, MaxRetentionDays)
 	}
 	// Written so as to refuse NaN as well.
-	if a := r.AlertAfterDays; a != nil && !(*a > 0 && *a <= float64(r.Days)) {
-		return model.InvalidField("retention.alert_after_days", "it must be more than 0, and at most the %d days for which files are kept", r.Days)
+	if a := r.AlertAfterDays; a != nil && !(*a > 0 && *a <= float64(r.MinDays)) {
+		return model.InvalidField("retention.alert_after_days", "it must be more than 0, and at most min_days, which is %d", r.MinDays)
 	}
 	return nil
 }
@@ -122,11 +141,20 @@ func (s Subscription) ReviewDue(now time.Time) bool {
 	return !s.ReviewBy.IsZero() && !now.Before(s.ReviewBy)
 }
 
-// FirstLoss is when the next file will be deleted, if nobody collects it. It is
-// zero if none are waiting.
+// FirstLoss is when the next file can be lost, if nobody collects it. It is zero
+// if none are waiting. Unless that is the file's deadline, it may be kept for
+// longer.
 func (s Subscription) FirstLoss() time.Time {
-	if s.Backlog.Since.IsZero() {
-		return time.Time{}
+	var loss time.Time
+	if !s.Backlog.Since.IsZero() {
+		loss = s.Backlog.Since.Add(s.Retention.Min())
 	}
-	return s.Backlog.Since.Add(s.Retention.Keep())
+	if d := s.Deadline(); loss.IsZero() || !d.IsZero() && d.Before(loss) {
+		return d
+	}
+	return loss
 }
+
+// Deadline is when the next file will certainly be lost, if nobody collects it.
+// It is zero if none are waiting, or the channel has no such limit.
+func (s Subscription) Deadline() time.Time { return s.Retention.Deadline(s.Backlog.Oldest) }

@@ -346,7 +346,8 @@ type channelInput struct {
 }
 
 type retentionJSON struct {
-	Days           int      `json:"days"`
+	MinDays        int      `json:"min_days"`
+	MaxDays        *int     `json:"max_days"`
 	AlertAfterDays *float64 `json:"alert_after_days"`
 	EarlyRelease   bool     `json:"early_release"`
 }

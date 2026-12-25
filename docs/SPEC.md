@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 17, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 18, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -121,7 +121,7 @@ The contract between parties is a matter of record. There is no approval or acce
 | Created: when and by whom (automatic) | Yes | Yes | Yes |
 | Notes (3.2) | Yes | Yes | Yes |
 | Description of the content and its format | Yes | | |
-| Retention limit | Yes | | |
+| Retention: a minimum and a maximum | Yes | | |
 | Longest expected gap between files | | Yes | |
 | What depends on the files | | | Yes |
 
@@ -142,7 +142,7 @@ A late subscription's page shows, together:
 - the channel's purpose, and what this subscription is for
 - the team and contact
 - when collection stopped, and how often it used to happen, if at least four visits show a habit
-- how many files are waiting, and when the first will be lost
+- how many files are waiting, and until when they are safe
 - all notes
 
 It also offers a **draft message** built from that information, ready to copy.
@@ -219,7 +219,7 @@ This is simpler for `curl` than the draft IETF resumable upload standard, which 
 | **Pending** | Owed to the subscription and not yet acknowledged |
 | **Claimed** | In a queue: in somebody's work area, not finished (6.2). Still counts as owed |
 | **Acknowledged** | The client confirmed receipt with the correct hash |
-| **Missed** | Retention expired before acknowledgement |
+| **Missed** | The content was deleted before acknowledgement |
 | **Cancelled** | The subscription ended, or the message was withdrawn, first |
 
 Only pending and claimed deliveries change state, except that finished work can be queued again. First and latest fetch times are recorded alongside, so "fetched but never acknowledged" is distinguishable from "never fetched".
@@ -263,15 +263,28 @@ With any setting, repeating a completed but unpublished upload is recognised as 
 
 ### 4.6 Retention
 
-- Content is deleted at the channel's age limit (default 14 days, at most 10 years) whether or not everyone has collected it. One dead subscriber cannot fill the disk.
-- Shortening the limit applies to files already waiting, and some can be counted as missed within the hour. That cannot be undone.
-- In a queue, the limit starts again when somebody claims a file, and when it is queued again. A claim that reaches the limit is ended, and the file counts as missed.
-- On channels that are not public, a message lets go of its content sooner, once every delivery is acknowledged or cancelled. A channel can turn this off.
-- **Content is not deleted the moment nothing refers to it.** It is kept for a further day by default (`keep_unreferenced_hours`), so that finished work can be repeated, and a mistake put right, without another upload. **[Agreed in principle]** Content that is withdrawn is no longer served, but is deleted on the same schedule.
-- A public channel may instead keep its most recent N messages, regardless of age.
-- A message published with no subscribers is kept for the full limit.
+A channel has two limits. **[Agreed]**
+
+| Limit | Meaning |
+|---|---|
+| `min_days` (default 14) | A **guarantee.** Until then, a file that somebody waits for is not deleted |
+| `max_days` (default none) | A **duty.** By then, the file is deleted, whoever still wants it |
+
+**Between the two, a file can be reclaimed.** It stays, and can still be collected, for as long as there is room. It goes only when its space is needed.
+
+- **Space is reclaimed when an upload would leave less free than the floor** (default 10% of the disk). What nobody will miss goes first, from the oldest. Only then come files past their guarantee that somebody has yet to collect, again from the oldest.
+- **If that would not free enough, nothing is deleted,** and the upload is refused with `507`. No file is lost for nothing.
+- **A disk filled up to the floor is normal,** and no cause for alarm. The metrics say how much of it could be reclaimed.
+- **Once every subscription is done with a file, its guarantee ends early.** A channel can turn that off (`early_release: false`), and then keeps every file for `min_days`. A file published with no subscribers has the full guarantee.
+- In a queue, the guarantee starts again when somebody claims a file, and when it is queued again. **The deadline never does.** At the deadline a claim is ended.
+- Finished work can be queued again for as long as its content lasts.
+- A file still waiting when it is deleted counts as **missed.**
+- The same content may be in several channels, but is stored once. It is reclaimed only when all of them allow it. **A deadline applies to a channel, not to the content:** the file is gone from that channel, but if another has the same file, its content remains on the disk. So does a copy in somebody's staging area.
+- **Deleted means deleted, not overwritten.** On solid-state disks and copying filesystems, overwriting a file does not reliably destroy it. Where that matters, encrypt the disk, or the files (section 8).
+- Deadlines are met to within a second or so while the server runs. If it was stopped, they are dealt with when it starts.
+- Lowering `min_days` deletes nothing by itself. Lowering `max_days` can delete files at once, or within the hour.
+- A public channel may also limit how many messages it keeps, regardless of age.
 - Message and delivery records outlive the content, by default for 400 days. **What was missed, and by whom, stays on record.**
-- When free space falls below a floor (default 10%), new uploads are refused with `507`. Panama never deletes unexpired content to make room.
 
 ## 5. Noticing silence
 
@@ -283,7 +296,7 @@ With any setting, repeating a completed but unpublished upload is recognised as 
 | **Late** | Something pending is older than the threshold |
 | **Missing data** | A delivery has been missed since the last acknowledgement |
 
-The threshold defaults to half the channel's retention limit, leaving time for the conversation before data is lost.
+The threshold defaults to half the channel's `min_days`, leaving time for the conversation before data can be lost.
 
 Health is worked out whenever somebody asks, so it is never out of date. Only an acknowledgement ends "missing data"; fetching proves nothing. A subscription that is both late and missing data shows the second, and the metrics show both. Silencing holds back alerts, and changes neither the health nor what will be deleted.
 
@@ -390,7 +403,7 @@ The usual workflow is **claim, work, delete. [Agreed]** Claiming moves the messa
 
 **When a worker dies, its unfinished work is still in the work area,** because it never reached the last step. **[Agreed]** Panama cannot tell a dead worker from a slow one, so it does not try to recover. That is for whatever runs the workers, which can see what is claimed, by which worker and since when, and queue it again. Any subscriber to the queue may do so, and so may a channel manager.
 
-**Panama's part is to keep the file,** so that it never has to be uploaded again. **[Agreed]** A claimed file will be kept for the channel's full age limit, counted from the claim, once there are limits (stage 2). Until then nothing published is ever deleted. Even finished work can be queued again for as long as the file is still kept (4.6).
+**Panama's part is to keep the file,** so that it never has to be uploaded again. **[Agreed]** A claimed file is safe for the channel's whole `min_days`, counted from the claim. Even finished work can be queued again for as long as the file is still kept (4.6).
 
 Unfinished work counts as pending, so forgotten work makes a subscription late in the usual way (5.1).
 
@@ -654,13 +667,16 @@ All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metri
 | `panama_auth_failures_total` | counter | reason |
 | `panama_client_certificate_expiry_timestamp_seconds` | gauge | account |
 | `panama_server_certificate_expiry_timestamp_seconds` | gauge | port |
-| `panama_storage_used_bytes`, `panama_storage_free_bytes` | gauge | none |
+| `panama_storage_used_bytes`, `panama_storage_free_bytes`, `panama_storage_floor_bytes` | gauge | none |
+| `panama_storage_reclaimable_bytes` | gauge | collected (`yes` or `no`) |
+| `panama_reclaimed_bytes_total` | counter | none |
 | `panama_http_request_duration_seconds` | histogram | operation, code |
 
 - Filenames, message IDs, contacts and client-supplied text must never be labels.
 - A timestamp with no value yet is omitted, not reported as zero.
 - A tenant's own metrics leave out accounts, and everything about the server.
 - What Panama records (messages, bytes published, acknowledged and missed) counts from the beginning. The rest (bytes fetched, failures, requests) counts from when the server started, as Prometheus expects.
+- **Recommended: an agent on the same machine collects the metrics, and pushes them to storage.** The metrics port then never leaves localhost. `docs/METRICS.md` explains, with VictoriaMetrics as the example. **[Agreed]**
 - `examples/prometheus-rules.yaml` has alert rules. They contain no thresholds for lateness, because each channel and publisher already says what is normal. When there is a UI, each alert will link to the page in 3.3. An example Grafana dashboard is to come.
 
 ## 11. Implementation
@@ -703,7 +719,7 @@ Adopted for now. **[Agreed]** The last column is what would show that a decision
 | 4 | Designed for 100 GB per file and 1 TB per day | Real volumes approach half of either |
 | 5 | One server, no failover | An outage loses data that senders could not hold and retry |
 | 6 | Administrators can read file contents, and every read is audited | A tenant objects, or the audit log shows it is never needed |
-| 7 | Files expire on schedule even if uncollected | Missed deliveries are regularly needed after all |
+| 7 | Uncollected files can be deleted to make room, once their minimum retention is over | Publishers are refused less often than subscribers lose files |
 | 8 | Uploads to staging and publishing are separate requests | Staging fills with files that scripts never published |
 | 9 | No signed requests; the design is kept in `docs/SIGNING.md` | Clients must cross an untrusted network but cannot use HTTPS |
 | 10 | Claimed work is never queued again automatically | Those who run workers keep having to write the same recovery script |
@@ -749,4 +765,5 @@ Tested on 2026-12-23 and 24 against throwaway Go servers, using curl 8.5.0, Open
 | Certificate from another CA with the right subject, or one meant for servers | Refused |
 | Expired certificate, over TLS 1.2 and 1.3 | Refused, with a message naming it and the date |
 | Metrics read by the parsers of Prometheus and of its Python client | Accepted by both |
+| Metrics collected by vmagent, pushed to VictoriaMetrics, and watched by vmalert, with each part failing in turn | See `docs/METRICS.md` |
 | Each example alert rule evaluated by Prometheus's own engine, on made-up data | Each fires for the case it is for, and no other |
