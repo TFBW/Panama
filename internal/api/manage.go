@@ -341,8 +341,10 @@ type accountInput struct {
 
 type channelInput struct {
 	aboutInput
-	Content   string        `json:"content"`
-	Retention retentionJSON `json:"retention"`
+	Content   string          `json:"content"`
+	Retention retentionJSON   `json:"retention"`
+	Stage     catalogue.Stage `json:"stage"`
+	Notice    string          `json:"notice"`
 }
 
 type retentionJSON struct {
@@ -475,11 +477,11 @@ func (s *Server) accounts() kind[catalogue.Account, accountInput] {
 func (s *Server) channels() kind[catalogue.Channel, channelInput] {
 	c := s.Storage.Catalogue
 	input := func(ch catalogue.Channel) channelInput {
-		return channelInput{aboutOf(ch.Channel, ch.About), ch.Content, retentionJSON(ch.Retention)}
+		return channelInput{aboutOf(ch.Channel, ch.About), ch.Content, retentionJSON(ch.Retention), ch.Stage, ch.Notice}
 	}
 	return kind[catalogue.Channel, channelInput]{
 		what:     "channel",
-		defaults: channelInput{Retention: retentionJSON(catalogue.DefaultRetention)},
+		defaults: channelInput{Retention: retentionJSON(catalogue.DefaultRetention), Stage: catalogue.Active},
 		list: func(ctx context.Context, r *http.Request, p catalogue.Page) ([]catalogue.Channel, error) {
 			return c.ListChannels(ctx, r.PathValue("group"), p)
 		},
@@ -501,6 +503,7 @@ func (s *Server) channels() kind[catalogue.Channel, channelInput] {
 		set: func(r *http.Request, ch *catalogue.Channel, in channelInput) error {
 			ch.ChannelRef = model.ChannelRef{Group: r.PathValue("group"), Channel: in.Name}
 			ch.About, ch.Content, ch.Retention = in.about(), in.Content, catalogue.Retention(in.Retention)
+			ch.Stage, ch.Notice = in.Stage, in.Notice
 			return nil
 		},
 		created: func(ch *catalogue.Channel) *catalogue.Created { return &ch.Created },
@@ -517,8 +520,9 @@ func (s *Server) showPublisher(p catalogue.Publisher) any {
 		publisherInput
 		Overdue       bool    `json:"overdue"`
 		LastPublished *string `json:"last_published"`
+		Ended         *string `json:"ended"`
 		createdJSON
-	}{publisherFields(p), p.Overdue(s.Storage.Now()), stampOrNull(p.LastPublished), origin(p.Created)}
+	}{publisherFields(p), p.Overdue(s.Storage.Now()), stampOrNull(p.LastPublished), stampOrNull(p.Ended), origin(p.Created)}
 }
 
 func subscriptionFields(p catalogue.Subscription) subscriptionInput {
@@ -545,11 +549,12 @@ func (s *Server) showSubscription(p catalogue.Subscription) any {
 		MissedMessages   int64            `json:"missed_messages"`
 		LastMissed       *string          `json:"last_missed"`
 		SilencedUntil    *string          `json:"silenced_until"`
+		Ended            *string          `json:"ended"`
 		createdJSON
 	}{subscriptionFields(p), p.ChannelRef.String(), p.Health(now),
 		p.Backlog.Messages, p.Backlog.Bytes, stampOrNull(p.Backlog.Oldest), p.Backlog.Claimed,
 		stampOrNull(p.Activity.LastSeen()), stampOrNull(p.Activity.Fetched), stampOrNull(p.Activity.Acknowledged),
-		p.Activity.Misses, stampOrNull(p.Activity.Missed), silenced, origin(p.Created)}
+		p.Activity.Misses, stampOrNull(p.Activity.Missed), silenced, stampOrNull(p.Ended), origin(p.Created)}
 }
 
 func dateOrNull(t time.Time) *string {

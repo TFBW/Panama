@@ -176,12 +176,12 @@ func (c *Catalogue) Roles(_ context.Context, r model.AccountRef) ([]catalogue.Ro
 	}
 	roles := map[catalogue.Role]bool{}
 	for _, p := range c.publishers {
-		if slices.Contains(p.Accounts, r) {
+		if slices.Contains(p.Accounts, r) && p.Ended.IsZero() {
 			roles[catalogue.Role{Role: "publisher", On: p.ChannelRef.String()}] = true
 		}
 	}
 	for _, s := range c.subscriptions {
-		if slices.Contains(s.Accounts, r) {
+		if slices.Contains(s.Accounts, r) && s.Ended.IsZero() {
 			roles[catalogue.Role{Role: "subscriber", On: s.String()}] = true
 		}
 	}
@@ -196,7 +196,7 @@ func (c *Catalogue) IsPublisher(_ context.Context, r model.AccountRef) (bool, er
 		return false, err
 	}
 	for _, p := range c.publishers {
-		if slices.Contains(p.Accounts, r) {
+		if slices.Contains(p.Accounts, r) && p.Ended.IsZero() {
 			return true, nil
 		}
 	}
@@ -204,6 +204,7 @@ func (c *Catalogue) IsPublisher(_ context.Context, r model.AccountRef) (bool, er
 }
 
 func (c *Catalogue) CreateChannel(_ context.Context, ch catalogue.Channel) error {
+	ch.Stage = cmp.Or(ch.Stage, catalogue.Active)
 	if err := ch.Check(); err != nil {
 		return err
 	}
@@ -211,14 +212,14 @@ func (c *Catalogue) CreateChannel(_ context.Context, ch catalogue.Channel) error
 	if _, err := get(c.groups, ch.Group, "group"); err != nil {
 		return err
 	}
-	ch.Created, ch.Version = clip(ch.Created), 1
+	ch.Created, ch.Version, ch.Withdrawals = clip(ch.Created), 1, 0
 	return add(c.channels, ch.ChannelRef, ch)
 }
 
 func (c *Catalogue) withReaders(ch catalogue.Channel) catalogue.Channel {
 	ch.Readers = 0
-	for ref := range c.subscriptions {
-		if ref.ChannelRef == ch.ChannelRef {
+	for ref, s := range c.subscriptions {
+		if ref.ChannelRef == ch.ChannelRef && s.Ended.IsZero() {
 			ch.Readers++
 		}
 	}
@@ -255,14 +256,22 @@ func (c *Catalogue) UpdateChannel(_ context.Context, ch catalogue.Channel, by ca
 	if err != nil {
 		return err
 	}
-	ch.Created = old.Created
-	if ch.Version, err = next(old.Version, ch.Version); err == nil {
-		if n, ok := ch.Change(*old, by); ok {
-			c.addNote(catalogue.Subject{Channel: ch.ChannelRef}, n)
-		}
-		*old = ch
+	ch.Created, ch.Withdrawals = old.Created, old.Withdrawals
+	if ch.Version, err = next(old.Version, ch.Version); err != nil {
+		return err
 	}
-	return err
+	if n, ok := ch.Change(*old, by); ok {
+		c.addNote(catalogue.Subject{Channel: ch.ChannelRef}, n)
+	}
+	*old = ch
+	if !ch.Stage.Collecting() {
+		for ref, s := range c.subscriptions {
+			if ref.ChannelRef == ch.ChannelRef {
+				s.cancel(by.At, func(*delivery) bool { return true })
+			}
+		}
+	}
+	return nil
 }
 
 func (c *Catalogue) checkRelation(ch model.ChannelRef, accounts []model.AccountRef) error {
@@ -285,6 +294,10 @@ func (c *Catalogue) CreatePublisher(_ context.Context, p catalogue.Publisher) er
 	if err := c.checkRelation(p.ChannelRef, p.Accounts); err != nil {
 		return err
 	}
+	if err := c.allows(p.ChannelRef, catalogue.Stage.Publishing); err != nil {
+		return err
+	}
+	p.Ended = time.Time{}
 	p.Created, p.Version, p.Accounts = clip(p.Created), 1, sorted(p.Accounts)
 	p.LastPublished, p.Messages, p.Bytes = time.Time{}, 0, 0
 	return add(c.publishers, p.PublisherRef, p)
@@ -296,7 +309,7 @@ func (c *Catalogue) GetPublisher(_ context.Context, r model.PublisherRef) (catal
 	if err != nil {
 		return catalogue.Publisher{}, err
 	}
-	return *p, nil
+	return c.withStage(*p), nil
 }
 
 func (c *Catalogue) ListPublishers(_ context.Context, ch model.ChannelRef, p catalogue.Page) ([]catalogue.Publisher, error) {
@@ -304,7 +317,11 @@ func (c *Catalogue) ListPublishers(_ context.Context, ch model.ChannelRef, p cat
 	if _, err := get(c.channels, ch, "channel"); err != nil {
 		return nil, err
 	}
-	return list(c.publishers, p, func(k model.PublisherRef) (string, bool) { return k.Publisher, k.ChannelRef == ch }), nil
+	out := list(c.publishers, p, func(k model.PublisherRef) (string, bool) { return k.Publisher, k.ChannelRef == ch })
+	for i := range out {
+		out[i] = c.withStage(out[i])
+	}
+	return out, nil
 }
 
 func (c *Catalogue) UpdatePublisher(_ context.Context, p catalogue.Publisher, by catalogue.Created) error {
@@ -316,6 +333,10 @@ func (c *Catalogue) UpdatePublisher(_ context.Context, p catalogue.Publisher, by
 	if err != nil {
 		return err
 	}
+	if !old.Ended.IsZero() {
+		return ended("publisher", p.PublisherRef)
+	}
+	p.Ended = time.Time{}
 	if err := c.checkRelation(p.ChannelRef, p.Accounts); err != nil {
 		return err
 	}
@@ -338,6 +359,10 @@ func (c *Catalogue) CreateSubscription(_ context.Context, s catalogue.Subscripti
 	if err := c.checkRelation(s.ChannelRef, s.Accounts); err != nil {
 		return err
 	}
+	if err := c.allows(s.ChannelRef, catalogue.Stage.Publishing); err != nil {
+		return err
+	}
+	s.Ended = time.Time{}
 	s.Created, s.Version, s.Accounts = clip(s.Created), 1, sorted(s.Accounts)
 	s.Activity, s.SilencedUntil = catalogue.Activity{}, time.Time{}
 	return add(c.subscriptions, s.SubscriptionRef, subscription{Subscription: s})
@@ -400,6 +425,10 @@ func (c *Catalogue) UpdateSubscription(_ context.Context, s catalogue.Subscripti
 	if err != nil {
 		return err
 	}
+	if !old.Ended.IsZero() {
+		return ended("subscription", s.SubscriptionRef)
+	}
+	s.Ended = time.Time{}
 	if err := c.checkRelation(s.ChannelRef, s.Accounts); err != nil {
 		return err
 	}

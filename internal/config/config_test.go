@@ -29,12 +29,12 @@ func TestExampleMatchesDefaults(t *testing.T) {
 }
 
 func TestSettings(t *testing.T) {
-	c, err := Read(strings.NewReader("max_file_bytes: 5\nstaging_days: 2\nstaging_quota_bytes: 0\nupload_shortcut: off\nfree_space_floor_percent: 2.5\nreview_months: 3\ntrusted_networks: [10.0.0.0/8, 'fd00::/8']\n"))
+	c, err := Read(strings.NewReader("max_file_bytes: 5\nstaging_days: 2\nstaging_quota_bytes: 0\nupload_shortcut: off\nfree_space_floor_percent: 2.5\nreview_months: 3\nrecord_days: 30\nintegrity_scan_days: 2\ntrusted_networks: [10.0.0.0/8, 'fd00::/8']\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := c.Settings()
-	if s.MaxFile != 5 || s.StagingLife != 48*time.Hour || s.StagingQuota == nil || *s.StagingQuota != 0 || s.Shortcut != catalogue.ShortcutOff || s.MinFree != 0.025 || s.ReviewMonths != 3 {
+	if s.MaxFile != 5 || s.StagingLife != 48*time.Hour || s.StagingQuota == nil || *s.StagingQuota != 0 || s.Shortcut != catalogue.ShortcutOff || s.MinFree != 0.025 || s.ReviewMonths != 3 || s.RecordLife != 720*time.Hour || c.IntegrityScan() != 48*time.Hour {
 		t.Errorf("settings are %+v", s)
 	}
 	if n := c.Trusted(); len(n) != 2 || n[0].String() != "10.0.0.0/8" {
@@ -46,6 +46,8 @@ func TestRefused(t *testing.T) {
 	for text, want := range map[string]string{
 		"staging_days: 3\n---\nstaging_days: 4":                        "one YAML document",
 		"review_months: -1":                                            "review_months",
+		"record_days: 0":                                               "record_days",
+		"integrity_scan_days: -1":                                      "integrity_scan_days",
 		"metrics: {listen: 8482}":                                      "metrics",
 		"stagingdays: 3":                                               "stagingdays",
 		"staging_days: 3\nstaging_days: 4":                             "already",

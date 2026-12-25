@@ -148,10 +148,17 @@ func TestMissingContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.want("fetch", f.do(reader, "GET", archive+"/"+id+"/content", nil), 500, "something went wrong")
-	if !strings.Contains(f.log.String(), "is missing") {
-		t.Error("the damage was not logged")
+	var faults []string
+	f.storage.Damaged = func(_ content.Key, fault error) { faults = append(faults, fault.Error()) }
+	for range 2 {
+		f.want("fetch", f.do(reader, "GET", archive+"/"+id+"/content", nil), 503, "damaged; uploading it again will repair it")
 	}
+	if len(faults) != 1 || faults[0] != "it is missing" {
+		t.Errorf("the faults reported are %q", faults)
+	}
+	f.want("list", f.do(reader, "GET", archive, nil), 200, id)
+	f.want("repair it", f.do(site, "PUT", staging([]byte("x")), []byte("x")), 201, "")
+	f.want("fetch", f.do(reader, "GET", archive+"/"+id+"/content", nil), 200, "x")
 }
 
 // Hanging up while waiting is what clients do. It is not a failure.

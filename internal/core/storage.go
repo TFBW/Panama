@@ -33,6 +33,9 @@ type Storage struct {
 	// Reclaimed, if not nil, is told what was removed to make room.
 	Reclaimed func(catalogue.Removed)
 
+	// Damaged, if not nil, is told of content that is damaged, and how.
+	Damaged func(content.Key, error)
+
 	reclaiming sync.Mutex
 	arrivals   signal // set off by each publication
 	arriving   uploads
@@ -51,6 +54,10 @@ type Settings struct {
 
 	// RepeatLife is how long a repeated request to publish is recognised.
 	RepeatLife time.Duration
+
+	// RecordLife is how long the record of a message is kept, counting from when
+	// it was published. It stays for as long as there is content.
+	RecordLife time.Duration
 
 	// Shortcut is how widely to look for a file that need not be uploaded.
 	Shortcut catalogue.Shortcut
@@ -75,6 +82,7 @@ var DefaultSettings = Settings{
 	StagingLife:  7 * 24 * time.Hour,
 	OrphanLife:   24 * time.Hour,
 	RepeatLife:   7 * 24 * time.Hour,
+	RecordLife:   400 * 24 * time.Hour,
 	ReviewMonths: 12,
 	MinFree:      0.10,
 }
@@ -120,6 +128,7 @@ type Tidied struct {
 	Shredded    int                           // files that reached their deadline
 	Unneeded    int                           // files that nothing refers to any longer
 	Orphans     int                           // files that the catalogue did not know of
+	Pruned      int                           // records of old messages
 
 	Next time.Time // the next deadline, by which to call Tidy again; zero if there is none
 }
@@ -134,18 +143,43 @@ func (s *Storage) deleteAll(ctx context.Context, keys []content.Key) error {
 	return nil
 }
 
+// takeOut deletes content that nothing refers to any longer, and returns how many
+// files that was.
+func (s *Storage) takeOut(ctx context.Context) (n int, err error) {
+	for {
+		keys, err := s.Catalogue.TakeGarbage(ctx, batch)
+		if err != nil {
+			return n, err
+		}
+		// Whoever asked for this may leave, but these are gone from the catalogue.
+		if err := s.deleteAll(context.WithoutCancel(ctx), keys); err != nil {
+			return n, err
+		}
+		if n += len(keys); len(keys) < batch {
+			return n, nil
+		}
+	}
+}
+
 // makeRoom reclaims space if storing so many more bytes would leave too little
 // free. It returns false if that is not possible, in which case nothing is lost.
 func (s *Storage) makeRoom(ctx context.Context, bytes int64) (bool, error) {
 	// One at a time, or several uploads could each reclaim the same shortfall.
 	s.reclaiming.Lock()
 	defer s.reclaiming.Unlock()
-	free, total, err := s.Content.Space(ctx)
+	short, err := s.short(ctx, bytes)
 	if err != nil {
 		return false, err
+	} else if short <= 0 {
+		return true, nil
 	}
-	short := s.Floor(total) - (free - bytes)
-	if short <= 0 {
+	// Do not touch anything of value while there is rubbish.
+	if _, err := s.takeOut(ctx); err != nil {
+		return false, err
+	}
+	if short, err = s.short(ctx, bytes); err != nil {
+		return false, err
+	} else if short <= 0 {
 		return true, nil
 	}
 	removed, ok, err := s.Catalogue.Reclaim(ctx, s.Now(), short)
@@ -155,8 +189,13 @@ func (s *Storage) makeRoom(ctx context.Context, bytes int64) (bool, error) {
 	if s.Reclaimed != nil {
 		s.Reclaimed(removed)
 	}
-	// Whoever wanted the room may leave, but these are gone from the catalogue.
 	return true, s.deleteAll(context.WithoutCancel(ctx), removed.Files)
+}
+
+// short returns how much more space is needed to store so many bytes.
+func (s *Storage) short(ctx context.Context, bytes int64) (int64, error) {
+	free, total, err := s.Content.Space(ctx)
+	return s.Floor(total) - (free - bytes), err
 }
 
 // Floor is how much space to leave free, in bytes.
@@ -186,16 +225,15 @@ func (s *Storage) Tidy(ctx context.Context) (t Tidied, err error) {
 	if t.Unpublished, err = s.Catalogue.ExpireStaging(ctx, now); err != nil {
 		return t, err
 	}
+	if t.Unneeded, err = s.takeOut(ctx); err != nil {
+		return t, err
+	}
 	for {
-		keys, err := s.Catalogue.TakeGarbage(ctx, batch)
+		n, err := s.Catalogue.Prune(ctx, now.Add(-s.Settings.RecordLife), batch)
 		if err != nil {
 			return t, err
 		}
-		if err := s.deleteAll(ctx, keys); err != nil {
-			return t, err
-		}
-		t.Unneeded += len(keys)
-		if len(keys) < batch {
+		if t.Pruned += n; n < batch {
 			break
 		}
 	}

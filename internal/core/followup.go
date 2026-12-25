@@ -35,6 +35,9 @@ func (s *Storage) FollowUp(ctx context.Context, ref model.SubscriptionRef) (f Fo
 	if f.Subscription, err = s.Catalogue.GetSubscription(ctx, ref); err != nil {
 		return f, err
 	}
+	if !f.Subscription.Ended.IsZero() {
+		return f, fmt.Errorf("%w: subscription %s", model.ErrEnded, ref)
+	}
 	if f.Channel, err = s.Catalogue.GetChannel(ctx, ref.ChannelRef); err != nil {
 		return f, err
 	}

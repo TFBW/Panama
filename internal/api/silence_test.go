@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TFBW/Panama/internal/content"
 	"github.com/TFBW/Panama/internal/content/contenttest"
 	"github.com/TFBW/Panama/internal/metrics"
 )
@@ -290,8 +291,17 @@ func TestMetrics(t *testing.T) {
 	f.want("no such group", f.do(site, "GET", "/v1/x/-/metrics", nil), 404, "")
 	f.want("nobody", f.do("", "GET", "/v1/isp/-/metrics", nil), 401, "")
 
+	// One file that is damaged, and one that everybody has.
+	f.want("acknowledge", f.do(reader, "POST", archive+"/"+id+"/ack?fingerprint="+contenttest.Fingerprint(data).String(), nil), 200, "")
+	f.must(f.storage.Content.Keys(ctx, time.Now().Add(time.Hour), func(k content.Key) error {
+		if fp, _ := k.Fingerprint(); fp != contenttest.Fingerprint(usage) {
+			return nil
+		}
+		_, err := f.storage.Catalogue.Checked(ctx, k, time.Now(), false)
+		return err
+	}))
 	server := httptest.NewServer(f.api.MetricsHandler(func(context.Context) (metrics.Server, error) {
-		return metrics.Server{FreeBytes: 42, Certificates: map[string]time.Time{"transfer": time.Unix(1_800_000_000, 0)}}, nil
+		return metrics.Server{FreeBytes: 42, FloorBytes: 43, Certificates: map[string]time.Time{"transfer": time.Unix(1_800_000_000, 0)}}, nil
 	}))
 	defer server.Close()
 	f.server.Close()
@@ -305,6 +315,10 @@ func TestMetrics(t *testing.T) {
 		`\npanama_staging_files\{group="isp",account="site"\} 1\n`,
 		`\npanama_fetched_bytes_total\{group="billing",channel="usage",subscription="archive"\} 5\n`,
 		`\npanama_storage_free_bytes 42\n`,
+		`\npanama_storage_floor_bytes 43\n`,
+		`\npanama_storage_damaged_files 1\n`,
+		`\npanama_storage_reclaimable_bytes\{collected="yes"\} 1000\n`,
+		`\npanama_storage_reclaimable_bytes\{collected="no"\} 0\n`,
 		`\npanama_server_certificate_expiry_timestamp_seconds\{port="transfer"\} 1800000000\n`,
 		`\npanama_channel_subscriptions\{group="billing",channel="usage"\} 1\n`,
 		`\npanama_http_request_duration_seconds_count\{operation="GET /v1/\{group\}/\{channel\}/subscriptions/\{subscription\}/messages/\{message\}/content",code="206"\} 1\n`,

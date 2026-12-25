@@ -96,7 +96,7 @@ func (c *Catalogue) Work(ctx context.Context, by model.AccountRef, limit int) ([
 }
 
 func (c *Catalogue) Claimed(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, limit int) ([]catalogue.Work, error) {
-	id, err := findSubscriptionFor(ctx, c.read, by, s, true)
+	id, err := findOpen(ctx, c.read, by, s, true)
 	if err != nil {
 		return nil, err
 	}
@@ -113,6 +113,9 @@ func (c *Catalogue) FetchWork(ctx context.Context, by model.AccountRef, item str
 			return err
 		}
 		if _, err := findSubscription(ctx, tx, by, w.Subscription); err != nil {
+			return err
+		}
+		if err := sound(ctx, tx, w.Fingerprint.String()); err != nil {
 			return err
 		}
 		w.Fetched = time.UnixMilli(at.UnixMilli())
@@ -152,8 +155,8 @@ func (c *Catalogue) FinishWork(ctx context.Context, by model.AccountRef, item st
 			return model.ErrMismatch
 		case outcome == "finished":
 			return nil
-		case outcome == "missed":
-			return settled("missed")
+		case outcome == "missed", outcome == "cancelled":
+			return settled(outcome)
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE work SET ended_at = ?, outcome = 'finished' WHERE id = ?", at.UnixMilli(), item); err != nil {
 			return err
@@ -164,7 +167,7 @@ func (c *Catalogue) FinishWork(ctx context.Context, by model.AccountRef, item st
 
 func (c *Catalogue) Requeue(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, message string, at time.Time) error {
 	return c.change(ctx, func(tx *sql.Tx) error {
-		id, err := findSubscriptionFor(ctx, tx, by, s, true)
+		id, err := findOpen(ctx, tx, by, s, true)
 		if err != nil {
 			return err
 		}

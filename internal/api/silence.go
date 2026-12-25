@@ -107,7 +107,8 @@ func (s *Server) mySubscriptions(w http.ResponseWriter, r *http.Request, by call
 	return nil
 }
 
-// everything calls fetch for one page after another, and shows what it gets.
+// everything calls fetch for one page after another, and shows what it gets. It
+// leaves out whatever show returns nil for.
 func everything[T any](ctx context.Context, fetch func(context.Context, catalogue.Page) ([]T, error), name func(T) string, show func(T) any) ([]any, error) {
 	out := []any{}
 	p := catalogue.Page{Limit: maxLimit}
@@ -117,7 +118,9 @@ func everything[T any](ctx context.Context, fetch func(context.Context, catalogu
 			return nil, err
 		}
 		for _, x := range xs {
-			out = append(out, show(x))
+			if v := show(x); v != nil {
+				out = append(out, v)
+			}
 		}
 		if len(xs) < p.Limit {
 			return out, nil
@@ -135,13 +138,23 @@ func (s *Server) impact(w http.ResponseWriter, r *http.Request, _ caller) error 
 	}
 	publishers, err := everything(r.Context(), func(ctx context.Context, p catalogue.Page) ([]catalogue.Publisher, error) {
 		return c.ListPublishers(ctx, ref, p)
-	}, func(p catalogue.Publisher) string { return p.Publisher }, s.showPublisher)
+	}, func(p catalogue.Publisher) string { return p.Publisher }, func(p catalogue.Publisher) any {
+		if !p.Ended.IsZero() {
+			return nil
+		}
+		return s.showPublisher(p)
+	})
 	if err != nil {
 		return err
 	}
 	subscriptions, err := everything(r.Context(), func(ctx context.Context, p catalogue.Page) ([]catalogue.Subscription, error) {
 		return c.ListSubscriptions(ctx, ref, p)
-	}, func(x catalogue.Subscription) string { return x.Subscription }, s.showSubscription)
+	}, func(x catalogue.Subscription) string { return x.Subscription }, func(x catalogue.Subscription) any {
+		if !x.Ended.IsZero() {
+			return nil
+		}
+		return s.showSubscription(x)
+	})
 	if err != nil {
 		return err
 	}

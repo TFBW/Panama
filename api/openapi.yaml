@@ -1,8 +1,8 @@
-# Panama API description, draft 11. See docs/SPEC.md for behaviour.
+# Panama API description, draft 12. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.11
+  version: 1.0.0-draft.12
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -254,6 +254,9 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Published'
+          headers:
+            Panama-Notice:
+              $ref: '#/components/headers/Notice'
         '201':
           description: Published to every channel named
           content:
@@ -266,6 +269,9 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Published'
+          headers:
+            Panama-Notice:
+              $ref: '#/components/headers/Notice'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -280,6 +286,8 @@ paths:
           $ref: '#/components/responses/Gone'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '503':
+          $ref: '#/components/responses/Damaged'
   /v1/{group}/{channel}/subscriptions/{subscription}/messages:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -299,9 +307,7 @@ paths:
           description: Pending messages, oldest first, at most 1,000
           headers:
             Panama-Notice:
-              description: Present if the channel is deprecated.
-              schema:
-                type: string
+              $ref: '#/components/headers/Notice'
           content:
             text/plain:
               schema:
@@ -320,6 +326,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/Gone'
       description: On a queue, these are the messages that nobody has claimed.
   /v1/{group}/{channel}/subscriptions/{subscription}/messages/{message}/content:
     parameters:
@@ -368,6 +376,8 @@ paths:
           $ref: '#/components/responses/Gone'
         '416':
           $ref: '#/components/responses/BadRange'
+        '503':
+          $ref: '#/components/responses/Damaged'
   /v1/{group}/{channel}/subscriptions/{subscription}/messages/{message}/ack:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -451,8 +461,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkItem'
+          headers:
+            Panama-Notice:
+              $ref: '#/components/headers/Notice'
         '204':
           description: Nothing available
+          headers:
+            Panama-Notice:
+              $ref: '#/components/headers/Notice'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -463,6 +479,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
       description: Moves the message to your work area, so that nobody else can have it. If you lose the reply,
         look there.
   /v1/{group}/{channel}/subscriptions/{subscription}/work:
@@ -498,6 +516,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/Gone'
   /v1/{group}/{channel}/subscriptions/{subscription}/messages/{message}/requeue:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -615,6 +635,8 @@ paths:
           $ref: '#/components/responses/Gone'
         '416':
           $ref: '#/components/responses/BadRange'
+        '503':
+          $ref: '#/components/responses/Damaged'
   /public/{group}/{channel}/:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -1340,7 +1362,6 @@ paths:
       tags:
       - Channels
       x-panama-stage: 2
-      x-panama-planned: true
       x-panama-role: viewer
       parameters:
       - $ref: '#/components/parameters/limit'
@@ -1365,6 +1386,8 @@ paths:
                     - string
                     - 'null'
                     description: Pass as `after` to get the next page. Null on the last page.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -1380,7 +1403,6 @@ paths:
       tags:
       - Channels
       x-panama-stage: 2
-      x-panama-planned: true
       x-panama-role: viewer
       responses:
         '200':
@@ -1404,7 +1426,6 @@ paths:
       tags:
       - Channels
       x-panama-stage: 2
-      x-panama-planned: true
       x-panama-role: channel manager, or its publisher
       requestBody:
         required: true
@@ -1419,6 +1440,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Message'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1505,6 +1528,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
         '422':
           $ref: '#/components/responses/Unprocessable'
   /v1/{group}/{channel}/publishers/{publisher}:
@@ -1571,6 +1596,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '412':
           $ref: '#/components/responses/Stale'
         '422':
@@ -1666,7 +1693,6 @@ paths:
       tags:
       - Publishers
       x-panama-stage: 2
-      x-panama-planned: true
       x-panama-role: channel manager
       requestBody:
         required: true
@@ -1681,6 +1707,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Publisher'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1767,6 +1795,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
         '422':
           $ref: '#/components/responses/Unprocessable'
   /v1/{group}/{channel}/subscriptions/{subscription}:
@@ -1833,6 +1863,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '412':
           $ref: '#/components/responses/Stale'
         '422':
@@ -1940,6 +1972,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /v1/{group}/{channel}/subscriptions/{subscription}/silence:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -1988,6 +2022,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
   /v1/{group}/{channel}/subscriptions/{subscription}/reconfirm:
@@ -2026,6 +2062,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
   /v1/{group}/{channel}/subscriptions/{subscription}/end:
@@ -2039,7 +2077,6 @@ paths:
       tags:
       - Subscriptions
       x-panama-stage: 2
-      x-panama-planned: true
       x-panama-role: channel manager or subscriber
       requestBody:
         required: true
@@ -2054,6 +2091,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Subscription'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -3045,6 +3084,15 @@ components:
         text/plain:
           schema:
             type: string
+    Damaged:
+      description: The stored file is damaged. Uploading it again repairs it, whoever does so.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+        text/plain:
+          schema:
+            type: string
   schemas:
     Name:
       type: string
@@ -3195,6 +3243,9 @@ components:
       required:
       - subscription
       - state
+      - first_fetched
+      - last_fetched
+      - settled
       properties:
         subscription:
           type: string
@@ -3220,7 +3271,7 @@ components:
           type:
           - string
           - 'null'
-          description: When it left the pending state
+          description: When it was acknowledged, missed or cancelled
           format: date-time
     Message:
       type: object
@@ -3228,16 +3279,25 @@ components:
       - message
       - fingerprint
       - name
+      - description
       - publisher
       - published
+      - withdrawn
+      - withdrawn_by
+      - withdrawal_reason
       - content_available
+      - declared_only
       - deliveries
       properties:
         message:
           type: string
           description: Message ID
         fingerprint:
-          $ref: '#/components/schemas/Fingerprint'
+          type:
+          - string
+          - 'null'
+          description: Null unless you are an administrator, or publish to the channel or collect from it. Quoting
+            a fingerprint can be enough to publish a file that you never had.
         name:
           $ref: '#/components/schemas/Name'
         description:
@@ -3252,8 +3312,17 @@ components:
           - string
           - 'null'
           format: date-time
+        withdrawn_by:
+          type:
+          - string
+          - 'null'
+        withdrawal_reason:
+          type:
+          - string
+          - 'null'
         content_available:
           type: boolean
+          description: False once the content was deleted, or the message was withdrawn
         declared_only:
           type: boolean
           description: The publisher quoted the fingerprint and did not upload the content
@@ -3377,11 +3446,13 @@ components:
           - closed
           - archived
           default: active
-          x-panama-planned: true
+          description: '`deprecated` works as before, with a notice to its users. `closed` takes no more files.
+            `archived` cannot be collected from either, and cancels whatever is still owed.'
         notice:
           type: string
-          description: Shown to users of a deprecated channel
-          x-panama-planned: true
+          description: 'One line, shown to users of a channel that is not active: in the `Panama-Notice` header,
+            and in time in the UI'
+          maxLength: 500
     Channel:
       type: object
       required:
@@ -3393,6 +3464,8 @@ components:
       - created
       - created_by
       - retention
+      - stage
+      - notice
       properties:
         name:
           $ref: '#/components/schemas/Name'
@@ -3442,11 +3515,13 @@ components:
           - closed
           - archived
           default: active
-          x-panama-planned: true
+          description: '`deprecated` works as before, with a notice to its users. `closed` takes no more files.
+            `archived` cannot be collected from either, and cancels whatever is still owed.'
         notice:
           type: string
-          description: Shown to users of a deprecated channel
-          x-panama-planned: true
+          description: 'One line, shown to users of a channel that is not active: in the `Panama-Notice` header,
+            and in time in the UI'
+          maxLength: 500
         group:
           type: string
         readers:
@@ -3501,6 +3576,7 @@ components:
       - expected_gap_hours
       - overdue
       - last_published
+      - ended
       properties:
         name:
           $ref: '#/components/schemas/Name'
@@ -3531,7 +3607,7 @@ components:
           - string
           - 'null'
           format: date-time
-          x-panama-planned: true
+          description: Null unless it has ended
         overdue:
           type: boolean
           description: Nothing was published for longer than expected
@@ -3609,6 +3685,7 @@ components:
       - last_acknowledged
       - missed_messages
       - last_missed
+      - ended
       properties:
         name:
           $ref: '#/components/schemas/Name'
@@ -3650,7 +3727,7 @@ components:
           - string
           - 'null'
           format: date-time
-          x-panama-planned: true
+          description: Null unless it has ended
         health:
           type: string
           enum:
@@ -4260,3 +4337,10 @@ components:
         free_space_floor_percent:
           type: integer
           default: 10
+  headers:
+    Notice:
+      description: Sent once for each channel that is `deprecated`, `closed` or `archived`. In ASCII; the channel's
+        own record has the exact text.
+      schema:
+        type: string
+      example: isp/logs is deprecated. Use isp/logs2 from July

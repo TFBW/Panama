@@ -206,24 +206,36 @@ func (s *Storage) Fetch(ctx context.Context, by model.AccountRef, sub model.Subs
 	if err != nil {
 		return p, nil, err
 	}
-	f, err := s.open(ctx, p, func() error { _, err := s.Catalogue.Fetch(ctx, by, sub, message, s.Now()); return err })
+	f, err := s.open(ctx, p, func() (catalogue.Pending, error) { return s.Catalogue.Fetch(ctx, by, sub, message, s.Now()) })
 	return p, f, err
 }
 
 // open opens the content of a message. again asks the catalogue for it again.
-func (s *Storage) open(ctx context.Context, p catalogue.Pending, again func() error) (io.ReadSeekCloser, error) {
+func (s *Storage) open(ctx context.Context, p catalogue.Pending, again func() (catalogue.Pending, error)) (io.ReadSeekCloser, error) {
 	f, err := s.Content.Open(ctx, p.Content)
-	if err == nil {
-		return f, nil
+	if err == nil || !errors.Is(err, model.ErrNotFound) {
+		return f, err
 	}
-	// It may have reached the end of its time since the catalogue was asked. If
-	// so, the catalogue now says as much.
-	if err := again(); err != nil {
+	// It may have been given up since the catalogue was asked, in which case the
+	// catalogue now says as much; or it was damaged, and somebody repaired it.
+	now, err := again()
+	if err != nil {
 		return nil, err
 	}
+	if now.Content != p.Content {
+		if f, err = s.Content.Open(ctx, now.Content); err == nil || !errors.Is(err, model.ErrNotFound) {
+			return f, err
+		}
+	}
 	// Otherwise it is damage, because the catalogue never refers to content that
-	// does not exist, and must not look like an ordinary "not found".
-	return nil, fmt.Errorf("content of message %s is missing: %v", p.Message, err)
+	// does not exist. It must not look like an ordinary "not found".
+	if _, err := s.Catalogue.Checked(ctx, now.Content, s.Now(), false); err != nil {
+		return nil, err
+	}
+	if s.Damaged != nil {
+		s.Damaged(now.Content, errors.New("it is missing"))
+	}
+	return nil, model.ErrDamaged
 }
 
 // Acknowledge records that a message was safely received.

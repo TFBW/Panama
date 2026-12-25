@@ -269,3 +269,33 @@ func TestApplyRetention(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyToWhatHasEnded(t *testing.T) {
+	c, cat := setup(t)
+	text := example(t)
+	run(t, c, text, false, Result{Created: 7, Unlisted: 1})
+	sub := model.SubscriptionRef{ChannelRef: model.ChannelRef{Group: "isp-ops", Channel: "frobnicator-logs"}, Subscription: "billing"}
+	why := catalogue.Note{At: time.Now(), Author: "it/boss", Text: "Over"}
+	if err := cat.EndSubscription(ctx, model.AccountRef{Group: "billing", Account: "loader"}, sub, why); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if _, err := Apply(ctx, c, strings.NewReader(text), false, &out); err == nil || !strings.Contains(err.Error(), "subscription isp-ops/frobnicator-logs/billing: it ended at") {
+		t.Errorf("Apply = %v", err)
+	}
+	// Without it, all is well, and there is nothing to report.
+	i := strings.Index(text, "        subscriptions:\n")
+	j := strings.Index(text, "  billing:\n    title:")
+	run(t, c, text[:i]+text[j:], false, Result{Unchanged: 6, Unlisted: 1})
+}
+
+func TestApplyStage(t *testing.T) {
+	c, cat := setup(t)
+	head := "groups:\n  ops:\n    channels:\n      c: {purpose: P, team: T"
+	run(t, c, head+", stage: closed, notice: Bye}\n", false, Result{Created: 2, Unlisted: 1})
+	run(t, c, head+", stage: null, notice: null}\n", false, Result{Changed: 1, Unchanged: 1, Unlisted: 1})
+	run(t, c, head+", stage: null, notice: null}\n", false, Result{Unchanged: 2, Unlisted: 1})
+	if ch, err := cat.GetChannel(ctx, model.ChannelRef{Group: "ops", Channel: "c"}); err != nil || ch.Stage != catalogue.Active || ch.Notice != "" {
+		t.Errorf("%+v, %v", ch, err)
+	}
+}

@@ -130,6 +130,11 @@ func (s *Server) Handler(port Port, certificates Certificates) http.Handler {
 		on(channel)("POST "+subscription+"/silence", administrator(s.silence))
 		on(channel)("POST "+subscription+"/reconfirm", s.reconfirm)
 		on(group)("GET /v1/{group}/-/metrics", s.groupMetrics)
+		on(channel)("GET /v1/{group}/{channel}/messages", s.listMessages)
+		on(channel)("GET /v1/{group}/{channel}/messages/{message}", s.getMessage)
+		on(channel)("POST /v1/{group}/{channel}/messages/{message}/withdraw", s.withdraw)
+		on(channel)("POST /v1/{group}/{channel}/publishers/{publisher}/end", administrator(s.endPublisher))
+		on(channel)("POST "+subscription+"/end", s.endSubscription)
 	}
 
 	// Browsers remember Basic credentials, and would send them with a request
@@ -332,6 +337,9 @@ func explain(err error) (int, problem) {
 		{model.ErrPublishedDifferently, http.StatusConflict, "published_differently"},
 		{model.ErrNotQueue, http.StatusConflict, "not_a_queue"},
 		{model.ErrClaimFirst, http.StatusConflict, "claim_first"},
+		{model.ErrClosed, http.StatusGone, "closed"},
+		{model.ErrEnded, http.StatusConflict, "ended"},
+		{model.ErrDamaged, http.StatusServiceUnavailable, "damaged"},
 		{model.ErrSettled, http.StatusGone, "gone"},
 	} {
 		if errors.Is(err, c.err) {

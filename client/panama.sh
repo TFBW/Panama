@@ -32,13 +32,15 @@
 #                        key = "/path/client.key"
 #   With a private CA:   cacert = "/path/ca.crt"
 #
+# If a channel is on its way out, you are told so on standard error.
+#
 # Exit status: 1 refused by server, 2 usage, 4 network failure
 set -eu
 LC_ALL=C; export LC_ALL                    # so that A-Z means only that
 : "${PANAMA_URL:?}" "${PANAMA_CURL:?}"
 PANAMA_URL=${PANAMA_URL%/}
-tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
+tmp=$(mktemp); headers=$(mktemp)
+trap 'rm -f "$tmp" "$headers"' EXIT
 retry="run the same command again"
 
 fingerprint() {
@@ -55,10 +57,10 @@ sub() { echo "/v1/${1%/*}/subscriptions/${1##*/}"; }
 call() {
   m=$1 t=$2 o=$3; shift 3
   # -g stops curl from treating brackets in a filename as a pattern.
-  code=$(curl -gsS -K "$PANAMA_CURL" -X "$m" -o "$o" -w '%{http_code}' "$@" "$PANAMA_URL$t") ||
+  code=$(curl -gsS -K "$PANAMA_CURL" -X "$m" -o "$o" -D "$headers" -w '%{http_code}' "$@" "$PANAMA_URL$t") ||
     { [ "$o" = "$tmp" ] || rm -f "$o"; echo "panama: transfer failed; $retry" >&2; exit 4; }
   case $code in
-  2??) ;;
+  2??) sed -n 's/^[Pp]anama-[Nn]otice: */panama: /p' "$headers" | tr -d '\r' >&2 ;;
   *) echo "panama: HTTP $code: $(cat "$o")" >&2; [ "$o" = "$tmp" ] || rm -f "$o"; exit 1 ;;
   esac
 }

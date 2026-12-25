@@ -81,8 +81,9 @@ func checkGap(hours *float64) error {
 }
 
 // Overdue reports whether a publisher has sent nothing for longer than expected.
+// Nothing is expected of one that can no longer publish.
 func (p Publisher) Overdue(now time.Time) bool {
-	if p.ExpectedGapHours == nil {
+	if p.ExpectedGapHours == nil || !p.Ended.IsZero() || !p.ChannelStage.Publishing() {
 		return false
 	}
 	last := p.LastPublished
@@ -118,6 +119,8 @@ const (
 // there again.
 func (s Subscription) Health(now time.Time) Health {
 	switch {
+	case !s.Ended.IsZero():
+		return Current
 	case s.Activity.Missed.After(s.Activity.Acknowledged):
 		return MissingData
 	case s.Late(now):
@@ -138,7 +141,7 @@ func (s Subscription) Silenced(now time.Time) bool { return s.SilencedUntil.Afte
 
 // ReviewDue reports whether it is time to ask if anyone still needs this.
 func (s Subscription) ReviewDue(now time.Time) bool {
-	return !s.ReviewBy.IsZero() && !now.Before(s.ReviewBy)
+	return s.Ended.IsZero() && !s.ReviewBy.IsZero() && !now.Before(s.ReviewBy)
 }
 
 // FirstLoss is when the next file can be lost, if nobody collects it. It is zero

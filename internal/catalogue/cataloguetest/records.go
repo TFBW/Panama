@@ -46,8 +46,8 @@ var (
 	fullGroup   = catalogue.Group{Name: "g", Title: "T", Team: "Tm", Contact: "C", Created: by, Version: 1}
 	fullAccount = catalogue.Account{AccountRef: model.AccountRef{Group: "g", Account: "a"}, Title: "T", Kind: catalogue.Person, Team: "Tm", Contact: "C",
 		StagingQuota: &quota, Created: by, Version: 1}
-	fullChannel      = catalogue.Channel{Retention: catalogue.Retention{MinDays: 30, MaxDays: &ninety, AlertAfterDays: &quarter, EarlyRelease: true}, ChannelRef: inG, About: about, Content: "CSV", Created: by, Version: 1}
-	fullPublisher    = catalogue.Publisher{PublisherRef: model.PublisherRef{ChannelRef: inG, Publisher: "p"}, About: about, ExpectedGapHours: &gap, Accounts: []model.AccountRef{loader, site1}, Created: by, Version: 1}
+	fullChannel      = catalogue.Channel{Retention: catalogue.Retention{MinDays: 30, MaxDays: &ninety, AlertAfterDays: &quarter, EarlyRelease: true}, ChannelRef: inG, About: about, Content: "CSV", Stage: catalogue.Deprecated, Notice: "Use g/d", Created: by, Version: 1}
+	fullPublisher    = catalogue.Publisher{PublisherRef: model.PublisherRef{ChannelRef: inG, Publisher: "p"}, About: about, ExpectedGapHours: &gap, Accounts: []model.AccountRef{loader, site1}, ChannelStage: catalogue.Deprecated, Created: by, Version: 1}
 	fullSubscription = catalogue.Subscription{SubscriptionRef: model.SubscriptionRef{ChannelRef: inG, Subscription: "s"}, About: about, Depends: "invoices", ReviewBy: review, Retention: catalogue.Retention{MinDays: 30, MaxDays: &ninety, AlertAfterDays: &quarter, EarlyRelease: true},
 		Accounts: []model.AccountRef{loader, site1}, Created: by, Version: 1}
 )
@@ -222,30 +222,32 @@ func updates(t *testing.T, c catalogue.Catalogue) {
 
 	ch := fullChannel
 	ch.About, ch.Content, ch.Created, ch.Readers = new, "XML", later, 99
-	ch.Retention = catalogue.Retention{MinDays: 3}
+	ch.Retention, ch.Stage, ch.Notice, ch.Withdrawals = catalogue.Retention{MinDays: 3}, catalogue.Active, "", 99
 	want(t, "update channel", c.UpdateChannel(ctx, ch, by), nil)
 	want(t, "update channel again", c.UpdateChannel(ctx, ch, by), model.ErrStale)
-	ch.Created, ch.Version, ch.Readers = by, 2, 1
+	ch.Created, ch.Version, ch.Readers, ch.Withdrawals = by, 2, 1, 0
 	gotC, err := c.GetChannel(ctx, inG)
 	same(t, "channel", gotC, err, ch, channelAt)
 
 	p := fullPublisher
 	p.About, p.Accounts, p.Created = new, []model.AccountRef{site2, site1}, later
 	p.ExpectedGapHours, p.Messages, p.Bytes, p.LastPublished = nil, 99, 99, now
+	p.Ended = now
 	want(t, "update publisher", c.UpdatePublisher(ctx, p, by), nil)
 	want(t, "update publisher again", c.UpdatePublisher(ctx, p, by), model.ErrStale)
 	p.Accounts, p.Created, p.Version = []model.AccountRef{site1, site2}, by, 2
-	p.Messages, p.Bytes, p.LastPublished = 0, 0, time.Time{}
+	p.Messages, p.Bytes, p.LastPublished, p.Ended, p.ChannelStage = 0, 0, time.Time{}, time.Time{}, catalogue.Active
 	gotP, err := c.GetPublisher(ctx, p.PublisherRef)
 	same(t, "publisher", gotP, err, p, publisherAt)
 
 	s := fullSubscription
 	s.Queue, s.ReviewBy, s.SilencedUntil, s.Activity.Misses = true, time.Time{}, now, 99
+	s.Ended = now
 	s.Retention = catalogue.Retention{MinDays: 99}
 	s.About, s.Depends, s.Accounts, s.Created, s.Backlog.Messages = new, "", []model.AccountRef{site2}, later, 99
 	want(t, "update subscription", c.UpdateSubscription(ctx, s, by), nil)
 	want(t, "update subscription again", c.UpdateSubscription(ctx, s, by), model.ErrStale)
-	s.Created, s.Version, s.Backlog.Messages = by, 2, 0
+	s.Created, s.Version, s.Backlog.Messages, s.Ended = by, 2, 0, time.Time{}
 	s.Retention, s.SilencedUntil, s.Activity.Misses = catalogue.Retention{MinDays: 3}, time.Time{}, 0
 	gotS, err := c.GetSubscription(ctx, s.SubscriptionRef)
 	same(t, "subscription", gotS, err, s, subscriptionAt)

@@ -199,6 +199,24 @@ seen=$(api it/-/accounts/admin | sed 's/.*"last_seen":"\([^"]*\)".*/\1/')
 [ "$(printf '%s\n' "$seen" "$before" | sort | head -n 1)" = "$before" ] || fail "it/admin was last seen at $seen, not after $before"
 echo "ok: silence is noticed"
 
+# A file sent by mistake, a channel on its way out, and a subscription that ends.
+as site1
+echo wrong >"$dir/wrong.csv"
+wrong=$(client/panama.sh send "$dir/wrong.csv" $channel | cut -f2)
+api $channel/messages/$wrong/withdraw --json '{"reason":"Wrong month"}' | grep -q '"withdrawn_by":"isp-ops/site1"' || fail "withdrawing"
+[ "$(find "$dir/data/files" -type f -name "*$(sha256sum <"$dir/wrong.csv" | cut -d' ' -f1)*" | wc -l)" = 0 ] || fail "a withdrawn file is still on the disk"
+if client/panama.sh publish "$(client/panama.sh stage "$dir/wrong.csv" >"$dir/fp"; cat "$dir/fp")" $channel >"$dir/ignored"; then :; else fail "sending it anew"; fi
+printf 'groups: {isp-ops: {channels: {frobnicator-logs: {stage: deprecated, notice: Use the new one}}}}\n' >"$dir/old.yaml"
+as admin2
+manage apply "$dir/old.yaml" >"$dir/ignored"
+as loader
+client/panama.sh list $channel/billing 2>&1 >"$dir/ignored" | grep -qx "panama: $channel is deprecated. Use the new one" || fail "a subscriber was not warned"
+api $channel/subscriptions/jobs/end --json '{"reason":"Testing is over"}' | grep -q '"ended":"' || fail "ending a subscription"
+if client/panama.sh claim $channel/jobs 2>"$dir/advice" || ! grep -q "has ended" "$dir/advice"; then fail "working on a queue that has ended"; fi
+as admin2
+manage apply "$dir/queue.yaml" 2>&1 | grep -q "it ended at" || fail "apply did not notice that a subscription has ended"
+echo "ok: endings"
+
 # HTTPS, with certificates from a home-made CA, and none of the secrets above.
 stop
 ca() { command=$1; shift; examples/private-ca.sh "$command" "$dir/ca" "$@" >"$dir/ignored"; }

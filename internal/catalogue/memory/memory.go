@@ -37,21 +37,32 @@ type message struct {
 	fp                    model.Fingerprint
 	at                    time.Time
 	done                  bool // its content was given up
+	withdrawal            catalogue.Withdrawal
 }
 
 type delivery struct {
-	m            *message
-	acknowledged time.Time // zero until it is
-	missed       bool
-	claims       []*claim
-	fetched      time.Time
-	requeued     time.Time
+	m       *message
+	state   catalogue.State // but Waiting even while it is claimed
+	settled time.Time       // zero until it is
+	claims  []*claim
+	first   time.Time // when it was fetched
+	fetched time.Time // when it was last
+
+	requeued time.Time
 }
 
 // waiting reports whether anyone could collect it now.
 func (d *delivery) waiting() bool { return d.owed() && d.current() == nil }
 
-func (d *delivery) owed() bool { return d.acknowledged.IsZero() && !d.missed }
+func (d *delivery) owed() bool { return d.settled.IsZero() }
+
+// settle ends a delivery, and whatever claim there is on it.
+func (d *delivery) settle(state catalogue.State, at time.Time) {
+	if w := d.current(); w != nil {
+		w.ended, w.outcome = true, state
+	}
+	d.state, d.settled = state, at.Truncate(time.Millisecond)
+}
 
 // since is when its minimum retention started.
 func (d *delivery) since() time.Time {
@@ -64,7 +75,11 @@ func (d *delivery) since() time.Time {
 	return d.requeued
 }
 
-type blob struct{ key content.Key }
+type blob struct {
+	key     content.Key
+	checked time.Time
+	damaged bool
+}
 
 type note struct {
 	about catalogue.Subject
@@ -78,8 +93,7 @@ type claim struct {
 	at           time.Time
 	d            *delivery
 	ended        bool
-	finished     bool
-	missed       bool
+	outcome      catalogue.State // empty if it was queued again
 }
 
 // current returns the claim on a message that has not ended, or nil.
@@ -165,10 +179,14 @@ func (c *Catalogue) Stage(_ context.Context, r catalogue.StageRequest, key conte
 		return "", err
 	}
 	c.stage(r, true)
-	if c.blobs[r.Fingerprint] != nil {
+	old := c.blobs[r.Fingerprint]
+	if old != nil && !old.damaged {
 		return key, nil
 	}
-	c.blobs[r.Fingerprint] = &blob{key: key}
+	c.blobs[r.Fingerprint] = &blob{key: key, checked: r.At.Truncate(time.Millisecond)}
+	if old != nil {
+		return old.key, nil
+	}
 	return "", nil
 }
 
@@ -194,7 +212,7 @@ func (c *Catalogue) isHeld(a model.AccountRef, fp model.Fingerprint, s catalogue
 	if err := need(c.accounts[a] != nil, "account", a); err != nil {
 		return false, false, err
 	}
-	if c.blobs[fp] == nil {
+	if b := c.blobs[fp]; b == nil || b.damaged {
 		return false, false, nil
 	}
 	var waiting, group bool
@@ -274,24 +292,40 @@ func (c *Catalogue) Publish(_ context.Context, r catalogue.PublishRequest) (cata
 			if i < 0 || len(s.published) != len(r.Targets) {
 				return catalogue.Publication{}, model.ErrPublishedDifferently
 			}
+			if m := s.published[i]; !m.withdrawal.At.IsZero() {
+				return catalogue.Publication{}, fmt.Errorf("%w (message %s was withdrawn)", model.ErrPublishedDifferently, m.id)
+			}
 			out = append(out, result(s.published[i]))
 		}
 		return catalogue.Publication{Messages: out, Repeated: true}, nil
 	}
 
 	// Work everything out before changing anything.
+	if c.blobs[r.Fingerprint].damaged {
+		return catalogue.Publication{}, model.ErrDamaged
+	}
 	var ms []*message
 	for _, t := range r.Targets {
 		if err := need(c.channels[t.Channel] != nil, "channel", t.Channel); err != nil {
 			return catalogue.Publication{}, err
 		}
+		if err := c.allows(t.Channel, catalogue.Stage.Publishing); err != nil {
+			return catalogue.Publication{}, err
+		}
 		var found []model.PublisherRef
+		ended := false
 		for p, record := range c.publishers {
 			if p.ChannelRef == t.Channel && (t.Publisher == "" || t.Publisher == p.Publisher) && slices.Contains(record.Accounts, r.Account) {
+				if !record.Ended.IsZero() {
+					ended = true
+					continue
+				}
 				found = append(found, p)
 			}
 		}
-		if len(found) == 0 {
+		if len(found) == 0 && ended {
+			return catalogue.Publication{}, fmt.Errorf("%w: you are no longer a publisher on %s", model.ErrClosed, t.Channel)
+		} else if len(found) == 0 {
 			return catalogue.Publication{}, fmt.Errorf("%w: %s", model.ErrNotPublisher, t.Channel)
 		} else if len(found) > 1 {
 			return catalogue.Publication{}, fmt.Errorf("%w: %s", model.ErrAmbiguousPublisher, t.Channel)
@@ -301,8 +335,8 @@ func (c *Catalogue) Publish(_ context.Context, r catalogue.PublishRequest) (cata
 	}
 	for _, m := range ms {
 		for ref, sub := range c.subscriptions {
-			if ref.ChannelRef == m.publisher.ChannelRef {
-				sub.deliveries = append(sub.deliveries, &delivery{m: m})
+			if ref.ChannelRef == m.publisher.ChannelRef && sub.Ended.IsZero() {
+				sub.deliveries = append(sub.deliveries, &delivery{m: m, state: catalogue.Waiting})
 			}
 		}
 		p := c.publishers[m.publisher]
@@ -324,19 +358,32 @@ func later(a, b time.Time) time.Time {
 	return a
 }
 
-func settled(state string) error { return fmt.Errorf("%w: it was %s", model.ErrSettled, state) }
+func settled(state catalogue.State) error {
+	return fmt.Errorf("%w: it was %s", model.ErrSettled, state)
+}
 
 // acknowledge settles a delivery, unless it was already.
 func (s *subscription) acknowledge(d *delivery, at time.Time) {
-	if d.acknowledged.IsZero() {
-		d.acknowledged = at.Truncate(time.Millisecond)
+	if d.owed() {
+		d.settle(catalogue.Acknowledged, at)
 		s.Activity.Acknowledged = later(s.Activity.Acknowledged, at)
 		s.Activity.Acknowledgements++
 	}
 }
 
 func (c *Catalogue) find(by model.AccountRef, ref model.SubscriptionRef) (*subscription, error) {
-	return c.findFor(by, ref, false)
+	return c.findOpen(by, ref, false)
+}
+
+// findOpen can also let administrators in.
+func (c *Catalogue) findOpen(by model.AccountRef, ref model.SubscriptionRef, administrators bool) (*subscription, error) {
+	s, err := c.findFor(by, ref, administrators)
+	if err != nil {
+		return nil, err
+	} else if !s.Ended.IsZero() {
+		return nil, fmt.Errorf("%w: subscription %s has ended", model.ErrClosed, ref)
+	}
+	return s, c.allows(ref.ChannelRef, catalogue.Stage.Collecting)
 }
 
 func (c *Catalogue) findFor(by model.AccountRef, ref model.SubscriptionRef, administrators bool) (*subscription, error) {
@@ -389,13 +436,16 @@ func (c *Catalogue) Fetch(_ context.Context, by model.AccountRef, ref model.Subs
 		return catalogue.Pending{}, model.ErrClaimFirst
 	}
 	d := s.deliveries[i]
-	if d.missed {
-		return catalogue.Pending{}, settled("missed")
+	if d.state != catalogue.Waiting && d.state != catalogue.Acknowledged {
+		return catalogue.Pending{}, settled(d.state)
 	}
-	if d.m.done {
-		return catalogue.Pending{}, fmt.Errorf("%w: its content is no longer kept", model.ErrSettled)
+	if err := d.m.kept(); err != nil {
+		return catalogue.Pending{}, err
 	}
-	d.fetched = at.Truncate(time.Millisecond)
+	if c.blobs[d.m.fp].damaged {
+		return catalogue.Pending{}, model.ErrDamaged
+	}
+	d.fetch(at)
 	s.Activity.Fetched = later(s.Activity.Fetched, d.fetched)
 	return c.pending(d), nil
 }
@@ -416,8 +466,8 @@ func (c *Catalogue) Acknowledge(_ context.Context, by model.AccountRef, ref mode
 	if s.deliveries[i].m.fp != fp {
 		return model.ErrMismatch
 	}
-	if s.deliveries[i].missed {
-		return settled("missed")
+	if d := s.deliveries[i]; d.state != catalogue.Waiting && d.state != catalogue.Acknowledged {
+		return settled(d.state)
 	}
 	s.acknowledge(s.deliveries[i], at)
 	return nil

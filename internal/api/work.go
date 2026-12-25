@@ -57,6 +57,7 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, by model.AccountR
 	if err != nil {
 		return err
 	}
+	s.notice(w, r, sub.ChannelRef)
 	if !ok {
 		w.WriteHeader(http.StatusNoContent)
 		return nil

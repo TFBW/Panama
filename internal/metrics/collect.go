@@ -10,23 +10,25 @@ import (
 // Events are what only the running server knows. They start from nothing each
 // time it does, as counters may.
 type Events struct {
-	FetchedBytes   *Counter   // group, channel, subscription
-	AckMismatches  *Counter   // group, channel, subscription
-	StagingExpired *Counter   // group, account
-	AuthFailures   *Counter   // reason
-	ReclaimedBytes *Counter   // no labels
-	Requests       *Histogram // operation, code
+	FetchedBytes      *Counter   // group, channel, subscription
+	AckMismatches     *Counter   // group, channel, subscription
+	StagingExpired    *Counter   // group, account
+	AuthFailures      *Counter   // reason
+	ReclaimedBytes    *Counter   // no labels
+	IntegrityFailures *Counter   // no labels
+	Requests          *Histogram // operation, code
 }
 
 // NewEvents returns Events with nothing counted.
 func NewEvents() *Events {
 	return &Events{
-		FetchedBytes:   newCounter("panama_fetched_bytes", "Content sent to subscribers.", "group", "channel", "subscription"),
-		AckMismatches:  newCounter("panama_ack_mismatches", "Acknowledgements refused because the fingerprint was wrong.", "group", "channel", "subscription"),
-		StagingExpired: newCounter("panama_staging_expired", "Files that were staged, and never published.", "group", "account"),
-		AuthFailures:   newCounter("panama_auth_failures", "Requests that did not prove who they were from.", "reason"),
-		ReclaimedBytes: newCounter("panama_reclaimed_bytes", "Content removed to make room for more."),
-		Requests:       newHistogram("panama_http_request_duration_seconds", "How long requests took, including any waiting that the client asked for.", "operation", "code"),
+		FetchedBytes:      newCounter("panama_fetched_bytes", "Content sent to subscribers.", "group", "channel", "subscription"),
+		AckMismatches:     newCounter("panama_ack_mismatches", "Acknowledgements refused because the fingerprint was wrong.", "group", "channel", "subscription"),
+		StagingExpired:    newCounter("panama_staging_expired", "Files that were staged, and never published.", "group", "account"),
+		AuthFailures:      newCounter("panama_auth_failures", "Requests that did not prove who they were from.", "reason"),
+		ReclaimedBytes:    newCounter("panama_reclaimed_bytes", "Content removed to make room for more."),
+		IntegrityFailures: newCounter("panama_integrity_failures", "Times that stored content turned out to be damaged."),
+		Requests:          newHistogram("panama_http_request_duration_seconds", "How long requests took, including any waiting that the client asked for.", "operation", "code"),
 	}
 }
 
@@ -71,6 +73,11 @@ func Records(ctx context.Context, c catalogue.Catalogue, group string, now time.
 	f := add("panama_channel_subscriptions", "gauge", "Subscriptions to the channel.", "group", "channel")
 	for _, x := range s.Channels {
 		put(f, float64(x.Readers), x.Group, x.Channel)
+	}
+
+	f = add("panama_messages_withdrawn", "counter", "Messages that were taken back, ever.", "group", "channel")
+	for _, x := range s.Channels {
+		put(f, float64(x.Withdrawals), x.Group, x.Channel)
 	}
 
 	publishers := func(name, kind, help string, fn func(*Family, catalogue.Publisher, []string)) {
@@ -145,6 +152,7 @@ func All(ctx context.Context, c catalogue.Catalogue, e *Events, server Server, n
 	}
 	gauge("panama_storage_used_bytes", "Size of the content held. Each file counts once, however many need it.", float64(s.HeldBytes))
 	gauge("panama_storage_free_bytes", "Free space on the disk that holds the content.", float64(server.FreeBytes))
+	gauge("panama_storage_damaged_files", "Files that are damaged, and cannot be collected until they are uploaded again.", float64(s.Damaged))
 	gauge("panama_storage_floor_bytes", "How much space must stay free. If an upload would leave less, and not enough can be reclaimed, it is refused.", float64(server.FloorBytes))
 	out = append(out, Family{Name: "panama_storage_reclaimable_bytes", Type: "gauge", Labels: []string{"collected"},
 		Help:    "Size of the content that can be removed if its space is needed, by whether everybody has collected it.",
@@ -155,7 +163,7 @@ func All(ctx context.Context, c catalogue.Catalogue, e *Events, server Server, n
 			f.Samples = append(f.Samples, Sample{Values: []string{port}, Value: float64(t.Unix())})
 		}
 	}
-	return append(out, f, e.FetchedBytes.Family(""), e.AckMismatches.Family(""), e.StagingExpired.Family(""), e.AuthFailures.Family(""), e.ReclaimedBytes.Family(""), e.Requests.Family()), nil
+	return append(out, f, e.FetchedBytes.Family(""), e.AckMismatches.Family(""), e.StagingExpired.Family(""), e.AuthFailures.Family(""), e.ReclaimedBytes.Family(""), e.IntegrityFailures.Family(""), e.Requests.Family()), nil
 }
 
 // Group describes one group.

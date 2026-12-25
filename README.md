@@ -47,13 +47,22 @@ A worker claims a file, works on it, and says when it is done:
 If a worker dies, its job stays claimed until something else queues it again.
 `panama.sh working` shows who has what, and `panama.sh requeue` puts it back.
 
+### Bringing things to an end
+
+    m=http://127.0.0.1:8481/v1/isp-ops/frobnicator-logs
+    curl -K site1.curlrc $m/messages                                  # what was sent, and to whom
+    curl -K site1.curlrc $m/messages/ID/withdraw --json '{"reason": "Wrong month"}'
+    curl -K loader.curlrc $m/subscriptions/billing/end --json '{"reason": "Replaced"}'
+
+A channel's `stage` can be `active`, `deprecated` (with a `notice` to its users),
+`closed` or `archived`. Nothing is ever deleted from the record when it ends.
+
 ### Noticing silence
 
 A subscription is `late` when a file has waited for half as long as its channel
 promises to keep files, or for as long as `alert_after_days` says. A publisher is overdue if it
 sends nothing for longer than its `expected_gap_hours`. On the management port:
 
-    m=http://127.0.0.1:8481/v1/isp-ops/frobnicator-logs
     curl -K admin.curlrc $m/impact                            # who is affected?
     curl -K admin.curlrc $m/subscriptions/billing/follow-up   # whom to ask, and what
     curl -K admin.curlrc $m/subscriptions/billing/notes

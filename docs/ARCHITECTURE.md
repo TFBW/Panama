@@ -65,6 +65,7 @@ Email, chat and ticketing are not modules. The management API offers an **event 
 - publish a staged upload to a set of channels, creating every message and delivery
 - claim the oldest message in a queue
 - acknowledge a delivery
+- withdraw a message, cancelling whatever is still owed
 - give up enough content to free some space, noting who missed what
 
 Each is atomic. An implementation may achieve that however its database does it best. A generic "read and write rows" interface would push locking differences between databases up into the core.
@@ -99,7 +100,7 @@ The filesystem store locks its directory, so that two servers cannot use it at o
 S3-compatible storage differs in ways the interface must allow for:
 
 - It cannot append freely; it assembles parts with a minimum size. Resumable uploads need care.
-- "Free space" may have no meaning.
+- "Free space" may have no meaning. Reclaiming (4.6 of the specification) would need a quota instead.
 - Handing clients direct links to storage would bypass Panama, so fetches could not be tracked. Content must flow through the server.
 
 ## 6. The UI as an independent app

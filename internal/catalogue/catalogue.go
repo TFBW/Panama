@@ -79,9 +79,14 @@ type Channel struct {
 	About
 	Content string // what is in the files, and their format
 	Retention
+	Stage   Stage  // empty means Active when creating
+	Notice  string // shown to users of a deprecated channel
 	Created Created
 	Version int64
-	Readers int // subscriptions; ignored when creating or updating
+
+	// These are ignored when creating or updating.
+	Readers     int   // subscriptions that have not ended
+	Withdrawals int64 // messages that were ever withdrawn
 }
 
 // Publisher is a standing arrangement to send files to a channel.
@@ -101,6 +106,8 @@ type Publisher struct {
 	LastPublished time.Time // zero if nothing was
 	Messages      int64     // that it ever published
 	Bytes         int64     // in all of them
+	Ended         time.Time // zero if it has not
+	ChannelStage  Stage
 }
 
 // Subscription is a standing arrangement to collect files from a channel.
@@ -119,6 +126,7 @@ type Subscription struct {
 	Activity      Activity
 	SilencedUntil time.Time // when to alert people again; zero if never silenced
 	Retention     Retention // the channel's
+	Ended         time.Time // zero if it has not
 }
 
 // Activity is when things last happened to a subscription, or zero.
@@ -165,7 +173,7 @@ func (a Account) Check() error {
 }
 
 func (c Channel) Check() error {
-	return firstError(model.AtField("name", c.ChannelRef.Check()), c.About.check(), c.Retention.check())
+	return firstError(model.AtField("name", c.ChannelRef.Check()), c.About.check(), c.Retention.check(), c.Stage.check(), checkNotice(c.Notice))
 }
 
 func (p Publisher) Check() error {
@@ -414,6 +422,7 @@ type Statistics struct {
 	Staging       []StagingStatistics // only of accounts with something there
 	Certificates  []CertificateExpiry // the latest for each account that has one
 	HeldBytes     int64               // of content, for the whole server; each file counts once
+	Damaged       int64               // files, for the whole server
 
 	// These are the parts of HeldBytes that can be reclaimed: without loss, and
 	// only by losing files that somebody is still owed.
@@ -451,7 +460,8 @@ type CertificateExpiry struct {
 type Catalogue interface {
 	// The Create methods fail with model.ErrInvalid if the record is not
 	// acceptable, model.ErrExists if the name is taken, and model.ErrNotFound
-	// if it refers to something that does not exist.
+	// if it refers to something that does not exist. A channel that is closed or
+	// archived takes no new publishers or subscriptions: model.ErrClosed.
 	CreateGroup(context.Context, Group) error
 	CreateAccount(context.Context, Account) error
 	CreateChannel(context.Context, Channel) error
@@ -477,6 +487,10 @@ type Catalogue interface {
 	// it was created. They fail with model.ErrStale unless its version is still
 	// the one given, and otherwise as the Create methods do.
 	//
+	// Publishers and subscriptions that have ended cannot be changed, which
+	// goes for all the methods that would: model.ErrEnded. Archiving a channel
+	// cancels every delivery that is waiting or claimed.
+	//
 	// by says who made the change and when. Changes to channels, publishers and
 	// subscriptions are described in a note on the record.
 	UpdateGroup(ctx context.Context, g Group, by Created) error
@@ -489,8 +503,50 @@ type Catalogue interface {
 	UpdatePublisher(ctx context.Context, p Publisher, by Created) error
 	UpdateSubscription(ctx context.Context, s Subscription, by Created) error
 
+	// EndPublisher and EndSubscription end a relation, and add a note that says
+	// why. The record remains, and its name cannot be used again. Whatever a
+	// subscription is still owed is cancelled. by must be a subscriber or an
+	// administrator; if not, EndSubscription fails with model.ErrNotSubscriber.
+	EndPublisher(ctx context.Context, p model.PublisherRef, why Note) error
+	EndSubscription(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, why Note) error
+
+	// Withdraw takes back a message. Nobody can collect it any longer, whoever
+	// has not is no longer owed it, and it lets go of its content. A note on
+	// the channel says why. by must be an account of the message's publisher or
+	// an administrator; if not, it fails with model.ErrNotPublisher. It fails
+	// with model.ErrEnded if that was done already.
+	Withdraw(ctx context.Context, by model.AccountRef, ch model.ChannelRef, message string, why Note) error
+
+	// ListMessages lists a channel's messages, past and present, newest first.
+	// If before is not empty, it starts after the message with that ID.
+	ListMessages(ctx context.Context, ch model.ChannelRef, before string, limit int) ([]Message, error)
+
+	// GetMessage returns one of them.
+	GetMessage(ctx context.Context, ch model.ChannelRef, message string) (Message, error)
+
+	// Involved reports whether an account publishes to a channel, or collects
+	// from it.
+	Involved(ctx context.Context, a model.AccountRef, ch model.ChannelRef) (bool, error)
+
+	// Prune deletes the records of up to limit messages that were published
+	// before the given time and have let go of their content. It returns how
+	// many there were. Totals, such as how many were ever published, remain.
+	Prune(ctx context.Context, before time.Time, limit int) (int, error)
+
+	// LeastChecked returns the file whose content was checked the longest ago,
+	// and when. Arrival counts as a check. It returns false if there are no
+	// files.
+	LeastChecked(context.Context) (content.Key, time.Time, bool, error)
+
+	// Checked records what a check found. Damaged content cannot be collected
+	// or published, and is not held as far as Stage, StageHeld and IsHeld are
+	// concerned, so that uploading it again repairs it. A later check can also
+	// find that nothing is wrong after all. It returns false if there is no
+	// longer any such file.
+	Checked(ctx context.Context, key content.Key, at time.Time, sound bool) (bool, error)
+
 	// ListAccountSubscriptions lists the subscriptions that an account may
-	// collect from, in order of their full names.
+	// collect from, in order of their full names, leaving out those that ended.
 	ListAccountSubscriptions(context.Context, model.AccountRef, Page) ([]Subscription, error)
 
 	// AddNote adds a note, and returns it with its ID. It fails with
@@ -519,7 +575,8 @@ type Catalogue interface {
 	Seen(context.Context, Sightings) error
 
 	// Statistics returns the records of a group, or of all groups if it is
-	// empty. To save time, Accounts are left out of them.
+	// empty. To save time, Accounts are left out of them. So are publishers and
+	// subscriptions that have ended, and those of archived channels.
 	Statistics(ctx context.Context, group string, now time.Time) (Statistics, error)
 
 	// MakeAdministrator lets an account do anything.
@@ -595,18 +652,22 @@ type Catalogue interface {
 	//
 	// It fails with model.ErrNotFound if the file is not staged or a channel
 	// does not exist, model.ErrNotPublisher if the account may not publish to
-	// a channel, and model.ErrAmbiguousPublisher if a target must name one.
+	// a channel, and model.ErrAmbiguousPublisher if a target must name one; with
+	// model.ErrClosed if a channel or the only suitable publisher is at an end;
+	// and with model.ErrDamaged. Repeating a request also fails with
+	// model.ErrPublishedDifferently if a message was withdrawn since.
 	Publish(context.Context, PublishRequest) (Publication, error)
 
 	// Pending lists what a subscription has yet to acknowledge, oldest first.
 	// In a queue, that is what nobody has claimed.
-	// It fails with model.ErrNotSubscriber if the account may not collect.
+	// It fails with model.ErrNotSubscriber if the account may not collect, and
+	// model.ErrClosed if the subscription has ended or the channel is archived.
 	Pending(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, limit int) ([]Pending, error)
 
 	// Fetch returns a message so that its content can be collected, and records
 	// the time. Messages already acknowledged can be fetched again until their
 	// content is given up. It fails as Acknowledge does, except that there is no
-	// fingerprint to be wrong.
+	// fingerprint to be wrong, and with model.ErrDamaged.
 	//
 	// Both fail with model.ErrClaimFirst if the subscription is a queue, or was
 	// one when the message was claimed.
@@ -634,15 +695,16 @@ type Catalogue interface {
 
 	// FetchWork returns an item in an account's work area so that its content
 	// can be collected, and records the time. It fails with model.ErrNotFound
-	// if the item is not there, and with model.ErrNotSubscriber if the account
-	// is no longer a subscriber.
+	// if the item is not there, with model.ErrNotSubscriber if the account is no
+	// longer a subscriber, and with model.ErrDamaged.
 	FetchWork(ctx context.Context, by model.AccountRef, item string, at time.Time) (Work, error)
 
 	// FinishWork removes an item from an account's work area, and acknowledges
 	// the message. Repeating it is harmless. It fails with model.ErrNotFound if
 	// the item is not there, as when the message was queued again; and with
 	// model.ErrMismatch if fp is neither nil nor that of the message; and with
-	// model.ErrSettled if the content was given up first.
+	// model.ErrSettled if the content was given up, or the delivery cancelled,
+	// first.
 	FinishWork(ctx context.Context, by model.AccountRef, item string, fp *model.Fingerprint, at time.Time) error
 
 	// Requeue puts a message, claimed or finished, back in its queue, in its

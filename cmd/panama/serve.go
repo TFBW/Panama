@@ -16,6 +16,7 @@ import (
 	"github.com/TFBW/Panama/internal/catalogue"
 	"github.com/TFBW/Panama/internal/certs"
 	"github.com/TFBW/Panama/internal/config"
+	"github.com/TFBW/Panama/internal/content"
 	"github.com/TFBW/Panama/internal/core"
 	"github.com/TFBW/Panama/internal/metrics"
 	"github.com/TFBW/Panama/internal/model"
@@ -62,6 +63,10 @@ func serve(ctx context.Context, args []string) (err error) {
 		events.ReclaimedBytes.Add(float64(r.Bytes))
 		log.Info("made room", "files", len(r.Files), "bytes", r.Bytes)
 		logMissed(log, "files were removed to make room before they were collected", r.Missed)
+	}
+	storage.Damaged = func(k content.Key, fault error) {
+		events.IntegrityFailures.Add(1)
+		log.Error("a stored file is damaged; uploading it again will repair it", "key", string(k), "fault", fault)
 	}
 	handlers := &api.Server{Storage: storage, Log: log, Trusted: conf.Trusted(), Authorities: files.Authorities(), Events: events, IdleTimeout: idleTimeout, Stopping: ctx.Done()}
 	var servers []*http.Server
@@ -137,6 +142,9 @@ func serve(ctx context.Context, args []string) (err error) {
 	var done sync.WaitGroup
 	done.Go(func() { tidy(chores, storage, events, log) })
 	done.Go(func() { recordSeen(chores, storage, log) })
+	if every := conf.IntegrityScan(); every > 0 {
+		done.Go(func() { checkContent(chores, storage, every, log) })
+	}
 	defer func() { // before the storage is closed
 		stopChores()
 		done.Wait()
@@ -179,8 +187,8 @@ func tidy(ctx context.Context, s *core.Storage, events *metrics.Events, log *slo
 			events.StagingExpired.Add(float64(n), a.Group, a.Account)
 		}
 		logMissed(log, "files reached their deadline before they were collected", t.Missed)
-		if t.Unfinished+unpublished+t.Shredded+t.Unneeded+t.Orphans > 0 {
-			log.Info("tidied", "unfinished", t.Unfinished, "unpublished", unpublished, "deadline", t.Shredded, "unneeded", t.Unneeded, "orphans", t.Orphans)
+		if t.Unfinished+unpublished+t.Shredded+t.Unneeded+t.Orphans+t.Pruned > 0 {
+			log.Info("tidied", "unfinished", t.Unfinished, "unpublished", unpublished, "deadline", t.Shredded, "unneeded", t.Unneeded, "orphans", t.Orphans, "records", t.Pruned)
 		}
 		if err != nil && ctx.Err() == nil {
 			log.Error("tidying failed", "error", err)
@@ -206,6 +214,18 @@ func recordSeen(ctx context.Context, s *core.Storage, log *slog.Logger) {
 			log.Error("the latest activity was not recorded", "error", err)
 		}
 		return seenEvery
+	})
+}
+
+// checkContent keeps looking for stored files that have been damaged.
+func checkContent(ctx context.Context, s *core.Storage, every time.Duration, log *slog.Logger) {
+	repeat(ctx, func() time.Duration {
+		wait, err := s.CheckContent(ctx, every)
+		if err != nil && ctx.Err() == nil {
+			log.Error("checking stored files failed", "error", err)
+			return time.Minute
+		}
+		return wait
 	})
 }
 

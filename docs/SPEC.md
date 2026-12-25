@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 18, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 19, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -228,7 +228,11 @@ Delivery is **at least once**. A client that fails between saving a file and ack
 
 ### 4.4 Withdrawing a message
 
-Immutable files cannot be corrected, so a file published by mistake is **withdrawn**. Pending deliveries are cancelled and the content is no longer served. The record remains, including who had already collected it. A correction is a new message.
+Immutable files cannot be corrected, so a file published by mistake is **withdrawn**. Whoever has not collected it is no longer owed it, the content is no longer served, and it is deleted at once unless something else needs it. The record remains, including who had already collected it. A correction is a new message.
+
+- Any account of the message's publisher can withdraw it, while that publisher lasts. So can whoever manages the channel. They must say why, and that becomes a note on the channel.
+- Each channel is separate. A file published to two has to be withdrawn from both.
+- Repeating the original request to publish gets `409`, not the success that it got before. Staging the file again makes a new start.
 
 ### 4.5 Fingerprints
 
@@ -259,7 +263,9 @@ Only a publisher can ask, and knowing a fingerprint does not permit download. **
 
 With any setting, repeating a completed but unpublished upload is recognised as a retry, and partial uploads can be resumed.
 
-**Integrity.** Content is checked on arrival, by the subscriber's acknowledgement, and by a background scan that rereads stored files. Deduplication makes this matter more: one damaged copy affects every message that uses it. A damaged file is never served, and is not counted as held, so uploading it again repairs it. Removal of unreferenced content must be serialised against publishing and staging.
+**Integrity.** Content is checked on arrival, by the subscriber's acknowledgement, and by a background scan that rereads stored files. Deduplication makes this matter more: one damaged copy affects every message that uses it. A damaged file is not served (`503`) or counted as held, so uploading it again repairs it, whoever does so. It is still owed to whoever was waiting for it.
+
+The scan reads each file every 30 days by default, at no more than 50 MB/s, starting with whichever has waited longest. At that speed it can keep up with about 130 TB. It does not look at each file as it is served: the subscriber's own check does that.
 
 ### 4.6 Retention
 
@@ -274,7 +280,7 @@ A channel has two limits. **[Agreed]**
 
 - **Space is reclaimed when an upload would leave less free than the floor** (default 10% of the disk). What nobody will miss goes first, from the oldest. Only then come files past their guarantee that somebody has yet to collect, again from the oldest.
 - **If that would not free enough, nothing is deleted,** and the upload is refused with `507`. No file is lost for nothing.
-- **A disk filled up to the floor is normal,** and no cause for alarm. The metrics say how much of it could be reclaimed.
+- **A disk filled up to the floor is normal,** and no cause for alarm. The metrics say how much of it could be reclaimed. It also means that Panama should have a disk or partition of its own.
 - **Once every subscription is done with a file, its guarantee ends early.** A channel can turn that off (`early_release: false`), and then keeps every file for `min_days`. A file published with no subscribers has the full guarantee.
 - In a queue, the guarantee starts again when somebody claims a file, and when it is queued again. **The deadline never does.** At the deadline a claim is ended.
 - Finished work can be queued again for as long as its content lasts.
@@ -284,7 +290,7 @@ A channel has two limits. **[Agreed]**
 - Deadlines are met to within a second or so while the server runs. If it was stopped, they are dealt with when it starts.
 - Lowering `min_days` deletes nothing by itself. Lowering `max_days` can delete files at once, or within the hour.
 - A public channel may also limit how many messages it keeps, regardless of age.
-- Message and delivery records outlive the content, by default for 400 days. **What was missed, and by whom, stays on record.**
+- Message and delivery records outlive the content, by default until 400 days after publication (`record_days`). **What was missed, and by whom, stays on record.**
 
 ## 5. Noticing silence
 
@@ -314,7 +320,7 @@ Panama counts requests, completed downloads and bytes. These are not a count of 
 
 ### 5.4 Turning off a channel
 
-A channel's page shows its impact: every publisher and subscription with its record, health and last activity, plus recent public requests. **[Agreed in principle]**
+A channel's page shows its impact: every publisher and subscription that has not ended, with its record, health and last activity, plus recent public requests. **[Agreed in principle]**
 
 | Stage | Publishing | Collecting |
 |---|---|---|
@@ -322,6 +328,22 @@ A channel's page shows its impact: every publisher and subscription with its rec
 | **Deprecated** | Yes | Yes, with a notice in the UI and in a `Panama-Notice` response header |
 | **Closed** | Refused with `410` | Pending deliveries only |
 | **Archived** | Refused with `410` | No; records remain |
+
+- A channel can go from any stage to any other. Archiving cancels whatever was still owed, and opening the channel again does not bring that back.
+- A closed or archived channel takes no new publishers or subscriptions, and nobody on it is overdue.
+- The notice also appears when a closed channel is collected from, because nothing more will come. The shell client prints it to standard error, where scheduled jobs usually report trouble.
+
+### 5.5 Ending one relation
+
+A publisher or subscription **ends**, for a stated reason. It is never deleted. Its record and notes remain, it can no longer be changed, and its name cannot be used again.
+
+- **Publisher:** whoever manages the channel can end it. What it published can still be collected.
+- **Subscription:** whoever manages the channel can end it, and so can any of its subscribers. Whatever it was still owed is cancelled, not missed, and no longer keeps any file.
+- Both disappear from the metrics.
+
+### 5.6 History
+
+Every message ever published to a channel is listed, with what became of it at each subscription, until its record is pruned (4.6). Anyone who can see the channel can see this, **except for fingerprints:** quoting one can be enough to publish a file that one never had (4.5). Those are only for administrators, and accounts that publish to the channel or collect from it.
 
 ## 6. Transfer interface
 
@@ -428,7 +450,7 @@ Everywhere in Panama, file content is sent as a download and never displayed as 
 | `403` | Known account without permission |
 | `404` | No such object, or not visible to this account |
 | `409` | Staged file already published differently, offset beyond what is held, or message must be claimed first |
-| `410` | Channel closed, or content expired |
+| `410` | Channel closed, subscription ended, or content no longer kept |
 | `411` | `Content-Length` missing |
 | `413` | Too large, or over the staging quota |
 | `422` | Content or acknowledgement does not match the fingerprint, or a name breaks the channel's policy |
@@ -664,6 +686,7 @@ All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metri
 | `panama_staging_oldest_timestamp_seconds` | gauge | account |
 | `panama_staging_expired_total` | counter | account |
 | `panama_integrity_failures_total` | counter | none |
+| `panama_storage_damaged_files` | gauge | none |
 | `panama_auth_failures_total` | counter | reason |
 | `panama_client_certificate_expiry_timestamp_seconds` | gauge | account |
 | `panama_server_certificate_expiry_timestamp_seconds` | gauge | port |
@@ -700,7 +723,7 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
    6. HTTPS and client certificates. *Done.*
 2. **Visibility,** in four parts:
    1. Noticing silence: retention, health, overdue publishers, notes, reviews, following up, impact and metrics. *Done.*
-   2. Endings: withdrawing messages, ending publishers and subscriptions, the stages of a channel, the history of messages, pruning old records, and the integrity scan.
+   2. Endings: withdrawing messages, ending publishers and subscriptions, the stages of a channel, the history of messages, pruning old records, the integrity scan, and a guaranteed minimum and maximum retention. *Done.*
    3. Control: roles, the audit log and the event feed.
    4. Naming policies, and the rest of the management API.
 3. **Browser UI:** sign-in, roles, records and the follow-up page. *Scenarios B and D are now served.*

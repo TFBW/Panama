@@ -28,7 +28,10 @@ func (s *Storage) FetchWork(ctx context.Context, by model.AccountRef, item strin
 		return w, nil, err
 	}
 	s.saw(w.Subscription, nil)
-	f, err := s.open(ctx, w.Pending, func() error { _, err := s.Catalogue.FetchWork(ctx, by, item, s.Now()); return err })
+	f, err := s.open(ctx, w.Pending, func() (catalogue.Pending, error) {
+		w, err := s.Catalogue.FetchWork(ctx, by, item, s.Now())
+		return w.Pending, err
+	})
 	return w, f, err
 }
 

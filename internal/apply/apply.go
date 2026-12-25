@@ -125,6 +125,9 @@ func (a *applier) record(kind, name, list, item string, r record) error {
 		return wrap(err)
 	}
 
+	if ended := text(current["ended"]); ended != "" {
+		return wrap(fmt.Errorf("it ended at %s, so take it out of the file; its name cannot be used again", ended))
+	}
 	patch := map[string]any{}
 	for f, v := range r.fields {
 		if have, ok := current[f]; !ok || !equal(f, have, v) {
@@ -211,6 +214,7 @@ func (a *applier) verb(did string) string {
 var defaults = map[string]any{
 	"min_days":      catalogue.DefaultRetention.MinDays,
 	"early_release": catalogue.DefaultRetention.EarlyRelease,
+	"stage":         string(catalogue.Active),
 	"retention":     map[string]any{"min_days": nil, "max_days": nil, "alert_after_days": nil, "early_release": nil},
 }
 
@@ -263,6 +267,9 @@ func (a *applier) unlisted(kind, prefix, list, parent string, listed []record) e
 	}
 	for _, i := range items {
 		name := fmt.Sprint(i["name"])
+		if text(i["ended"]) != "" {
+			continue
+		}
 		if !slices.ContainsFunc(listed, func(r record) bool { return r.name == name }) {
 			a.Unlisted++
 			fmt.Fprintf(a.out, "not in the file: %s %s\n", kind, prefix+name)

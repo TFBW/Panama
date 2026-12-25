@@ -14,6 +14,8 @@ var now = time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 
 func ago(d time.Duration) time.Time { return now.Add(-d) }
 
+func days(n int) *int { return &n }
+
 func ptr(f float64) *float64 { return &f }
 
 func TestHealth(t *testing.T) {
@@ -31,6 +33,7 @@ func TestHealth(t *testing.T) {
 		{"lost some", Subscription{Retention: fortnight, Activity: Activity{Missed: ago(day)}}, MissingData, false},
 		{"lost some, and late", Subscription{Retention: fortnight, Activity: Activity{Missed: ago(day)}, Backlog: Backlog{Messages: 1, Oldest: ago(8 * day)}}, MissingData, true},
 		{"back again", Subscription{Retention: fortnight, Activity: Activity{Missed: ago(day), Acknowledged: ago(1)}}, Current, false},
+		{"lost some, and ended", Subscription{Retention: fortnight, Activity: Activity{Missed: ago(day)}, Ended: ago(1)}, Current, false},
 		{"gone again", Subscription{Retention: fortnight, Activity: Activity{Missed: ago(1), Acknowledged: ago(day)}}, MissingData, false},
 	} {
 		if got := c.s.Health(now); got != c.want || c.s.Late(now) != c.late {
@@ -48,6 +51,9 @@ func TestOverdue(t *testing.T) {
 		{"nothing expected", Publisher{Created: Created{At: ago(900 * day)}}, false},
 		{"in time", Publisher{ExpectedGapHours: ptr(24), LastPublished: ago(day)}, false},
 		{"late", Publisher{ExpectedGapHours: ptr(24), LastPublished: ago(day + 1)}, true},
+		{"late, but ended", Publisher{ExpectedGapHours: ptr(24), LastPublished: ago(day + 1), Ended: ago(1)}, false},
+		{"late, but the channel is closed", Publisher{ExpectedGapHours: ptr(24), LastPublished: ago(day + 1), ChannelStage: Closed}, false},
+		{"late, on a deprecated channel", Publisher{ExpectedGapHours: ptr(24), LastPublished: ago(day + 1), ChannelStage: Deprecated}, true},
 		{"new, and quiet", Publisher{ExpectedGapHours: ptr(24), Created: Created{At: ago(time.Hour)}}, false},
 		{"never started", Publisher{ExpectedGapHours: ptr(24), Created: Created{At: ago(2 * day)}}, true},
 		{"old, and recent", Publisher{ExpectedGapHours: ptr(0.5), Created: Created{At: ago(900 * day)}, LastPublished: ago(time.Minute)}, false},
@@ -61,7 +67,7 @@ func TestOverdue(t *testing.T) {
 func TestLimitsAreChecked(t *testing.T) {
 	about := About{Purpose: "P", Team: "T"}
 	channel := func(r Retention) error {
-		return Channel{ChannelRef: model.ChannelRef{Group: "g", Channel: "c"}, About: about, Retention: r}.Check()
+		return Channel{ChannelRef: model.ChannelRef{Group: "g", Channel: "c"}, About: about, Retention: r, Stage: Active}.Check()
 	}
 	publisher := func(hours float64) error {
 		return Publisher{PublisherRef: model.PublisherRef{ChannelRef: model.ChannelRef{Group: "g", Channel: "c"}, Publisher: "p"}, About: about,
@@ -75,6 +81,9 @@ func TestLimitsAreChecked(t *testing.T) {
 		"longest":            {channel(Retention{MinDays: MaxRetentionDays, AlertAfterDays: ptr(MaxRetentionDays)}), ""},
 		"no days":            {channel(Retention{}), "retention.min_days"},
 		"too many":           {channel(Retention{MinDays: MaxRetentionDays + 1}), "retention.min_days"},
+		"both":               {channel(Retention{MinDays: 5, MaxDays: days(5)}), ""},
+		"backwards":          {channel(Retention{MinDays: 5, MaxDays: days(4)}), "retention.max_days"},
+		"too long":           {channel(Retention{MinDays: 5, MaxDays: days(MaxRetentionDays + 1)}), "retention.max_days"},
 		"no alert":           {channel(Retention{MinDays: 1, AlertAfterDays: ptr(0)}), "retention.alert_after_days"},
 		"alert after losses": {channel(Retention{MinDays: 1, AlertAfterDays: ptr(1.1)}), "retention.alert_after_days"},
 		"not a number":       {channel(Retention{MinDays: 1, AlertAfterDays: ptr(math.NaN())}), "retention.alert_after_days"},
@@ -134,6 +143,27 @@ func TestChangeOfRetention(t *testing.T) {
 	} {
 		if n, ok := (Channel{Retention: r}).Change(old, Created{By: "x"}); !ok || n.Text != want {
 			t.Errorf("%+v: %q, want %q", r, n.Text, want)
+		}
+	}
+}
+
+func TestFirstLoss(t *testing.T) {
+	for _, c := range []struct {
+		what           string
+		r              Retention
+		b              Backlog
+		loss, deadline time.Time
+	}{
+		{"nothing owed", Retention{MinDays: 5, MaxDays: days(9)}, Backlog{}, time.Time{}, time.Time{}},
+		{"no maximum", Retention{MinDays: 5}, Backlog{Oldest: ago(day), Since: ago(day)}, ago(-4 * day), time.Time{}},
+		{"a maximum", Retention{MinDays: 5, MaxDays: days(9)}, Backlog{Oldest: ago(day), Since: ago(day)}, ago(-4 * day), ago(-8 * day)},
+		{"queued again", Retention{MinDays: 5, MaxDays: days(9)}, Backlog{Oldest: ago(8 * day), Since: ago(day)}, ago(-day), ago(-day)},
+		{"all claimed", Retention{MinDays: 5, MaxDays: days(9)}, Backlog{Oldest: ago(8 * day)}, ago(-day), ago(-day)},
+		{"all claimed, and no maximum", Retention{MinDays: 5}, Backlog{Oldest: ago(8 * day)}, time.Time{}, time.Time{}},
+	} {
+		s := Subscription{Retention: c.r, Backlog: c.b}
+		if !s.FirstLoss().Equal(c.loss) || !s.Deadline().Equal(c.deadline) {
+			t.Errorf("%s: %v and %v, want %v and %v", c.what, s.FirstLoss(), s.Deadline(), c.loss, c.deadline)
 		}
 	}
 }

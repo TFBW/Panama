@@ -86,6 +86,12 @@ groups:
         annotations:
           summary: "{{ $labels.instance }}: within a day, Panama must refuse uploads"
 
+      - alert: PanamaFilesDamaged
+        expr: panama_storage_damaged_files > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }}: stored files are damaged, so suspect the disk. Panama's log says which; uploading them again repairs them"
+
       - alert: PanamaCertificateExpiring
         expr: panama_server_certificate_expiry_timestamp_seconds - time() < 14 * 86400
         labels: {severity: warning}

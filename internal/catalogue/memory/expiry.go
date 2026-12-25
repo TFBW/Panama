@@ -45,10 +45,7 @@ func (c *Catalogue) giveUp(m *message, now time.Time, out *catalogue.Removed) {
 			if d.m != m || !d.owed() {
 				continue
 			}
-			if w := d.current(); w != nil {
-				w.ended, w.missed = true, true
-			}
-			d.missed = true
+			d.settle(catalogue.Missed, now)
 			s.Activity.Missed = later(s.Activity.Missed, now)
 			s.Activity.Misses++
 			if out.Missed == nil {

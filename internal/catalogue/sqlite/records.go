@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
@@ -191,11 +192,11 @@ func (c *Catalogue) Roles(ctx context.Context, r model.AccountRef) ([]catalogue.
 	return collect(ctx, c.read, func(rows *sql.Rows) (r catalogue.Role, err error) { return r, rows.Scan(&r.Role, &r.On) }, `
 		SELECT DISTINCT 'publisher', g.name || '/' || c.name
 		FROM publisher_accounts x JOIN publishers p ON p.id = x.publisher_id JOIN channels c ON c.id = p.channel_id JOIN groups g ON g.id = c.group_id
-		WHERE x.account_id = ?1
+		WHERE x.account_id = ?1 AND p.ended_at IS NULL
 		UNION ALL
 		SELECT 'subscriber', g.name || '/' || c.name || '/' || s.name
 		FROM subscription_accounts x JOIN subscriptions s ON s.id = x.subscription_id JOIN channels c ON c.id = s.channel_id JOIN groups g ON g.id = c.group_id
-		WHERE x.account_id = ?1
+		WHERE x.account_id = ?1 AND s.ended_at IS NULL
 		ORDER BY 1, 2`, id)
 }
 
@@ -204,23 +205,24 @@ func (c *Catalogue) IsPublisher(ctx context.Context, a model.AccountRef) (ok boo
 	if err != nil {
 		return false, err
 	}
-	err = c.read.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM publisher_accounts WHERE account_id = ?)", account).Scan(&ok)
+	err = c.read.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM publisher_accounts x JOIN publishers p ON p.id = x.publisher_id WHERE x.account_id = ? AND p.ended_at IS NULL)", account).Scan(&ok)
 	return ok, err
 }
 
 // Channels
 
 const selectChannel = `
-	SELECT g.name, c.name, c.title, c.purpose, c.team, c.contact, c.content, c.min_days, c.max_days, c.alert_after_days, c.early_release, c.created_at, c.created_by, c.version,
-		(SELECT count(*) FROM subscriptions WHERE channel_id = c.id)
+	SELECT g.name, c.name, c.title, c.purpose, c.team, c.contact, c.content, c.min_days, c.max_days, c.alert_after_days, c.early_release, c.stage, c.notice, c.withdrawals, c.created_at, c.created_by, c.version,
+		(SELECT count(*) FROM subscriptions WHERE channel_id = c.id AND ended_at IS NULL)
 	FROM channels c JOIN groups g ON g.id = c.group_id `
 
 func scanChannel(rows *sql.Rows) (c catalogue.Channel, err error) {
-	return c, rows.Scan(&c.Group, &c.Channel, &c.Title, &c.Purpose, &c.Team, &c.Contact, &c.Content, &c.MinDays, &c.MaxDays, &c.AlertAfterDays, &c.EarlyRelease,
+	return c, rows.Scan(&c.Group, &c.Channel, &c.Title, &c.Purpose, &c.Team, &c.Contact, &c.Content, &c.MinDays, &c.MaxDays, &c.AlertAfterDays, &c.EarlyRelease, &c.Stage, &c.Notice, &c.Withdrawals,
 		milli{&c.Created.At}, &c.Created.By, &c.Version, &c.Readers)
 }
 
 func (c *Catalogue) CreateChannel(ctx context.Context, ch catalogue.Channel) error {
+	ch.Stage = cmp.Or(ch.Stage, catalogue.Active)
 	if err := ch.Check(); err != nil {
 		return err
 	}
@@ -230,9 +232,9 @@ func (c *Catalogue) CreateChannel(ctx context.Context, ch catalogue.Channel) err
 			return err
 		}
 		_, err = insert(ctx, tx, "channel "+ch.String(),
-			`INSERT INTO channels (group_id, name, title, purpose, team, contact, content, min_days, max_days, alert_after_days, early_release, created_at, created_by)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			group, ch.Channel, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.EarlyRelease, ch.Created.At.UnixMilli(), ch.Created.By)
+			`INSERT INTO channels (group_id, name, title, purpose, team, contact, content, min_days, max_days, alert_after_days, early_release, stage, notice, created_at, created_by)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			group, ch.Channel, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.EarlyRelease, ch.Stage, ch.Notice, ch.Created.At.UnixMilli(), ch.Created.By)
 		return err
 	})
 }
@@ -262,14 +264,19 @@ func (c *Catalogue) UpdateChannel(ctx context.Context, ch catalogue.Channel, by 
 		if err != nil {
 			return err
 		}
-		if err := update(ctx, tx, "channel "+ch.String(), "channels", "title = ?, purpose = ?, team = ?, contact = ?, content = ?, min_days = ?, max_days = ?, alert_after_days = ?, early_release = ?",
-			id, ch.Version, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.EarlyRelease); err != nil {
+		if err := update(ctx, tx, "channel "+ch.String(), "channels", "title = ?, purpose = ?, team = ?, contact = ?, content = ?, min_days = ?, max_days = ?, alert_after_days = ?, early_release = ?, stage = ?, notice = ?",
+			id, ch.Version, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.EarlyRelease, ch.Stage, ch.Notice); err != nil {
 			return err
 		}
 		if n, ok := ch.Change(old, by); ok {
-			_, err = addNote(ctx, tx, subject{channel: id}, n)
+			if _, err := addNote(ctx, tx, subject{channel: id}, n); err != nil {
+				return err
+			}
 		}
-		return err
+		if ch.Stage.Collecting() {
+			return nil
+		}
+		return cancel(ctx, tx, by.At, "d.subscription_id IN (SELECT id FROM subscriptions WHERE channel_id = ?)", id)
 	})
 }
 
@@ -315,10 +322,10 @@ func (k kind) values(r relation) []any {
 
 // sel is how to read everything but the accounts, and scan reads it.
 func (k kind) sel() string {
-	own := "x.expected_gap_hours, x.last_published_at, x.messages, x.bytes"
+	own := "x.expected_gap_hours, x.last_published_at, x.messages, x.bytes, x.ended_at, c.stage"
 	if k == subscribing {
 		own = `x.depends, x.queue, x.review_by, x.silenced_until, x.seen_at, x.fetched_at, x.acknowledged_at, x.missed_at, x.acknowledgements, x.misses,
-			c.min_days, c.max_days, c.alert_after_days, c.early_release`
+			c.min_days, c.max_days, c.alert_after_days, c.early_release, x.ended_at`
 	}
 	return fmt.Sprintf(`SELECT g.name, c.name, x.id, x.name, x.title, x.purpose, x.team, x.contact, x.created_at, x.created_by, x.version, %s
 		FROM %ss x JOIN channels c ON c.id = x.channel_id JOIN groups g ON g.id = c.group_id `, own, k)
@@ -331,10 +338,10 @@ func (k kind) scan(rows *sql.Rows) (r relation, err error) {
 		s := &r.subscription
 		into = append(into, &s.Depends, &s.Queue, milli{&s.ReviewBy}, milli{&s.SilencedUntil}, milli{&s.Activity.Seen}, milli{&s.Activity.Fetched},
 			milli{&s.Activity.Acknowledged}, milli{&s.Activity.Missed}, &s.Activity.Acknowledgements, &s.Activity.Misses,
-			&s.Retention.MinDays, &s.Retention.MaxDays, &s.Retention.AlertAfterDays, &s.Retention.EarlyRelease)
+			&s.Retention.MinDays, &s.Retention.MaxDays, &s.Retention.AlertAfterDays, &s.Retention.EarlyRelease, milli{&s.Ended})
 	} else {
 		p := &r.publisher
-		into = append(into, &p.ExpectedGapHours, milli{&p.LastPublished}, &p.Messages, &p.Bytes)
+		into = append(into, &p.ExpectedGapHours, milli{&p.LastPublished}, &p.Messages, &p.Bytes, milli{&p.Ended}, &p.ChannelStage)
 	}
 	err = rows.Scan(into...)
 	r.publisher.ChannelRef, r.subscription.ChannelRef = ch, ch
@@ -345,6 +352,9 @@ func (k kind) create(ctx context.Context, c *Catalogue, ch model.ChannelRef, wha
 	return c.change(ctx, func(tx *sql.Tx) error {
 		channel, err := findChannel(ctx, tx, ch)
 		if err != nil {
+			return err
+		}
+		if err := allows(ctx, tx, ch, channel, catalogue.Stage.Publishing); err != nil {
 			return err
 		}
 		columns := append(k.columns(), "channel_id", "name", "created_at", "created_by")
@@ -378,6 +388,9 @@ func (k kind) update(ctx context.Context, c *Catalogue, ch model.ChannelRef, wha
 	return c.change(ctx, func(tx *sql.Tx) error {
 		id, err := k.find(ctx, tx, ch, r.name, what)
 		if err != nil {
+			return err
+		}
+		if err := k.lasting(ctx, tx, id, what); err != nil {
 			return err
 		}
 		old, err := k.query(ctx, tx, "WHERE x.id = ?", id)
@@ -558,7 +571,7 @@ func (c *Catalogue) ListAccountSubscriptions(ctx context.Context, a model.Accoun
 		return nil, err
 	}
 	rs, err := subscribing.query(ctx, c.read, `
-		WHERE x.id IN (SELECT subscription_id FROM subscription_accounts WHERE account_id = ?) AND g.name || '/' || c.name || '/' || x.name > ?
+		WHERE x.id IN (SELECT subscription_id FROM subscription_accounts WHERE account_id = ?) AND x.ended_at IS NULL AND g.name || '/' || c.name || '/' || x.name > ?
 		ORDER BY g.name || '/' || c.name || '/' || x.name LIMIT ?`, account, p.After, p.Limit)
 	return subscriptions(rs), err
 }

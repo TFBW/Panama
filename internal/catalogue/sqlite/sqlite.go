@@ -168,14 +168,20 @@ func (c *Catalogue) Stage(ctx context.Context, r catalogue.StageRequest, key con
 		if err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx, "INSERT INTO blobs (fingerprint, key, length) VALUES (?, ?, ?) ON CONFLICT (fingerprint) DO NOTHING", r.Fingerprint.String(), key, r.Fingerprint.Length)
+		fp := r.Fingerprint.String()
+		surplus = ""
+		var damaged bool
+		err = tx.QueryRowContext(ctx, "SELECT key, damaged_at IS NOT NULL FROM blobs WHERE fingerprint = ?", fp).Scan(&surplus, &damaged)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			_, err = tx.ExecContext(ctx, "INSERT INTO blobs (fingerprint, key, length, checked_at) VALUES (?, ?, ?, ?)", fp, key, r.Fingerprint.Length, r.At.UnixMilli())
+		case err == nil && damaged: // so this copy takes its place
+			_, err = tx.ExecContext(ctx, "UPDATE blobs SET key = ?, checked_at = ?, damaged_at = NULL WHERE fingerprint = ?", key, r.At.UnixMilli(), fp)
+		case err == nil:
+			surplus = key
+		}
 		if err != nil {
 			return err
-		}
-		if n, err := res.RowsAffected(); err != nil {
-			return err
-		} else if n == 0 {
-			surplus = key
 		}
 		return stage(ctx, tx, account, r, true)
 	})
@@ -234,7 +240,7 @@ func isHeld(ctx context.Context, q querier, account int64, group string, fp mode
 	var exists, staged, inGroup bool
 	err = q.QueryRowContext(ctx, `
 		SELECT
-			EXISTS (SELECT 1 FROM blobs WHERE fingerprint = ?1),
+			EXISTS (SELECT 1 FROM blobs WHERE fingerprint = ?1 AND damaged_at IS NULL),
 			EXISTS (SELECT 1 FROM staging WHERE fingerprint = ?1 AND account_id = ?2 AND published = 0),
 			EXISTS (SELECT 1 FROM staging WHERE fingerprint = ?1 AND account_id = ?2 AND uploaded = 1)
 			OR EXISTS (SELECT 1 FROM messages WHERE fingerprint = ?1 AND account_id = ?2 AND uploaded = 1),
@@ -317,9 +323,15 @@ func (c *Catalogue) Publish(ctx context.Context, r catalogue.PublishRequest) (p 
 			return err
 		}
 
+		if err := sound(ctx, tx, fp); err != nil {
+			return err
+		}
 		for _, t := range r.Targets {
 			channel, err := findChannel(ctx, tx, t.Channel)
 			if err != nil {
+				return err
+			}
+			if err := allows(ctx, tx, t.Channel, channel, catalogue.Stage.Publishing); err != nil {
 				return err
 			}
 			publisher, err := choosePublisher(ctx, tx, account, channel, t)
@@ -338,7 +350,7 @@ func (c *Catalogue) Publish(ctx context.Context, r catalogue.PublishRequest) (p 
 			if err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO deliveries (subscription_id, message_seq) SELECT id, ? FROM subscriptions WHERE channel_id = ?", seq, channel); err != nil {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO deliveries (subscription_id, message_seq) SELECT id, ? FROM subscriptions WHERE channel_id = ? AND ended_at IS NULL", seq, channel); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, "UPDATE publishers SET last_published_at = max(?, coalesce(last_published_at, 0)), messages = messages + 1, bytes = bytes + ? WHERE id = ?",
@@ -358,12 +370,23 @@ func (c *Catalogue) Publish(ctx context.Context, r catalogue.PublishRequest) (p 
 
 // choosePublisher finds which of an account's publisher records to use.
 func choosePublisher(ctx context.Context, tx *sql.Tx, account, channel int64, t catalogue.Target) (int64, error) {
-	ids, err := collect(ctx, tx, func(rows *sql.Rows) (id int64, err error) { return id, rows.Scan(&id) },
-		`SELECT p.id FROM publishers p JOIN publisher_accounts pa ON pa.publisher_id = p.id
-		 WHERE pa.account_id = ? AND p.channel_id = ? AND (? = '' OR p.name = ?)`, account, channel, t.Publisher, t.Publisher)
-	switch {
-	case err != nil:
+	ended := 0
+	ids, err := collect(ctx, tx, func(rows *sql.Rows) (id int64, err error) {
+		var e bool
+		err = rows.Scan(&id, &e)
+		if e {
+			ended++
+		}
+		return id, err
+	}, `SELECT p.id, p.ended_at IS NOT NULL FROM publishers p JOIN publisher_accounts pa ON pa.publisher_id = p.id
+	    WHERE pa.account_id = ? AND p.channel_id = ? AND (? = '' OR p.name = ?) ORDER BY p.ended_at IS NOT NULL`, account, channel, t.Publisher, t.Publisher)
+	if err != nil {
 		return 0, err
+	}
+	ids = ids[:len(ids)-ended] // which come last
+	switch {
+	case len(ids) == 0 && ended > 0:
+		return 0, fmt.Errorf("%w: you are no longer a publisher on %s", model.ErrClosed, t.Channel)
 	case len(ids) == 0:
 		return 0, fmt.Errorf("%w: %s", model.ErrNotPublisher, t.Channel)
 	case len(ids) > 1:
@@ -377,10 +400,11 @@ func repeated(ctx context.Context, tx *sql.Tx, staging int64, name string, r cat
 	type done struct {
 		catalogue.Published
 		publisher, description string
+		withdrawn              bool
 	}
 	before, err := collect(ctx, tx, func(rows *sql.Rows) (d done, err error) {
-		return d, rows.Scan(&d.Channel.Group, &d.Channel.Channel, &d.Message, &d.Name, &d.publisher, &d.description)
-	}, `SELECT g.name, c.name, m.id, m.name, p.name, m.description
+		return d, rows.Scan(&d.Channel.Group, &d.Channel.Channel, &d.Message, &d.Name, &d.publisher, &d.description, &d.withdrawn)
+	}, `SELECT g.name, c.name, m.id, m.name, p.name, m.description, m.withdrawn_at IS NOT NULL
 	    FROM messages m JOIN channels c ON c.id = m.channel_id JOIN groups g ON g.id = c.group_id JOIN publishers p ON p.id = m.publisher_id
 	    WHERE m.staging_id = ?`, staging)
 	if err != nil {
@@ -396,6 +420,8 @@ func repeated(ctx context.Context, tx *sql.Tx, staging int64, name string, r cat
 		})
 		if i < 0 {
 			return nil, model.ErrPublishedDifferently
+		} else if before[i].withdrawn {
+			return nil, fmt.Errorf("%w (message %s was withdrawn)", model.ErrPublishedDifferently, before[i].Message)
 		}
 		out = append(out, before[i].Published)
 	}
@@ -404,10 +430,29 @@ func repeated(ctx context.Context, tx *sql.Tx, staging int64, name string, r cat
 
 // findSubscription finds a subscription that an account may collect from.
 func findSubscription(ctx context.Context, q querier, by model.AccountRef, s model.SubscriptionRef) (int64, error) {
-	return findSubscriptionFor(ctx, q, by, s, false)
+	return findOpen(ctx, q, by, s, false)
 }
 
-// findSubscriptionFor does the same, and can also let administrators in.
+// findOpen does the same, and can also let administrators in.
+func findOpen(ctx context.Context, q querier, by model.AccountRef, s model.SubscriptionRef, administrators bool) (int64, error) {
+	id, err := findSubscriptionFor(ctx, q, by, s, administrators)
+	if err != nil {
+		return 0, err
+	}
+	var ended bool
+	var stage catalogue.Stage
+	if err := q.QueryRowContext(ctx, "SELECT s.ended_at IS NOT NULL, c.stage FROM subscriptions s JOIN channels c ON c.id = s.channel_id WHERE s.id = ?", id).Scan(&ended, &stage); err != nil {
+		return 0, err
+	} else if ended {
+		return 0, fmt.Errorf("%w: subscription %s has ended", model.ErrClosed, s)
+	} else if !stage.Collecting() {
+		return 0, fmt.Errorf("%w: channel %s is archived", model.ErrClosed, s.ChannelRef)
+	}
+	return id, nil
+}
+
+// findSubscriptionFor is findOpen, except that it does not mind if the
+// subscription has ended or its channel is archived.
 func findSubscriptionFor(ctx context.Context, q querier, by model.AccountRef, s model.SubscriptionRef, administrators bool) (int64, error) {
 	account, err := findAccount(ctx, q, by)
 	if err != nil {
@@ -510,7 +555,7 @@ func (c *Catalogue) Fetch(ctx context.Context, by model.AccountRef, s model.Subs
 		if err != nil {
 			return err
 		}
-		seq, state, _, err := findCollectable(ctx, tx, id, message)
+		seq, state, fp, err := findCollectable(ctx, tx, id, message)
 		if err != nil {
 			return err
 		} else if state != "pending" && state != "acknowledged" {
@@ -523,6 +568,9 @@ func (c *Catalogue) Fetch(ctx context.Context, by model.AccountRef, s model.Subs
 			return err
 		}
 		if err := fetched(ctx, tx, id, at); err != nil {
+			return err
+		}
+		if err := sound(ctx, tx, fp); err != nil {
 			return err
 		}
 		p, err = one(ctx, tx, "message "+message, scanPending, selectPending+"WHERE d.subscription_id = ? AND d.message_seq = ?", id, seq)

@@ -72,6 +72,9 @@ func (c *Catalogue) Silence(_ context.Context, ref model.SubscriptionRef, until 
 	if err := c.checkSubject(about); err != nil {
 		return err
 	}
+	if !c.subscriptions[ref].Ended.IsZero() {
+		return ended("subscription", ref)
+	}
 	c.subscriptions[ref].SilencedUntil = until.Truncate(time.Millisecond)
 	c.addNote(about, why)
 	return nil
@@ -86,6 +89,9 @@ func (c *Catalogue) Reconfirm(_ context.Context, by model.AccountRef, ref model.
 	if err != nil {
 		return err
 	}
+	if !s.Ended.IsZero() {
+		return ended("subscription", ref)
+	}
 	s.ReviewBy = reviewBy
 	s.Version++
 	c.addNote(catalogue.Subject{Channel: ref.ChannelRef, Subscription: ref.Subscription}, n)
@@ -99,8 +105,8 @@ func (c *Catalogue) Collections(_ context.Context, ref model.SubscriptionRef, li
 		return nil, err
 	}
 	for _, d := range slices.Backward(s.deliveries) {
-		if !d.acknowledged.IsZero() && len(out) < limit {
-			out = append(out, d.acknowledged)
+		if d.state == catalogue.Acknowledged && len(out) < limit {
+			out = append(out, d.settled)
 		}
 	}
 	return out, nil
@@ -112,7 +118,7 @@ func (c *Catalogue) ListAccountSubscriptions(_ context.Context, a model.AccountR
 		return nil, err
 	}
 	for _, s := range list(c.subscriptions, p, func(k model.SubscriptionRef) (string, bool) {
-		return k.String(), slices.Contains(c.subscriptions[k].Accounts, a)
+		return k.String(), slices.Contains(c.subscriptions[k].Accounts, a) && c.subscriptions[k].Ended.IsZero()
 	}) {
 		out = append(out, c.complete(&s))
 	}
@@ -156,13 +162,19 @@ func (c *Catalogue) Statistics(_ context.Context, group string, now time.Time) (
 		out.Channels = append(out.Channels, c.withReaders(*c.channels[k]))
 	}
 	for _, k := range inOrder(c.publishers, group, func(k model.PublisherRef) []string { return []string{k.Group, k.Channel, k.Publisher} }) {
-		p := *c.publishers[k]
+		p := c.withStage(*c.publishers[k])
 		p.Accounts = nil
+		if !p.Ended.IsZero() || !p.ChannelStage.Collecting() {
+			continue
+		}
 		out.Publishers = append(out.Publishers, p)
 	}
 	for _, k := range inOrder(c.subscriptions, group, func(k model.SubscriptionRef) []string { return []string{k.Group, k.Channel, k.Subscription} }) {
 		s := c.complete(c.subscriptions[k])
 		s.Accounts = nil
+		if !s.Ended.IsZero() || !c.channels[k.ChannelRef].Stage.Collecting() {
+			continue
+		}
 		out.Subscriptions = append(out.Subscriptions, s)
 	}
 	for _, a := range inOrder(c.accounts, group, func(k model.AccountRef) []string { return []string{k.Group, k.Account} }) {
@@ -189,7 +201,10 @@ func (c *Catalogue) Statistics(_ context.Context, group string, now time.Time) (
 			out.Certificates = append(out.Certificates, catalogue.CertificateExpiry{Account: a, Expires: expires})
 		}
 	}
-	for fp := range c.blobs {
+	for fp, b := range c.blobs {
+		if b.damaged {
+			out.Damaged++
+		}
 		out.HeldBytes += fp.Length
 		if group == "" && c.giveable(fp, func(m *message) bool { return c.unmissed(m, now) }) {
 			out.Reclaimable += fp.Length

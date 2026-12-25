@@ -78,9 +78,11 @@ func giveUp(ctx context.Context, tx *sql.Tx, now time.Time, messages []int64, ou
 // kept fails if a message has let go of its content. Some other message may
 // still have the same.
 func kept(ctx context.Context, q querier, message int64) error {
-	var kept bool
-	if err := q.QueryRowContext(ctx, "SELECT needs_content FROM messages WHERE seq = ?", message).Scan(&kept); err != nil {
+	var kept, withdrawn bool
+	if err := q.QueryRowContext(ctx, "SELECT needs_content, withdrawn_at IS NOT NULL FROM messages WHERE seq = ?", message).Scan(&kept, &withdrawn); err != nil {
 		return err
+	} else if withdrawn {
+		return fmt.Errorf("%w: it was withdrawn", model.ErrSettled)
 	} else if !kept {
 		return fmt.Errorf("%w: its content is no longer kept", model.ErrSettled)
 	}

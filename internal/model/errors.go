@@ -54,6 +54,16 @@ var (
 	// its own. It does not say which.
 	ErrBadSecret = errors.New("unknown account or wrong secret")
 
+	// ErrClosed means a channel or a subscription has come to an end, so files can
+	// no longer pass through it.
+	ErrClosed = errors.New("no longer in use")
+
+	// ErrEnded means that something cannot be changed because it has ended.
+	ErrEnded = errors.New("it has already ended")
+
+	// ErrDamaged means that content was damaged while it was stored.
+	ErrDamaged = errors.New("the stored file is damaged; uploading it again will repair it")
+
 	// ErrSettled means a delivery was missed or cancelled, so it can no longer
 	// be acknowledged.
 	ErrSettled = errors.New("delivery is no longer pending")

@@ -189,6 +189,9 @@ func (s *Server) publish(w http.ResponseWriter, r *http.Request, by model.Accoun
 		fmt.Fprintf(&text, "%s\t%s\t%s\n", m.Channel, m.Message, m.Name)
 		out = append(out, published{m.Channel.String(), m.Message, m.Name})
 	}
+	for _, m := range p.Messages {
+		s.notice(w, r, m.Channel)
+	}
 	status := http.StatusCreated
 	if p.Repeated {
 		status = http.StatusOK

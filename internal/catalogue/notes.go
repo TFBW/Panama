@@ -132,6 +132,8 @@ func (c Channel) Change(old Channel, by Created) (Note, bool) {
 	d.add("minimum days", strconv.Itoa(old.MinDays), strconv.Itoa(c.MinDays))
 	d.add("maximum days", whole(old.MaxDays), whole(c.MaxDays))
 	d.add("alert after days", number(old.Retention.AlertAfterDays), number(c.Retention.AlertAfterDays))
+	d.add("stage", string(old.Stage), string(c.Stage))
+	d.add("notice", old.Notice, c.Notice)
 	d.add("early release", strconv.FormatBool(old.Retention.EarlyRelease), strconv.FormatBool(c.Retention.EarlyRelease))
 	return d.note(by)
 }

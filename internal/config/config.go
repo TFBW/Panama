@@ -36,6 +36,8 @@ type Config struct {
 	StagingQuota    *int64   `yaml:"staging_quota_bytes"`
 	UploadShortcut  string   `yaml:"upload_shortcut"`
 	ReviewMonths    int      `yaml:"review_months"`
+	RecordDays      int      `yaml:"record_days"`
+	ScanDays        int      `yaml:"integrity_scan_days"`
 	FreeSpaceFloor  float64  `yaml:"free_space_floor_percent"`
 
 	networks []netip.Prefix
@@ -132,10 +134,21 @@ upload_shortcut: group
 # Nothing happens if nobody does, except that it is flagged. 0 means never.
 review_months: 12
 
+# How long to keep the record of each message: who sent it, and who collected it
+# and when. It is kept in any case while the file itself is.
+record_days: 400
+
+# How often to read every stored file, to see that the disk has not damaged it. 0
+# means never.
+integrity_scan_days: 30
+
 # How much of the disk to leave free. When an upload would leave less, Panama
 # removes files to make room: first those that everybody has collected, and then
 # those older than their channel's min_days. If that is not enough, it removes
 # nothing, and refuses the upload.
+#
+# So the disk will fill up to this point, and stay there. Give Panama a disk or
+# partition of its own, or leave enough here for whatever shares it.
 free_space_floor_percent: 10
 `
 
@@ -151,6 +164,8 @@ func Default() Config {
 	c.StagingDays = 7
 	c.Metrics.Listen = "127.0.0.1:8482"
 	c.ReviewMonths = 12
+	c.RecordDays = 400
+	c.ScanDays = 30
 	c.UploadShortcut = "group"
 	c.FreeSpaceFloor = 10
 	c.Transfer.ClientCertificates, c.Management.ClientCertificates = "off", "off"
@@ -242,6 +257,10 @@ func (c *Config) check() error {
 		return errors.New("staging_quota_bytes cannot be negative; use null for no limit")
 	case c.ReviewMonths < 0 || c.ReviewMonths > 120:
 		return errors.New("review_months must be from 0 to 120")
+	case c.RecordDays < 1 || c.RecordDays > catalogue.MaxRetentionDays:
+		return fmt.Errorf("record_days must be from 1 to %d", catalogue.MaxRetentionDays)
+	case c.ScanDays < 0 || c.ScanDays > catalogue.MaxRetentionDays:
+		return fmt.Errorf("integrity_scan_days must be from 0 to %d", catalogue.MaxRetentionDays)
 	case !(c.FreeSpaceFloor >= 0 && c.FreeSpaceFloor <= 100):
 		return errors.New("free_space_floor_percent must be from 0 to 100")
 	}
@@ -289,6 +308,9 @@ func local(listen string) bool {
 // Trusted lists the networks from which secrets are accepted over plain HTTP.
 func (c Config) Trusted() []netip.Prefix { return c.networks }
 
+// IntegrityScan is how often to check each stored file, or zero for never.
+func (c *Config) IntegrityScan() time.Duration { return time.Duration(c.ScanDays) * 24 * time.Hour }
+
 // Settings are the limits for the core.
 func (c Config) Settings() core.Settings {
 	s := core.DefaultSettings
@@ -298,6 +320,7 @@ func (c Config) Settings() core.Settings {
 	s.StagingLife = time.Duration(c.StagingDays) * 24 * time.Hour
 	s.StagingQuota = c.StagingQuota
 	s.ReviewMonths = c.ReviewMonths
+	s.RecordLife = time.Duration(c.RecordDays) * 24 * time.Hour
 	s.Shortcut = shortcuts[c.UploadShortcut]
 	s.MinFree = c.FreeSpaceFloor / 100
 	return s

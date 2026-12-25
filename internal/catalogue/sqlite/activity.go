@@ -92,6 +92,9 @@ func (c *Catalogue) Silence(ctx context.Context, ref model.SubscriptionRef, unti
 		if err != nil {
 			return err
 		}
+		if err := subscribing.lasting(ctx, tx, s.subscription, ref.String()); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, "UPDATE subscriptions SET silenced_until = ? WHERE id = ?", orNever(until), s.subscription); err != nil {
 			return err
 		}
@@ -107,6 +110,9 @@ func (c *Catalogue) Reconfirm(ctx context.Context, by model.AccountRef, ref mode
 	return c.change(ctx, func(tx *sql.Tx) error {
 		id, err := findSubscriptionFor(ctx, tx, by, ref, true)
 		if err != nil {
+			return err
+		}
+		if err := subscribing.lasting(ctx, tx, id, ref.String()); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE subscriptions SET review_by = ?, version = version + 1 WHERE id = ?", orNever(reviewBy), id); err != nil {
@@ -167,17 +173,18 @@ func (c *Catalogue) Statistics(ctx context.Context, group string, now time.Time)
 		}
 	}
 	const inGroup = "WHERE ?1 IN ('', g.name) ORDER BY g.name, "
+	const current = "WHERE ?1 IN ('', g.name) AND x.ended_at IS NULL AND c.stage <> 'archived' ORDER BY g.name, "
 	if out.Channels, err = collect(ctx, tx, scanChannel, selectChannel+inGroup+"c.name", group); err != nil {
 		return out, err
 	}
-	ps, err := collect(ctx, tx, publisher.scan, publisher.sel()+inGroup+"c.name, x.name", group)
+	ps, err := collect(ctx, tx, publisher.scan, publisher.sel()+current+"c.name, x.name", group)
 	if err != nil {
 		return out, err
 	}
 	for _, p := range ps {
 		out.Publishers = append(out.Publishers, p.toPublisher())
 	}
-	ss, err := collect(ctx, tx, subscribing.scan, subscribing.sel()+inGroup+"c.name, x.name", group)
+	ss, err := collect(ctx, tx, subscribing.scan, subscribing.sel()+current+"c.name, x.name", group)
 	if err != nil {
 		return out, err
 	}
@@ -203,7 +210,7 @@ func (c *Catalogue) Statistics(ctx context.Context, group string, now time.Time)
 	    WHERE k.expires_at IS NOT NULL AND ?1 IN ('', g.name) GROUP BY a.id ORDER BY g.name, a.name`, group); err != nil {
 		return out, err
 	}
-	if err := tx.QueryRowContext(ctx, "SELECT coalesce(sum(length), 0) FROM blobs").Scan(&out.HeldBytes); err != nil || group != "" {
+	if err := tx.QueryRowContext(ctx, "SELECT coalesce(sum(length), 0), count(damaged_at) FROM blobs").Scan(&out.HeldBytes, &out.Damaged); err != nil || group != "" {
 		return out, err
 	}
 	if out.Reclaimable, err = reclaimable(ctx, tx, now, unmissed); err != nil {

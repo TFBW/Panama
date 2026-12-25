@@ -68,6 +68,7 @@ func (s *Server) listPending(w http.ResponseWriter, r *http.Request, by model.Ac
 	if err != nil {
 		return err
 	}
+	s.notice(w, r, sub.ChannelRef)
 	var text strings.Builder
 	out := []pendingJSON{} // not null when empty
 	for _, p := range ps {

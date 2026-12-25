@@ -80,6 +80,9 @@ CREATE TABLE channels (
 	max_days         INTEGER,
 	alert_after_days REAL,
 	early_release    INTEGER NOT NULL,
+	stage      TEXT NOT NULL CHECK (stage IN ('active', 'deprecated', 'closed', 'archived')),
+	notice     TEXT NOT NULL,
+	withdrawals INTEGER NOT NULL DEFAULT 0, -- ever
 	created_at INTEGER NOT NULL,
 	created_by TEXT NOT NULL,
 	version    INTEGER NOT NULL DEFAULT 1,
@@ -98,6 +101,7 @@ CREATE TABLE publishers (
 	last_published_at  INTEGER,
 	messages   INTEGER NOT NULL DEFAULT 0, -- ever published
 	bytes      INTEGER NOT NULL DEFAULT 0,
+	ended_at   INTEGER,
 	created_at INTEGER NOT NULL,
 	created_by TEXT NOT NULL,
 	version    INTEGER NOT NULL DEFAULT 1,
@@ -129,6 +133,7 @@ CREATE TABLE subscriptions (
 	missed_at       INTEGER,
 	acknowledgements INTEGER NOT NULL DEFAULT 0,
 	misses           INTEGER NOT NULL DEFAULT 0,
+	ended_at         INTEGER,
 	created_at INTEGER NOT NULL,
 	created_by TEXT NOT NULL,
 	version    INTEGER NOT NULL DEFAULT 1,
@@ -147,8 +152,11 @@ CREATE INDEX subscription_accounts_by_account ON subscription_accounts (account_
 CREATE TABLE blobs (
 	fingerprint TEXT NOT NULL PRIMARY KEY,
 	key         TEXT NOT NULL UNIQUE,
-	length      INTEGER NOT NULL
+	length      INTEGER NOT NULL,
+	checked_at  INTEGER NOT NULL, -- when its content was last known to be right
+	damaged_at  INTEGER
 ) STRICT, WITHOUT ROWID;
+CREATE INDEX blobs_by_check ON blobs (checked_at);
 
 -- An unpublished row keeps its content from being deleted. A published one
 -- does not: it is only there so that a repeated request can be recognised.
@@ -180,11 +188,15 @@ CREATE TABLE messages (
 	description  TEXT NOT NULL,
 	uploaded     INTEGER NOT NULL, -- as in staging
 	published_at INTEGER NOT NULL,
-	needs_content INTEGER NOT NULL DEFAULT 1 -- 0 once its content was given up
+	needs_content INTEGER NOT NULL DEFAULT 1, -- 0 once its content was given up
+	withdrawn_at INTEGER,
+	withdrawn_by TEXT,
+	withdrawn_why TEXT
 ) STRICT;
 CREATE INDEX messages_by_fingerprint ON messages (fingerprint);
 CREATE INDEX messages_by_staging ON messages (staging_id) WHERE staging_id IS NOT NULL;
 CREATE INDEX messages_by_channel ON messages (channel_id, seq);
+CREATE INDEX messages_by_time ON messages (published_at);
 CREATE INDEX messages_with_content ON messages (seq) WHERE needs_content = 1;
 CREATE INDEX messages_to_shred ON messages (channel_id, published_at) WHERE needs_content = 1;
 
@@ -215,7 +227,7 @@ CREATE TABLE work (
 	worker          TEXT NOT NULL,
 	claimed_at      INTEGER NOT NULL,
 	ended_at        INTEGER,
-	outcome         TEXT CHECK (outcome IN ('finished', 'requeued', 'missed')),
+	outcome         TEXT CHECK (outcome IN ('finished', 'requeued', 'missed', 'cancelled')),
 	FOREIGN KEY (subscription_id, message_seq) REFERENCES deliveries,
 	CHECK ((ended_at IS NULL) = (outcome IS NULL))
 ) STRICT;
