@@ -41,7 +41,7 @@ func busy(t *testing.T, s *core.Storage) (queued, waiting []byte) {
 	ch, err := c.GetChannel(ctx, logs)
 	must(err)
 	ch.About = catalogue.About{Title: "Lögs", Purpose: "Two\nlines", Team: "T", Contact: "C"}
-	ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.EarlyRelease, ch.Notice = "CSV", 9, &most, &alert, false, "Moving"
+	ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.Notice = "CSV", 9, &most, &alert, "Moving"
 	must(c.UpdateChannel(ctx, ch, by()))
 	jobs := model.SubscriptionRef{ChannelRef: logs, Subscription: "jobs"}
 	must(c.CreateSubscription(ctx, catalogue.Subscription{SubscriptionRef: jobs, About: ch.About, Depends: "D", Queue: true, Accounts: []model.AccountRef{reader, other}, ReviewBy: mover.At, Created: by()}))
@@ -294,7 +294,7 @@ func TestBadDumps(t *testing.T) {
 			"another format":        func(d *catalogue.ChannelDump) { d.Format = 2 },
 			"nothing":               func(d *catalogue.ChannelDump) { *d = catalogue.ChannelDump{} },
 			"a bad stage":           func(d *catalogue.ChannelDump) { d.Record.Stage = "x" },
-			"no retention":          func(d *catalogue.ChannelDump) { d.Record.MinDays = 0 },
+			"no retention":          func(d *catalogue.ChannelDump) { d.Record.MinDays = -1 },
 			"an unknown account":    func(d *catalogue.ChannelDump) { d.Publishers[0].Accounts[0] = "isp/x" },
 			"an account twice":      func(d *catalogue.ChannelDump) { d.Accounts[1] = d.Accounts[0] },
 			"an account's bad name": func(d *catalogue.ChannelDump) { d.Accounts[0].Account = "isp/../x" },

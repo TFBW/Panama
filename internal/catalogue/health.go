@@ -29,16 +29,13 @@ type Retention struct {
 	MaxDays *int
 
 	// AlertAfterDays is when a file that waits counts as late. Nil means half
-	// of MinDays, which leaves time to do something about it.
+	// of MinDays, which leaves time to do something about it. If that is 0, it
+	// means half of MaxDays, or failing that, the same as by default.
 	AlertAfterDays *float64
-
-	// EarlyRelease lets a file be reclaimed before MinDays, once every
-	// subscription is done with it.
-	EarlyRelease bool
 }
 
 // DefaultRetention is for channels that do not say.
-var DefaultRetention = Retention{MinDays: 14, EarlyRelease: true}
+var DefaultRetention = Retention{MinDays: 14}
 
 // Min is MinDays as a duration.
 func (r Retention) Min() time.Duration { return time.Duration(r.MinDays) * day }
@@ -53,22 +50,34 @@ func (r Retention) Deadline(published time.Time) time.Time {
 
 // AlertAfter is how long a file may wait before it is late.
 func (r Retention) AlertAfter() time.Duration {
-	if r.AlertAfterDays == nil {
+	switch {
+	case r.AlertAfterDays != nil:
+		return time.Duration(*r.AlertAfterDays * float64(day))
+	case r.MinDays > 0:
 		return r.Min() / 2
+	case r.MaxDays != nil:
+		return time.Duration(*r.MaxDays) * day / 2
 	}
-	return time.Duration(*r.AlertAfterDays * float64(day))
+	return DefaultRetention.Min() / 2
 }
 
 func (r Retention) check() error {
-	if r.MinDays < 1 || r.MinDays > MaxRetentionDays {
-		return model.InvalidField("retention.min_days", "files must be kept for at least 1 to %d days", MaxRetentionDays)
+	if r.MinDays < 0 || r.MinDays > MaxRetentionDays {
+		return model.InvalidField("retention.min_days", "min_days must be from 0 to %d", MaxRetentionDays)
 	}
-	if r.MaxDays != nil && (*r.MaxDays < r.MinDays || *r.MaxDays > MaxRetentionDays) {
-		return model.InvalidField("retention.max_days", "max_days must be from min_days, which is %d, to %d", r.MinDays, MaxRetentionDays)
+	if r.MaxDays != nil && (*r.MaxDays < max(r.MinDays, 1) || *r.MaxDays > MaxRetentionDays) {
+		return model.InvalidField("retention.max_days", "max_days must be at least 1, at least min_days, which is %d, and at most %d", r.MinDays, MaxRetentionDays)
+	}
+	// An alert is of no use after a file may have gone.
+	most, what := MaxRetentionDays, "at most"
+	if r.MinDays > 0 {
+		most, what = r.MinDays, "at most min_days, which is"
+	} else if r.MaxDays != nil {
+		most, what = *r.MaxDays, "at most max_days, which is"
 	}
 	// Written so as to refuse NaN as well.
-	if a := r.AlertAfterDays; a != nil && !(*a > 0 && *a <= float64(r.MinDays)) {
-		return model.InvalidField("retention.alert_after_days", "alert_after_days must be more than 0, and at most min_days, which is %d", r.MinDays)
+	if a := r.AlertAfterDays; a != nil && !(*a > 0 && *a <= float64(most)) {
+		return model.InvalidField("retention.alert_after_days", "alert_after_days must be more than 0, and %s %d", what, most)
 	}
 	return nil
 }

@@ -170,7 +170,7 @@ func eventPages(t *testing.T, c catalogue.Catalogue) {
 }
 
 func announce(t *testing.T, c catalogue.Catalogue) {
-	setRetention(t, c, catalogue.Retention{MinDays: 10, EarlyRelease: true})
+	setRetention(t, c, catalogue.Retention{MinDays: 10})
 	hours := 48.0
 	p, err := c.ListPublishers(ctx, logs, catalogue.Page{Limit: 1})
 	want(t, "publisher", err, nil)

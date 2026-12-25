@@ -236,12 +236,12 @@ func (c *Catalogue) IsPublisher(ctx context.Context, a model.AccountRef) (ok boo
 // Channels
 
 const selectChannel = `
-	SELECT g.name, c.name, c.title, c.purpose, c.team, c.contact, c.content, c.min_days, c.max_days, c.alert_after_days, c.early_release, c.stage, c.notice, c.withdrawals, c.created_at, c.created_by, c.version,
+	SELECT g.name, c.name, c.title, c.purpose, c.team, c.contact, c.content, c.min_days, c.max_days, c.alert_after_days, c.stage, c.notice, c.withdrawals, c.created_at, c.created_by, c.version,
 		(SELECT count(*) FROM subscriptions WHERE channel_id = c.id AND ended_at IS NULL)
 	FROM channels c JOIN groups g ON g.id = c.group_id `
 
 func scanChannel(rows *sql.Rows) (c catalogue.Channel, err error) {
-	return c, rows.Scan(&c.Group, &c.Channel, &c.Title, &c.Purpose, &c.Team, &c.Contact, &c.Content, &c.MinDays, &c.MaxDays, &c.AlertAfterDays, &c.EarlyRelease, &c.Stage, &c.Notice, &c.Withdrawals,
+	return c, rows.Scan(&c.Group, &c.Channel, &c.Title, &c.Purpose, &c.Team, &c.Contact, &c.Content, &c.MinDays, &c.MaxDays, &c.AlertAfterDays, &c.Stage, &c.Notice, &c.Withdrawals,
 		milli{&c.Created.At}, &c.Created.By, &c.Version, &c.Readers)
 }
 
@@ -264,9 +264,9 @@ func createChannel(ctx context.Context, tx *sql.Tx, ch catalogue.Channel) error 
 		return err
 	}
 	_, err = insert(ctx, tx, "channel "+ch.String(),
-		`INSERT INTO channels (group_id, name, title, purpose, team, contact, content, min_days, max_days, alert_after_days, early_release, stage, notice, created_at, created_by)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		group, ch.Channel, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.EarlyRelease, ch.Stage, ch.Notice, ch.Created.At.UnixMilli(), ch.Created.By)
+		`INSERT INTO channels (group_id, name, title, purpose, team, contact, content, min_days, max_days, alert_after_days, stage, notice, created_at, created_by)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		group, ch.Channel, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.Stage, ch.Notice, ch.Created.At.UnixMilli(), ch.Created.By)
 	return err
 }
 
@@ -295,8 +295,8 @@ func (c *Catalogue) UpdateChannel(ctx context.Context, ch catalogue.Channel, by 
 		if err != nil {
 			return err
 		}
-		if err := update(ctx, tx, "channel "+ch.String(), "channels", "title = ?, purpose = ?, team = ?, contact = ?, content = ?, min_days = ?, max_days = ?, alert_after_days = ?, early_release = ?, stage = ?, notice = ?",
-			id, ch.Version, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.EarlyRelease, ch.Stage, ch.Notice); err != nil {
+		if err := update(ctx, tx, "channel "+ch.String(), "channels", "title = ?, purpose = ?, team = ?, contact = ?, content = ?, min_days = ?, max_days = ?, alert_after_days = ?, stage = ?, notice = ?",
+			id, ch.Version, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.MinDays, ch.MaxDays, ch.AlertAfterDays, ch.Stage, ch.Notice); err != nil {
 			return err
 		}
 		if err := changed(ctx, tx, &subject{channel: id}, ch.Change(old, by)); err != nil {
@@ -354,7 +354,7 @@ func (k kind) sel() string {
 	own := "x.expected_gap_hours, x.last_published_at, x.messages, x.bytes, x.ended_at, c.stage"
 	if k == subscribing {
 		own = `x.depends, x.queue, x.review_by, x.silenced_until, x.seen_at, x.fetched_at, x.acknowledged_at, x.missed_at, x.acknowledgements, x.misses,
-			c.min_days, c.max_days, c.alert_after_days, c.early_release, x.ended_at`
+			c.min_days, c.max_days, c.alert_after_days, x.ended_at`
 	}
 	return fmt.Sprintf(`SELECT g.name, c.name, x.id, x.name, x.title, x.purpose, x.team, x.contact, x.created_at, x.created_by, x.version, %s
 		FROM %ss x JOIN channels c ON c.id = x.channel_id JOIN groups g ON g.id = c.group_id `, own, k)
@@ -367,7 +367,7 @@ func (k kind) scan(rows *sql.Rows) (r relation, err error) {
 		s := &r.subscription
 		into = append(into, &s.Depends, &s.Queue, milli{&s.ReviewBy}, milli{&s.SilencedUntil}, milli{&s.Activity.Seen}, milli{&s.Activity.Fetched},
 			milli{&s.Activity.Acknowledged}, milli{&s.Activity.Missed}, &s.Activity.Acknowledgements, &s.Activity.Misses,
-			&s.Retention.MinDays, &s.Retention.MaxDays, &s.Retention.AlertAfterDays, &s.Retention.EarlyRelease, milli{&s.Ended})
+			&s.Retention.MinDays, &s.Retention.MaxDays, &s.Retention.AlertAfterDays, milli{&s.Ended})
 	} else {
 		p := &r.publisher
 		into = append(into, &p.ExpectedGapHours, milli{&p.LastPublished}, &p.Messages, &p.Bytes, milli{&p.Ended}, &p.ChannelStage)

@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 21, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 22, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -273,19 +273,20 @@ A channel has two limits. **[Agreed]**
 
 | Limit | Meaning |
 |---|---|
-| `min_days` (default 14) | A **guarantee.** Until then, a file that somebody waits for is not deleted |
+| `min_days` (default 14) | A **guarantee.** Until then, a file is not deleted, even if everybody has collected it. 0 means that there is none |
 | `max_days` (default none) | A **duty.** By then, the file is deleted, whoever still wants it |
 
 **Between the two, a file can be reclaimed.** It stays, and can still be collected, for as long as there is room. It goes only when its space is needed.
 
-- **Space is reclaimed when an upload would leave less free than the floor** (default 10% of the disk). What nobody will miss goes first, from the oldest. Only then come files past their guarantee that somebody has yet to collect, again from the oldest.
+- **Space is reclaimed when an upload would leave less free than the floor** (default 10% of the disk). **[Agreed]** Of the files past their guarantee, the nearest to its deadline goes first, **whether or not somebody is still waiting for it.**
+- Files without a deadline come after all of those: first the ones that nobody is waiting for, from the oldest, and then the rest, from the oldest.
 - **If that would not free enough, nothing is deleted,** and the upload is refused with `507`. No file is lost for nothing.
+- **So the disk must have room for everything that is guaranteed.** With the default, that is 14 days of all that is published. A channel whose files are of no use once collected can have `min_days: 0`, with `max_days` as the longest that a file may wait.
 - **A disk filled up to the floor is normal,** and no cause for alarm. The metrics say how much of it could be reclaimed. It also means that Panama should have a disk or partition of its own.
-- **Once every subscription is done with a file, its guarantee ends early.** A channel can turn that off (`early_release: false`), and then keeps every file for `min_days`. A file published with no subscribers has the full guarantee.
 - In a queue, the guarantee starts again when somebody claims a file, and when it is queued again. **The deadline never does.** At the deadline a claim is ended.
 - Finished work can be queued again for as long as its content lasts.
 - A file still waiting when it is deleted counts as **missed.**
-- The same content may be in several channels, but is stored once. It is reclaimed only when all of them allow it. **A deadline applies to a channel, not to the content:** the file is gone from that channel, but if another has the same file, its content remains on the disk. So does a copy in somebody's staging area.
+- The same content may be in several channels, but is stored once. It is reclaimed only when all of them allow it, and in the order of the latest deadline among them. **A deadline applies to a channel, not to the content:** the file is gone from that channel, but if another has the same file, its content remains on the disk. So does a copy in somebody's staging area.
 - **Deleted means deleted, not overwritten.** On solid-state disks and copying filesystems, overwriting a file does not reliably destroy it. Where that matters, encrypt the disk, or the files (section 8).
 - Deadlines are met to within a second or so while the server runs. If it was stopped, they are dealt with when it starts, unless that was for so long that the clock is in doubt (4.7).
 - Lowering `min_days` deletes nothing by itself. Lowering `max_days` can delete files at once, or within the hour.
@@ -316,7 +317,7 @@ What was published while a clock was wrong keeps the wrong time.
 | **Late** | Something pending is older than the threshold |
 | **Missing data** | A delivery has been missed since the last acknowledgement |
 
-The threshold defaults to half the channel's `min_days`, leaving time for the conversation before data can be lost.
+The threshold defaults to half the channel's `min_days`, leaving time for the conversation before data can be lost. Without a guarantee, it is half of `max_days`, or 7 days if there is none.
 
 Health is worked out whenever somebody asks, so it is never out of date. Only an acknowledgement ends "missing data"; fetching proves nothing. A subscription that is both late and missing data shows the second, and the metrics show both. Silencing holds back alerts, and changes neither the health nor what will be deleted.
 

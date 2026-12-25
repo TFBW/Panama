@@ -56,7 +56,7 @@ func (s *Storage) dumpChannel(ctx context.Context, ref model.ChannelRef, which W
 	if err != nil {
 		return d, err
 	}
-	d.Record = catalogue.DumpedChannel{About: ch.About, Content: ch.Content, MinDays: ch.MinDays, MaxDays: ch.MaxDays, AlertAfterDays: ch.AlertAfterDays, EarlyRelease: ch.EarlyRelease,
+	d.Record = catalogue.DumpedChannel{About: ch.About, Content: ch.Content, MinDays: ch.MinDays, MaxDays: ch.MaxDays, AlertAfterDays: ch.AlertAfterDays,
 		Stage: ch.Stage, Notice: ch.Notice, Withdrawals: ch.Withdrawals, Created: ch.Created}
 	needed := map[model.AccountRef]bool{}
 	names := func(as []model.AccountRef) (out []string) {

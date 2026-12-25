@@ -253,9 +253,9 @@ func TestApplyRetention(t *testing.T) {
 		text string
 		want catalogue.Retention
 	}{
-		{", retention: {min_days: 30, max_days: 60}", catalogue.Retention{MinDays: 30, MaxDays: &sixty, EarlyRelease: true}},
-		{", retention: {alert_after_days: 2, early_release: false}", catalogue.Retention{MinDays: 30, MaxDays: &sixty, AlertAfterDays: &two}},
-		{", retention: {min_days: null, max_days: null, early_release: null}", catalogue.Retention{MinDays: 14, AlertAfterDays: &two, EarlyRelease: true}},
+		{", retention: {min_days: 30, max_days: 60}", catalogue.Retention{MinDays: 30, MaxDays: &sixty}},
+		{", retention: {alert_after_days: 2}", catalogue.Retention{MinDays: 30, MaxDays: &sixty, AlertAfterDays: &two}},
+		{", retention: {min_days: null, max_days: null}", catalogue.Retention{MinDays: 14, AlertAfterDays: &two}},
 		{", retention: null", catalogue.DefaultRetention},
 	} {
 		first := Result{Changed: 1, Unchanged: 1, Unlisted: 1}

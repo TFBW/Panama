@@ -300,6 +300,7 @@ func TestMetrics(t *testing.T) {
 		_, err := f.storage.Catalogue.Checked(ctx, k, time.Now(), false)
 		return err
 	}))
+	f.want("no guarantee", f.patch(admin, "/v1/isp/logs", f.do(admin, "GET", "/v1/isp/logs", nil).Header.Get("ETag"), `{"retention":{"min_days":0}}`), 200, "")
 	server := httptest.NewServer(f.api.MetricsHandler(func(context.Context) (metrics.Server, error) {
 		return metrics.Server{FreeBytes: 42, FloorBytes: 43, Certificates: map[string]time.Time{"transfer": time.Unix(1_800_000_000, 0)}}, nil
 	}))

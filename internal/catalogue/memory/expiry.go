@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"time"
@@ -97,11 +98,10 @@ func (c *Catalogue) Shred(_ context.Context, now time.Time) (out catalogue.Remov
 
 // free reports whether a message's own guarantee is over.
 func (c *Catalogue) free(m *message, now time.Time) bool {
-	ch := c.channels[m.publisher.ChannelRef]
-	return !m.at.Add(ch.Min()).After(now) || ch.EarlyRelease && len(c.deliveries(m)) > 0
+	return !m.at.Add(c.channels[m.publisher.ChannelRef].Min()).After(now)
 }
 
-// unmissed reports whether nobody would miss a message's content.
+// unmissed reports whether it has no guarantee, and nobody would miss it.
 func (c *Catalogue) unmissed(m *message, now time.Time) bool {
 	return c.free(m, now) && !slices.ContainsFunc(c.deliveries(m), (*delivery).owed)
 }
@@ -128,14 +128,47 @@ func (c *Catalogue) giveable(fp model.Fingerprint, kind func(*message) bool) boo
 func (c *Catalogue) Reclaim(_ context.Context, now time.Time, bytes int64) (out catalogue.Removed, ok bool, _ error) {
 	defer c.lock()()
 	now = now.Truncate(time.Millisecond)
+	// First whatever has a deadline, by that; then what nobody would miss, and
+	// then the rest, by age.
+	type candidate struct {
+		fp    model.Fingerprint
+		class int
+		at    time.Time
+		order int
+	}
+	var all []candidate
+	for fp := range c.blobs {
+		if !c.giveable(fp, func(m *message) bool { return c.unguarded(m, now) }) {
+			continue
+		}
+		// It is there until the last message lets go of it.
+		x := candidate{fp: fp}
+		for i, m := range c.messages {
+			if m.fp != fp || m.done {
+				continue
+			}
+			y := candidate{fp, 0, c.channels[m.publisher.ChannelRef].Deadline(m.at), i}
+			if y.at.IsZero() {
+				y.class, y.at = 1, m.at
+			}
+			if y.class > x.class || y.class == x.class && !y.at.Before(x.at) {
+				x = y
+			}
+		}
+		if x.class == 1 && !c.giveable(fp, func(m *message) bool { return c.unmissed(m, now) }) {
+			x.class = 2
+		}
+		all = append(all, x)
+	}
+	slices.SortFunc(all, func(a, b candidate) int {
+		return cmp.Or(cmp.Compare(a.class, b.class), a.at.Compare(b.at), cmp.Compare(a.order, b.order))
+	})
 	var chosen []model.Fingerprint
 	found := int64(0)
-	for _, kind := range []func(*message, time.Time) bool{c.unmissed, c.unguarded} {
-		for _, m := range c.messages {
-			if found < bytes && !m.done && !slices.Contains(chosen, m.fp) && c.giveable(m.fp, func(m *message) bool { return kind(m, now) }) {
-				chosen = append(chosen, m.fp)
-				found += m.fp.Length
-			}
+	for _, x := range all {
+		if found < bytes {
+			chosen = append(chosen, x.fp)
+			found += x.fp.Length
 		}
 	}
 	if found < bytes {

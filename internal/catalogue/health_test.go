@@ -65,6 +65,7 @@ func TestOverdue(t *testing.T) {
 }
 
 func TestLimitsAreChecked(t *testing.T) {
+	five := 5
 	about := About{Purpose: "P", Team: "T"}
 	channel := func(r Retention) error {
 		return Channel{ChannelRef: model.ChannelRef{Group: "g", Channel: "c"}, About: about, Retention: r, Stage: Active}.Check()
@@ -79,13 +80,18 @@ func TestLimitsAreChecked(t *testing.T) {
 	}{
 		"usual":              {channel(DefaultRetention), ""},
 		"longest":            {channel(Retention{MinDays: MaxRetentionDays, AlertAfterDays: ptr(MaxRetentionDays)}), ""},
-		"no days":            {channel(Retention{}), "retention.min_days"},
+		"no days":            {channel(Retention{MinDays: -1}), "retention.min_days"},
 		"too many":           {channel(Retention{MinDays: MaxRetentionDays + 1}), "retention.min_days"},
 		"both":               {channel(Retention{MinDays: 5, MaxDays: days(5)}), ""},
 		"backwards":          {channel(Retention{MinDays: 5, MaxDays: days(4)}), "retention.max_days"},
 		"too long":           {channel(Retention{MinDays: 5, MaxDays: days(MaxRetentionDays + 1)}), "retention.max_days"},
 		"no alert":           {channel(Retention{MinDays: 1, AlertAfterDays: ptr(0)}), "retention.alert_after_days"},
 		"alert after losses": {channel(Retention{MinDays: 1, AlertAfterDays: ptr(1.1)}), "retention.alert_after_days"},
+		"no guarantee":       {channel(Retention{}), ""},
+		"gone at once":       {channel(Retention{MaxDays: new(int)}), "retention.max_days"},
+		"only a limit":       {channel(Retention{MaxDays: &five, AlertAfterDays: ptr(5)}), ""},
+		"alert after limit":  {channel(Retention{MaxDays: &five, AlertAfterDays: ptr(5.1)}), "retention.alert_after_days"},
+		"alert whenever":     {channel(Retention{AlertAfterDays: ptr(100.0)}), ""},
 		"not a number":       {channel(Retention{MinDays: 1, AlertAfterDays: ptr(math.NaN())}), "retention.alert_after_days"},
 		"gap":                {publisher(25), ""},
 		"no gap":             {publisher(0), "expected_gap_hours"},
@@ -137,9 +143,8 @@ func TestChangeOfRetention(t *testing.T) {
 	one := 1.0
 	old := Channel{Retention: DefaultRetention}
 	for want, r := range map[string]Retention{
-		`Changed by x: minimum days was "14".`:      {MinDays: 15, EarlyRelease: true},
-		`Changed by x: alert after days was empty.`: {MinDays: 14, AlertAfterDays: &one, EarlyRelease: true},
-		`Changed by x: early release was "true".`:   {MinDays: 14},
+		`Changed by x: minimum days was "14".`:      {MinDays: 15},
+		`Changed by x: alert after days was empty.`: {MinDays: 14, AlertAfterDays: &one},
 	} {
 		if x := (Channel{Retention: r}).Change(old, Created{By: "x"}); x == nil || x.Note.Text != want {
 			t.Errorf("%+v: %+v, want %q", r, x, want)

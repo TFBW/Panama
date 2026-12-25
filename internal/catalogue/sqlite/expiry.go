@@ -1,10 +1,12 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/TFBW/Panama/internal/catalogue"
@@ -110,16 +112,17 @@ type held struct {
 	message     int64
 	fingerprint string
 	length      int64
+	published   int64
 }
 
 func scanHeld(rows *sql.Rows) (h held, err error) {
-	return h, rows.Scan(&h.message, &h.fingerprint, &h.length)
+	return h, rows.Scan(&h.message, &h.fingerprint, &h.length, &h.published)
 }
 
 func (c *Catalogue) Shred(ctx context.Context, now time.Time) (out catalogue.Removed, next time.Time, err error) {
 	err = c.change(ctx, func(tx *sql.Tx) error {
 		due, err := collect(ctx, tx, scanHeld, `
-			SELECT m.seq, m.fingerprint, m.length FROM channels c JOIN messages m ON m.channel_id = c.id AND m.needs_content = 1
+			SELECT m.seq, m.fingerprint, m.length, m.published_at FROM channels c JOIN messages m ON m.channel_id = c.id AND m.needs_content = 1
 			WHERE c.max_days IS NOT NULL AND m.published_at <= ? - c.max_days * ? ORDER BY m.seq`, now.UnixMilli(), dayMilli)
 		if err != nil {
 			return err
@@ -148,14 +151,14 @@ func (c *Catalogue) Shred(ctx context.Context, now time.Time) (out catalogue.Rem
 // These are conditions on a row of messages called m, and its channel c. The
 // parameters are the time, and the length of a day.
 const (
-	// unmissed is true if nobody would miss the message's content.
+	// unmissed is true if it has no guarantee, and nobody would miss it.
 	unmissed = `(
-		(m.published_at <= ?1 - c.min_days * ?2 OR c.early_release AND EXISTS (SELECT 1 FROM deliveries WHERE message_seq = m.seq))
+		m.published_at <= ?1 - c.min_days * ?2
 		AND NOT EXISTS (SELECT 1 FROM deliveries WHERE message_seq = m.seq AND settled_at IS NULL))`
 
 	// unguarded is true if it has no guarantee, whoever would miss it.
 	unguarded = `(
-		(m.published_at <= ?1 - c.min_days * ?2 OR c.early_release AND EXISTS (SELECT 1 FROM deliveries WHERE message_seq = m.seq))
+		m.published_at <= ?1 - c.min_days * ?2
 		AND NOT EXISTS (
 			SELECT 1 FROM deliveries d WHERE d.message_seq = m.seq AND d.settled_at IS NULL AND ?1 - c.min_days * ?2 < coalesce(
 				(SELECT claimed_at FROM work w WHERE w.subscription_id = d.subscription_id AND w.message_seq = d.message_seq AND w.ended_at IS NULL),
@@ -179,20 +182,92 @@ func reclaimable(ctx context.Context, q querier, now time.Time, condition string
 	return n, err
 }
 
+// last is true of the message that lets go of its content last, among all that
+// have the same: the one whose deadline is the latest.
+const last = `NOT EXISTS (
+	SELECT 1 FROM messages o JOIN channels oc ON oc.id = o.channel_id
+	WHERE o.fingerprint = m.fingerprint AND o.needs_content = 1 AND o.seq <> m.seq
+	AND (oc.max_days IS NULL, o.published_at + coalesce(oc.max_days, 0) * ?2, o.seq) > (c.max_days IS NULL, m.published_at + coalesce(c.max_days, 0) * ?2, m.seq))`
+
+// A lane is the messages of one channel that can be given up, in the order of
+// their deadlines, which is that in which they were published.
+type lane struct {
+	channel  int64
+	lifetime int64 // max_days in milliseconds, or 0 if there is none
+	ready    []held
+	at, seq  int64 // of the first that is ready; or if there is none, all others come after this
+	ended    bool  // there are no more to read
+}
+
+// key is where a lane stands among the others.
+func (l *lane) compare(o *lane) int {
+	return cmp.Or(cmp.Compare(l.at+l.lifetime, o.at+o.lifetime), cmp.Compare(l.seq, o.seq))
+}
+
+// byDeadline passes content that can be given up to more, from the nearest
+// deadline on, until more returns false. It takes either only channels that have
+// a max_days, or only those that have none, and there goes by age.
+//
+// It reads a little of each channel at a time, because there can be a great many
+// messages, and usually the first few are enough.
+func byDeadline(ctx context.Context, tx *sql.Tx, now time.Time, deadlines bool, condition string, more func(held) bool) error {
+	const few = 100
+	lanes, err := collect(ctx, tx, func(rows *sql.Rows) (*lane, error) {
+		l := &lane{seq: -1}
+		return l, rows.Scan(&l.channel, &l.lifetime, &l.at)
+	}, `SELECT id, lifetime, first FROM (
+			SELECT id, min_days, coalesce(max_days, 0) * ?2 AS lifetime,
+				(SELECT min(published_at) FROM messages WHERE channel_id = c.id AND needs_content = 1) AS first
+			FROM channels c WHERE (max_days IS NOT NULL) = ?3)
+		WHERE first <= ?1 - min_days * ?2`, now.UnixMilli(), dayMilli, deadlines)
+	if err != nil {
+		return err
+	}
+	for len(lanes) > 0 {
+		l := slices.MinFunc(lanes, (*lane).compare)
+		if len(l.ready) == 0 && !l.ended {
+			l.ready, err = collect(ctx, tx, scanHeld, "SELECT m.seq, m.fingerprint, m.length, m.published_at "+giveable(condition)+" AND "+last+`
+				AND m.channel_id = ?3 AND m.published_at <= ?1 - c.min_days * ?2 AND (m.published_at, m.seq) > (?4, ?5)
+				ORDER BY m.published_at, m.seq LIMIT ?6`, now.UnixMilli(), dayMilli, l.channel, l.at, l.seq, few)
+			if err != nil {
+				return err
+			}
+			l.ended = len(l.ready) < few
+		} else if len(l.ready) > 0 {
+			if !more(l.ready[0]) {
+				return nil
+			}
+			l.ready = l.ready[1:]
+		}
+		if len(l.ready) > 0 {
+			l.at, l.seq = l.ready[0].published, l.ready[0].message
+		} else if l.ended {
+			lanes = slices.DeleteFunc(lanes, func(o *lane) bool { return o == l })
+		}
+	}
+	return nil
+}
+
 func (c *Catalogue) Reclaim(ctx context.Context, now time.Time, bytes int64) (out catalogue.Removed, ok bool, err error) {
 	err = c.change(ctx, func(tx *sql.Tx) error {
 		var chosen []string
 		seen := map[string]bool{}
 		found := int64(0)
-		for _, condition := range []string{unmissed, unguarded} {
-			err := choose(ctx, tx, "SELECT m.seq, m.fingerprint, m.length "+giveable(condition)+" ORDER BY m.seq", func(h held) bool {
-				if found < bytes && !seen[h.fingerprint] {
+		for _, x := range []struct {
+			deadlines bool
+			condition string
+		}{{true, unguarded}, {false, unmissed}, {false, unguarded}} {
+			if found >= bytes {
+				break
+			}
+			err := byDeadline(ctx, tx, now, x.deadlines, x.condition, func(h held) bool {
+				if !seen[h.fingerprint] {
 					seen[h.fingerprint] = true
 					chosen = append(chosen, h.fingerprint)
 					found += h.length
 				}
 				return found < bytes
-			}, now.UnixMilli(), dayMilli)
+			})
 			if err != nil {
 				return err
 			}
@@ -224,25 +299,6 @@ func (c *Catalogue) Reclaim(ctx context.Context, now time.Time, bytes int64) (ou
 		return catalogue.Removed{}, false, err
 	}
 	return out, ok, nil
-}
-
-// choose passes rows to more until it returns false.
-func choose(ctx context.Context, tx *sql.Tx, query string, more func(held) bool, args ...any) error {
-	rows, err := tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		h, err := scanHeld(rows)
-		if err != nil {
-			return err
-		}
-		if !more(h) {
-			break
-		}
-	}
-	return errors.Join(rows.Err(), rows.Close())
 }
 
 func (c *Catalogue) TakeGarbage(ctx context.Context, limit int) (keys []content.Key, err error) {

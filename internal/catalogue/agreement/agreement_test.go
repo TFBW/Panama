@@ -247,9 +247,9 @@ func (w *world) step() (string, func(*side) string) {
 		p := pick(w, w.pubs)
 		return "end publisher", func(s *side) string { return failure(s.EndPublisher(ctx, p, w.note())) }
 	default:
-		r := catalogue.Retention{MinDays: 1 + w.IntN(6), EarlyRelease: w.IntN(2) == 0}
+		r := catalogue.Retention{MinDays: w.IntN(7)}
 		if w.IntN(2) == 0 {
-			most := r.MinDays + w.IntN(8)
+			most := max(r.MinDays, 1) + w.IntN(8)
 			r.MaxDays = &most
 		}
 		stage := catalogue.Active
@@ -337,7 +337,7 @@ func run(t *testing.T, seed uint64, steps int) {
 		}
 		errs = append(errs, s.MakeAdministrator(ctx, w.accounts[0], made))
 		for _, ch := range w.channels {
-			errs = append(errs, s.CreateChannel(ctx, catalogue.Channel{ChannelRef: ch, About: about, Retention: catalogue.Retention{MinDays: 2, EarlyRelease: true}, Created: made}))
+			errs = append(errs, s.CreateChannel(ctx, catalogue.Channel{ChannelRef: ch, About: about, Retention: catalogue.Retention{MinDays: 2}, Created: made}))
 		}
 		for i, p := range w.pubs {
 			errs = append(errs, s.CreatePublisher(ctx, catalogue.Publisher{PublisherRef: p, About: about, ExpectedGapHours: &gap, Accounts: []model.AccountRef{w.accounts[i%2]}, Created: made}))

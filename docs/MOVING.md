@@ -73,7 +73,7 @@ If this is interrupted, run it again: it copies only what is still missing. A fi
 
 **6. Open it on the new server,** with `stage: active` and `notice: ""`. The copy is closed until then, because the original was.
 
-**7. Archive it on the old server,** with `stage: archived` and a notice that gives the new address. From then on, everyone who tries the old one is told where to go. **This deletes what the old server still held for the channel,** so do it only once step 5 reports no failures.
+**7. Archive it on the old server,** with `stage: archived` and a notice that gives the new address. From then on, everyone who tries the old one is told where to go. **This takes everything off the subscribers' lists there,** so do it only once step 5 reports no failures. The files themselves stay on the old server's disk until `min_days` is over and their space is needed; to let go of them sooner, set `min_days: 0`.
 
 If something goes wrong before step 7, open the channel on the old server again. Nothing there has changed.
 

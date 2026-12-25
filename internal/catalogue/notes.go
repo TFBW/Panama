@@ -185,7 +185,6 @@ func (c Channel) Change(old Channel, by Created) *Change {
 	d.add("alert after days", number(old.Retention.AlertAfterDays), number(c.Retention.AlertAfterDays))
 	d.add("stage", string(old.Stage), string(c.Stage))
 	d.add("notice", old.Notice, c.Notice)
-	d.add("early release", strconv.FormatBool(old.Retention.EarlyRelease), strconv.FormatBool(c.Retention.EarlyRelease))
 	return d.by("channel", c.Group, c.String(), by)
 }
 

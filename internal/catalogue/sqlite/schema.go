@@ -8,7 +8,7 @@ package sqlite
 // of misunderstood.
 //
 // Times are in milliseconds since 1970, UTC.
-const baseline = 7
+const baseline = 8
 
 var migrations = []string{`
 CREATE TABLE groups (
@@ -79,7 +79,6 @@ CREATE TABLE channels (
 	min_days         INTEGER NOT NULL,
 	max_days         INTEGER,
 	alert_after_days REAL,
-	early_release    INTEGER NOT NULL,
 	stage      TEXT NOT NULL CHECK (stage IN ('active', 'deprecated', 'closed', 'archived')),
 	notice     TEXT NOT NULL,
 	withdrawals INTEGER NOT NULL DEFAULT 0, -- ever

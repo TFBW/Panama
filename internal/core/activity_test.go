@@ -235,7 +235,10 @@ func TestMakingRoom(t *testing.T) {
 		if err := s.Acknowledge(ctx, reader, archive(logs), m1, fp1); err != nil {
 			t.Fatal(err)
 		}
-		refused("too large for what everybody has", 301)
+		refused("while all of it is safe, though one has been collected", 1)
+
+		now = now.Add(14 * 24 * time.Hour)
+		wantTidied(t, s, core.Tidied{}) // which leaves everything, because nobody needs the room
 		send(300)
 		if len(made) != 1 || len(made[0].Files) != 1 || made[0].Bytes != 300 || len(made[0].Missed) != 0 {
 			t.Errorf("made room with %+v", made)
@@ -243,9 +246,8 @@ func TestMakingRoom(t *testing.T) {
 		if n := countFiles(t, s); n != 3 {
 			t.Errorf("%d files are left, want 3", n)
 		}
+		refused("larger than what can go", 601)
 
-		now = now.Add(14 * 24 * time.Hour)
-		wantTidied(t, s, core.Tidied{}) // which leaves everything, because nobody needs the room
 		disk.other = 100
 		wantTidied(t, s, core.Tidied{}) // even so
 		send(200)

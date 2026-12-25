@@ -212,10 +212,9 @@ func (a *applier) verb(did string) string {
 
 // defaults are those that are not simply empty.
 var defaults = map[string]any{
-	"min_days":      catalogue.DefaultRetention.MinDays,
-	"early_release": catalogue.DefaultRetention.EarlyRelease,
-	"stage":         string(catalogue.Active),
-	"retention":     map[string]any{"min_days": nil, "max_days": nil, "alert_after_days": nil, "early_release": nil},
+	"min_days":  catalogue.DefaultRetention.MinDays,
+	"stage":     string(catalogue.Active),
+	"retention": map[string]any{"min_days": nil, "max_days": nil, "alert_after_days": nil},
 }
 
 // equal compares a field's value on the server with that in the file. Of a

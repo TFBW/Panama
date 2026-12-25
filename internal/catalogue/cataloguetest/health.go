@@ -82,10 +82,10 @@ func publishAt(t *testing.T, c catalogue.Catalogue, ch model.ChannelRef, at time
 // Files that somebody waits for are safe until their minimum retention is over.
 // After that they stay until space is needed.
 func minimumRetention(t *testing.T, c catalogue.Catalogue) {
-	setRetention(t, c, catalogue.Retention{MinDays: 10, EarlyRelease: true})
+	setRetention(t, c, catalogue.Retention{MinDays: 10})
 	fp1, k1, m1 := publishAt(t, c, logs, now)
 	_, k2, m2 := publishAt(t, c, logs, now.Add(day))
-	_, _, other := publishAt(t, c, usage, now) // which is safe for longer
+	_, k3, other := publishAt(t, c, usage, now) // which is safe for longer
 	want(t, "one is collected", c.Acknowledge(ctx, site2, logsArchive, m1, fp1, now), nil)
 
 	limit := now.Add(10 * day)
@@ -122,7 +122,7 @@ func minimumRetention(t *testing.T, c catalogue.Catalogue) {
 	want(t, "fetch again what is gone", err, model.ErrSettled)
 	want(t, "acknowledge it again", c.Acknowledge(ctx, site2, logsArchive, m1, fp1, limit), nil)
 
-	reclaim(t, c, now.Add(1000*day), 100, missed{logsBilling: 1, logsArchive: 1}, k2)
+	reclaim(t, c, now.Add(1000*day), 101, missed{logsBilling: 1, logsArchive: 1, usageLoad: 1}, k2, k3)
 
 	// The same content published again is a new message, and must be sent again.
 	if held, err := c.StageHeld(ctx, stageRequest(site1, fp1, ""), catalogue.ShortcutServer); held || err != nil {
@@ -130,9 +130,10 @@ func minimumRetention(t *testing.T, c catalogue.Catalogue) {
 	}
 }
 
-// What nobody will miss goes first, however new, and then the oldest.
+// Without deadlines, what nobody will miss goes first, however new, and then the
+// oldest.
 func reclaimingOrder(t *testing.T, c catalogue.Catalogue) {
-	setRetention(t, c, catalogue.Retention{MinDays: 10, EarlyRelease: true})
+	setRetention(t, c, catalogue.Retention{MinDays: 10})
 	done := func(m string, fp model.Fingerprint) {
 		t.Helper()
 		want(t, "acknowledge", c.Acknowledge(ctx, site2, logsArchive, m, fp, now), nil)
@@ -141,12 +142,12 @@ func reclaimingOrder(t *testing.T, c catalogue.Catalogue) {
 	_, k1, _ := publishAt(t, c, logs, now)
 	_, k2, _ := publishAt(t, c, logs, now)
 	fp3, k3, m3 := publishAt(t, c, logs, now.Add(day))
-	fp4, k4, m4 := publishAt(t, c, logs, now.Add(11*day))
-	_, _, m5 := publishAt(t, c, logs, now.Add(11*day))
+	fp4, k4, m4 := publishAt(t, c, logs, now.Add(2*day))
+	_, _, m5 := publishAt(t, c, logs, now.Add(3*day))
 	done(m3, fp3)
 	done(m4, fp4)
 
-	at := now.Add(11 * day)
+	at := now.Add(12 * day)
 	stats, err := c.Statistics(ctx, "", at)
 	want(t, "statistics", err, nil)
 	if stats.HeldBytes != 500 || stats.Reclaimable != 200 || stats.ReclaimableAtLoss != 200 {
@@ -159,9 +160,101 @@ func reclaimingOrder(t *testing.T, c catalogue.Catalogue) {
 	wantPending(t, c, logsArchive, m5)
 }
 
+// Whatever is nearest to its deadline goes first, as long as its guarantee is
+// over, and before anything that has no deadline.
+func reclaimingByDeadline(t *testing.T, c catalogue.Catalogue) {
+	set := func(ref model.ChannelRef, least, most int) {
+		t.Helper()
+		ch, err := c.GetChannel(ctx, ref)
+		want(t, "get channel", err, nil)
+		if ch.Retention = (catalogue.Retention{MinDays: least}); most > 0 {
+			ch.MaxDays = &most
+		}
+		want(t, "set retention", c.UpdateChannel(ctx, ch, by), nil)
+	}
+	set(logs, 0, 40)
+	set(usage, 5, 20)
+	collected, k1, m := publishAt(t, c, logs, now)     // deadline on day 40
+	_, k2, _ := publishAt(t, c, logs, now.Add(day))    // 41
+	_, k3, _ := publishAt(t, c, usage, now.Add(2*day)) // 22
+	_, k4, _ := publishAt(t, c, usage, now.Add(6*day)) // 26, but guaranteed until day 11
+	_, k5, _ := publishAt(t, c, usage, now.Add(7*day)) // 27, but guaranteed until day 12
+	both := file()                                     // 41 and 21, so what counts is 41
+	k6 := stage(t, c, site1, both, "")
+	r := request(site1, both, logs, usage)
+	r.At = now.Add(day)
+	publish(t, c, r)
+	want(t, "acknowledge", c.Acknowledge(ctx, site2, logsArchive, m, collected, now), nil)
+	want(t, "acknowledge", c.Acknowledge(ctx, loader, logsBilling, m, collected, now), nil)
+
+	at := now.Add(10 * day)
+	// Whoever is still owed one makes no difference.
+	reclaim(t, c, at, 1, missed{usageLoad: 1}, k3)
+	reclaim(t, c, at, 1, nil, k1)
+	reclaim(t, c, at, 101, missed{logsArchive: 2, logsBilling: 2, usageLoad: 1}, k2, k6)
+	cannotReclaim(t, c, at, 1)
+	fp, k7, m := publishAt(t, c, logs, now.Add(8*day)) // 48
+	want(t, "acknowledge", c.Acknowledge(ctx, site2, logsArchive, m, fp, at), nil)
+	want(t, "acknowledge", c.Acknowledge(ctx, loader, logsBilling, m, fp, at), nil)
+	reclaim(t, c, now.Add(11*day), 1, missed{usageLoad: 1}, k4)
+
+	// Without a deadline it is last, though nobody will miss it.
+	set(logs, 0, 0)
+	reclaim(t, c, now.Add(12*day), 1, missed{usageLoad: 1}, k5)
+	reclaim(t, c, now.Add(12*day), 1, nil, k7)
+
+	// The same goes for what has a deadline in one channel only.
+	for _, first := range []model.ChannelRef{usage, logs} {
+		fp := file()
+		k := stage(t, c, site1, fp, "")
+		publish(t, c, request(site1, fp, logs, usage))
+		_, k8, _ := publishAt(t, c, usage, now.Add(day))
+		reclaim(t, c, now.Add(12*day), 1, missed{usageLoad: 1}, k8)
+		reclaim(t, c, now.Add(12*day), 1, missed{logsArchive: 1, logsBilling: 1, usageLoad: 1}, k)
+
+		// Of those with the same deadline, the first to be published goes first.
+		set(logs, 0, 20)
+		second := usage
+		if first == usage {
+			second = logs
+		}
+		_, k9, _ := publishAt(t, c, first, now)
+		_, k10, _ := publishAt(t, c, second, now)
+		for i, k := range []content.Key{k9, k10} {
+			lost := missed{usageLoad: 1}
+			if (first == logs) == (i == 0) {
+				lost = missed{logsArchive: 1, logsBilling: 1}
+			}
+			reclaim(t, c, now.Add(12*day), 1, lost, k)
+		}
+		set(logs, 0, 0)
+	}
+}
+
+// There may be far more in a channel than is read at a time, with nothing to
+// give up among the first.
+func reclaimingMany(t *testing.T, c catalogue.Catalogue) {
+	most := 30
+	setRetention(t, c, catalogue.Retention{MinDays: 1, MaxDays: &most})
+	var ks []content.Key
+	for i := range 250 {
+		// Some are published at the same moment.
+		fp, k, _ := publishAt(t, c, logs, now.Add(time.Duration(i/7)*time.Minute))
+		if ks = append(ks, k); i%3 == 0 {
+			stage(t, c, site2, fp, "") // so that it must stay
+			ks = ks[:len(ks)-1]
+		}
+	}
+	at := now.Add(2 * day)
+	cannotReclaim(t, c, at, int64(100*len(ks)+1))
+	reclaim(t, c, at, 100, missed{logsArchive: 1, logsBilling: 1}, ks[0])
+	reclaim(t, c, at, 14900, missed{logsArchive: 149, logsBilling: 149}, ks[1:150]...)
+	reclaim(t, c, at, 1, missed{logsArchive: 1, logsBilling: 1}, ks[150])
+}
+
 // A file in several places goes only when all of them allow it.
 func reclaimingShared(t *testing.T, c catalogue.Catalogue) {
-	setRetention(t, c, catalogue.Retention{MinDays: 10, EarlyRelease: true})
+	setRetention(t, c, catalogue.Retention{MinDays: 10})
 	fp := file()
 	k := stage(t, c, site1, fp, "")
 	publish(t, c, request(site1, fp, logs, usage)) // usage has 14 days
@@ -212,7 +305,7 @@ func deadlines(t *testing.T, c catalogue.Catalogue) {
 
 func retentionOfWork(t *testing.T, c catalogue.Catalogue) {
 	makeQueue(t, c)
-	setRetention(t, c, catalogue.Retention{MinDays: 10, EarlyRelease: true})
+	setRetention(t, c, catalogue.Retention{MinDays: 10})
 	fp, k, m := publishAt(t, c, logs, now)
 	for _, s := range []struct {
 		by  model.AccountRef
@@ -259,33 +352,53 @@ func retentionOfWork(t *testing.T, c catalogue.Catalogue) {
 	want(t, "requeue", c.Requeue(ctx, loader, jobs, m, now.Add(time.Hour)), nil)
 	cannotReclaim(t, c, now.Add(2*day), 1)
 	want(t, "finish", c.FinishWork(ctx, loader, claimAt(now.Add(2*day)).Item, nil, now.Add(2*day)), nil)
-	reclaim(t, c, now.Add(2*day), 1, nil, k)
-	want(t, "requeue what is gone", c.Requeue(ctx, loader, jobs, m, now.Add(3*day)), model.ErrSettled)
+	cannotReclaim(t, c, now.Add(10*day-time.Millisecond), 1)
+	reclaim(t, c, now.Add(10*day), 1, nil, k)
+	want(t, "requeue what is gone", c.Requeue(ctx, loader, jobs, m, now.Add(11*day)), model.ErrSettled)
 }
 
-func earlyRelease(t *testing.T, c catalogue.Catalogue) {
-	collect := func(fp model.Fingerprint, m string) {
-		t.Helper()
-		want(t, "acknowledge", c.Acknowledge(ctx, site2, logsArchive, m, fp, now), nil)
-		cannotReclaim(t, c, now, 1) // the other still wants it
-		want(t, "acknowledge", c.Acknowledge(ctx, loader, logsBilling, m, fp, now), nil)
-	}
-	fp, k, m := publishAt(t, c, logs, now)
-	collect(fp, m)
-	reclaim(t, c, now, 1, nil, k)
-
+// The guarantee holds whoever has collected a file, or if there is nobody to.
+func guarantee(t *testing.T, c catalogue.Catalogue) {
 	setRetention(t, c, catalogue.Retention{MinDays: 10})
-	fp, k, m = publishAt(t, c, logs, now)
-	collect(fp, m)
+	fp, k, m := publishAt(t, c, logs, now)
+	want(t, "acknowledge", c.Acknowledge(ctx, site2, logsArchive, m, fp, now), nil)
+	want(t, "acknowledge", c.Acknowledge(ctx, loader, logsBilling, m, fp, now), nil)
 	cannotReclaim(t, c, now.Add(10*day-time.Millisecond), 1)
 	reclaim(t, c, now.Add(10*day), 1, nil, k)
 
-	// With nobody to collect it, it is kept for the whole time.
 	want(t, "publisher", c.CreatePublisher(ctx, catalogue.Publisher{PublisherRef: model.PublisherRef{ChannelRef: quiet, Publisher: "p"}, About: why,
 		Accounts: []model.AccountRef{site1}, Created: by}), nil)
 	_, k, _ = publishAt(t, c, quiet, now)
 	cannotReclaim(t, c, now.Add(14*day-time.Millisecond), 1)
 	reclaim(t, c, now.Add(14*day), 1, nil, k)
+}
+
+// With no minimum, a file can go at once, but only if its space is needed.
+func noMinimum(t *testing.T, c catalogue.Catalogue) {
+	setRetention(t, c, catalogue.Retention{})
+	_, _, m := publishAt(t, c, logs, now)
+	shred(t, c, now.Add(1000*day), nil, time.Time{})
+	wantPending(t, c, logsArchive, m)
+	s := get(t, c, logsArchive)
+	if s.Health(now.Add(7*day)) != catalogue.Current || s.Health(now.Add(7*day+time.Second)) != catalogue.Late || !s.FirstLoss().Equal(now) {
+		t.Errorf("it is late after %s, and its first loss at %s", s.Retention.AlertAfter(), s.FirstLoss())
+	}
+	five := 5
+	setRetention(t, c, catalogue.Retention{MaxDays: &five})
+	s = get(t, c, logsArchive)
+	if s.Health(now.Add(60*time.Hour)) != catalogue.Current || s.Health(now.Add(60*time.Hour+time.Second)) != catalogue.Late {
+		t.Errorf("it is late after %s", s.Retention.AlertAfter())
+	}
+	_, k, _ := publishAt(t, c, logs, now)
+	reclaim(t, c, now, 101, missed{logsArchive: 2, logsBilling: 2}, k, held(t, c, m))
+}
+
+// held returns the key of a message's content.
+func held(t *testing.T, c catalogue.Catalogue, message string) content.Key {
+	t.Helper()
+	m, err := c.GetMessage(ctx, logs, message)
+	want(t, "get message", err, nil)
+	return m.Content
 }
 
 func activity(t *testing.T, c catalogue.Catalogue) {

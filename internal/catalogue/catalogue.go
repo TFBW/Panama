@@ -814,15 +814,18 @@ type Catalogue interface {
 	// of bytes. If there are not enough to do so, it does nothing, and returns
 	// false.
 	//
-	// First to go are those that nobody will miss, from the oldest: whose
-	// minimum retention is over, or that every subscription has settled if the
-	// channel allows early release. After them come those that somebody is
-	// still owed, once their minimum retention is over, again from the oldest.
-	// For a delivery in a queue, that starts again when it is claimed, and when
-	// it is queued again.
+	// Nothing goes before its minimum retention is over, even if everybody has
+	// collected it. For a delivery in a queue, that starts again when it is
+	// claimed, and when it is queued again.
+	//
+	// Beyond that, first to go is whatever is nearest to its deadline, whether
+	// or not somebody is still owed it. After those come the ones without a
+	// deadline, from the oldest: first those that nobody will miss, and then
+	// the rest.
 	//
 	// Content goes only if everything that needs it can be given up. That
-	// includes messages in other channels, and staging areas.
+	// includes messages in other channels, and staging areas. Its deadline is
+	// the latest among them.
 	Reclaim(ctx context.Context, now time.Time, bytes int64) (Removed, bool, error)
 
 	// TakeGarbage forgets up to limit files that no message or staging area

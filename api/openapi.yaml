@@ -1,8 +1,8 @@
-# Panama API description, draft 14. See docs/SPEC.md for behaviour.
+# Panama API description, draft 15. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.14
+  version: 1.0.0-draft.15
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -3593,14 +3593,14 @@ components:
           - Australia/Sydney
     Retention:
       type: object
-      description: Between `min_days` and `max_days`, a file stays for as long as there is room, and is deleted
-        when its space is needed.
+      description: Between `min_days` and `max_days`, a file stays for as long as there is room. When space is needed,
+        the file nearest to its `max_days` goes first.
       properties:
         min_days:
           type: integer
-          description: How long a file is safe while somebody waits for it. In a queue, that starts again when it
-            is claimed or queued again.
-          minimum: 1
+          description: How long a file is safe, even once everybody has collected it. 0 means not at all. In a queue,
+            this starts again when it is claimed or queued again.
+          minimum: 0
           maximum: 3650
           default: 14
         max_days:
@@ -3618,16 +3618,12 @@ components:
           description: 'Public channels only: keep this many of the newest'
           minimum: 1
           x-panama-planned: true
-        early_release:
-          type: boolean
-          description: Once every subscription is done with a file, it is no longer protected by `min_days`. If
-            this is false, or there are no subscriptions, it is.
-          default: true
         alert_after_days:
           type:
           - number
           - 'null'
-          description: When a file that waits counts as late. Null means half of `min_days`. At most `min_days`.
+          description: When a file that waits counts as late. At most `min_days`, or if that is 0, `max_days`. Null
+            means half of that, or 7 days if there is neither.
     ChannelInput:
       type: object
       required:

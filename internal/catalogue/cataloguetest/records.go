@@ -46,9 +46,9 @@ var (
 	fullGroup   = catalogue.Group{Name: "g", Title: "T", Team: "Tm", Contact: "C", Created: by, Version: 1}
 	fullAccount = catalogue.Account{AccountRef: model.AccountRef{Group: "g", Account: "a"}, Title: "T", Kind: catalogue.Person, Team: "Tm", Contact: "C",
 		StagingQuota: &quota, Created: by, Version: 1}
-	fullChannel      = catalogue.Channel{Retention: catalogue.Retention{MinDays: 30, MaxDays: &ninety, AlertAfterDays: &quarter, EarlyRelease: true}, ChannelRef: inG, About: about, Content: "CSV", Stage: catalogue.Deprecated, Notice: "Use g/d", Created: by, Version: 1}
+	fullChannel      = catalogue.Channel{Retention: catalogue.Retention{MinDays: 30, MaxDays: &ninety, AlertAfterDays: &quarter}, ChannelRef: inG, About: about, Content: "CSV", Stage: catalogue.Deprecated, Notice: "Use g/d", Created: by, Version: 1}
 	fullPublisher    = catalogue.Publisher{PublisherRef: model.PublisherRef{ChannelRef: inG, Publisher: "p"}, About: about, ExpectedGapHours: &gap, Accounts: []model.AccountRef{loader, site1}, ChannelStage: catalogue.Deprecated, Created: by, Version: 1}
-	fullSubscription = catalogue.Subscription{SubscriptionRef: model.SubscriptionRef{ChannelRef: inG, Subscription: "s"}, About: about, Depends: "invoices", ReviewBy: review, Retention: catalogue.Retention{MinDays: 30, MaxDays: &ninety, AlertAfterDays: &quarter, EarlyRelease: true},
+	fullSubscription = catalogue.Subscription{SubscriptionRef: model.SubscriptionRef{ChannelRef: inG, Subscription: "s"}, About: about, Depends: "invoices", ReviewBy: review, Retention: catalogue.Retention{MinDays: 30, MaxDays: &ninety, AlertAfterDays: &quarter},
 		Accounts: []model.AccountRef{loader, site1}, Created: by, Version: 1}
 )
 

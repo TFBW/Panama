@@ -66,8 +66,10 @@ groups:
         annotations:
           summary: "{{ $labels.instance }}: nothing has been heard from Panama's machine"
 
-      # Files that everybody has collected make way for new ones. These say when
-      # there will be too few of those, and then when there will be none at all.
+      # Files past their channel's min_days make way for new ones. These say when
+      # there will be too few that everybody has collected, and then when there
+      # will be none at all. A channel's files can be lost before the first of
+      # these fires, if it has a max_days; PanamaFilesAboutToBeLost covers that.
       - alert: PanamaMustLoseFiles
         expr: |
           predict_linear((panama_storage_free_bytes - panama_storage_floor_bytes

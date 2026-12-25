@@ -148,7 +148,8 @@ func endSubscription(t *testing.T, c catalogue.Catalogue) {
 	want(t, "claim", err, model.ErrClosed)
 	want(t, "requeue", c.Requeue(ctx, loader, jobs, m1, now), model.ErrClosed)
 	want(t, "the last one", c.Acknowledge(ctx, site2, logsArchive, m1, fp1, now), nil)
-	reclaim(t, c, now, 1, nil, k1)
+	cannotReclaim(t, c, now, 1) // because it is guaranteed
+	reclaim(t, c, now.Add(14*day), 1, nil, k1)
 	want(t, "others are unaffected", c.Acknowledge(ctx, site2, logsArchive, m3, fp3, now), nil)
 	if a := get(t, c, jobs).Activity; a.Misses != 0 {
 		t.Errorf("what was cancelled counts as missed: %+v", a)
@@ -206,7 +207,8 @@ func stages(t *testing.T, c catalogue.Catalogue) {
 		slices.ContainsFunc(s.Publishers, func(p catalogue.Publisher) bool { return p.ChannelRef == logs }) {
 		t.Errorf("it is still in the statistics: %v", err)
 	}
-	reclaim(t, c, now, 100, nil, k)
+	cannotReclaim(t, c, now, 1) // because it is guaranteed, and the channel could be opened again
+	reclaim(t, c, now.Add(14*day), 100, nil, k)
 
 	// It can be opened again, but what was cancelled stays cancelled.
 	setStage(t, c, logs, catalogue.Active)
@@ -350,7 +352,7 @@ func history(t *testing.T, c catalogue.Catalogue) {
 
 func prune(t *testing.T, c catalogue.Catalogue) {
 	makeQueue(t, c)
-	setRetention(t, c, catalogue.Retention{MinDays: 1, EarlyRelease: true})
+	setRetention(t, c, catalogue.Retention{MinDays: 1})
 	fp1, _, m1 := publishAt(t, c, logs, now)
 	_, _, m2 := publishAt(t, c, logs, now.Add(time.Hour))
 	_, _, m3 := publishAt(t, c, logs, now.Add(2*day))
