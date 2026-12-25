@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 16, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 17, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -131,7 +131,9 @@ A team outlasts a person, so **the team is the primary contact** and the named p
 
 ### 3.2 Notes
 
-Each record carries a commentary: dated notes, each with its author. **[Agreed in principle]** Notes are added, never edited or deleted, so the history can be trusted. Panama adds its own entries for changes to settings, contacts and state.
+Each record carries a commentary: dated notes, each with its author. **[Agreed in principle]** Notes are added, never edited or deleted, so the history can be trusted. Panama adds its own entries for changes to settings, contacts and state, saying who made the change and what was there before.
+
+Anyone who can see a record can add a note to it, whether or not they manage it: the person who knows why a subscriber went quiet is often neither.
 
 ### 3.3 Following up a silent subscriber
 
@@ -139,7 +141,7 @@ A late subscription's page shows, together:
 
 - the channel's purpose, and what this subscription is for
 - the team and contact
-- when collection stopped, and what it looked like before
+- when collection stopped, and how often it used to happen, if at least four visits show a habit
 - how many files are waiting, and when the first will be lost
 - all notes
 
@@ -149,7 +151,7 @@ The outcome is recorded in one step:
 
 | Answer | Action |
 |---|---|
-| **It's broken** | Add a note, and silence the alert until a chosen date |
+| **It's broken** | Silence the alert until a chosen date, saying why, which becomes a note |
 | **Not needed any more** | End the subscription, with the reason kept |
 | **Wrong contact** | Correct it; the old one stays in the notes |
 
@@ -157,7 +159,7 @@ If the last subscription ends, the channel is flagged as having no readers. Its 
 
 ### 3.4 Reviews
 
-A review date (default 12 months) can be set on any record. When it passes, the record is flagged until someone reconfirms it. **Nothing is ever cancelled automatically.** Reviews catch what Panama cannot detect: a job that collects files nobody reads. They can be turned off for the whole server.
+A subscription has a review date, by default 12 months after it was created. When it passes, the subscription is flagged until one of its subscribers, or whoever manages it, confirms that it is still needed, which sets the next date and leaves a note. **Nothing is ever cancelled automatically.** Reviews catch what Panama cannot detect: a job that collects files nobody reads. They can be turned off for one subscription, or by default for the whole server.
 
 ## 4. Message lifecycle
 
@@ -261,9 +263,11 @@ With any setting, repeating a completed but unpublished upload is recognised as 
 
 ### 4.6 Retention
 
-- Content is deleted at the channel's age limit (default 14 days) whether or not everyone has collected it. One dead subscriber cannot fill the disk.
+- Content is deleted at the channel's age limit (default 14 days, at most 10 years) whether or not everyone has collected it. One dead subscriber cannot fill the disk.
+- Shortening the limit applies to files already waiting, and some can be counted as missed within the hour. That cannot be undone.
+- In a queue, the limit starts again when somebody claims a file, and when it is queued again. A claim that reaches the limit is ended, and the file counts as missed.
 - On channels that are not public, a message lets go of its content sooner, once every delivery is acknowledged or cancelled. A channel can turn this off.
-- **Content is not deleted the moment nothing refers to it.** It is kept for a further day by default, so that finished work can be repeated, and a mistake put right, without another upload. **[Agreed in principle]** Content that is withdrawn is no longer served, but is deleted on the same schedule.
+- **Content is not deleted the moment nothing refers to it.** It is kept for a further day by default (`keep_unreferenced_hours`), so that finished work can be repeated, and a mistake put right, without another upload. **[Agreed in principle]** Content that is withdrawn is no longer served, but is deleted on the same schedule.
 - A public channel may instead keep its most recent N messages, regardless of age.
 - A message published with no subscribers is kept for the full limit.
 - Message and delivery records outlive the content, by default for 400 days. **What was missed, and by whom, stays on record.**
@@ -281,11 +285,13 @@ With any setting, repeating a completed but unpublished upload is recognised as 
 
 The threshold defaults to half the channel's retention limit, leaving time for the conversation before data is lost.
 
-The time of the last request is also shown. It separates a client that has vanished from one that still asks but no longer completes.
+Health is worked out whenever somebody asks, so it is never out of date. Only an acknowledgement ends "missing data"; fetching proves nothing. A subscription that is both late and missing data shows the second, and the metrics show both. Silencing holds back alerts, and changes neither the health nor what will be deleted.
+
+The time of the last request is also shown, even if there was nothing to collect. It separates a client that has vanished from one that still asks but no longer completes. It is written to disk every 30 seconds, so a crash can lose the latest.
 
 ### 5.2 Publishers
 
-Each publisher may declare the longest expected gap between files. If that passes, it is **overdue**.
+Each publisher may declare the longest expected gap between files. If that passes, it is **overdue**. One that has never published counts from when it was created.
 
 This belongs to the publisher, not the channel. With 200 sites feeding one channel, the channel always looks busy, and one dead site would go unnoticed.
 
@@ -633,7 +639,10 @@ All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metri
 | `panama_subscription_last_ack_timestamp_seconds` | gauge | channel, subscription |
 | `panama_subscription_last_seen_timestamp_seconds` | gauge | channel, subscription |
 | `panama_subscription_late` | gauge, 0 or 1 | channel, subscription |
+| `panama_subscription_missing_data` | gauge, 0 or 1 | channel, subscription |
+| `panama_subscription_first_loss_timestamp_seconds` | gauge | channel, subscription |
 | `panama_subscription_silenced` | gauge, 0 or 1 | channel, subscription |
+| `panama_subscription_review_due` | gauge, 0 or 1 | channel, subscription |
 | `panama_public_requests_total` | counter | channel, code |
 | `panama_public_downloads_completed_total` | counter | channel |
 | `panama_public_bytes_total` | counter | channel |
@@ -650,7 +659,9 @@ All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metri
 
 - Filenames, message IDs, contacts and client-supplied text must never be labels.
 - A timestamp with no value yet is omitted, not reported as zero.
-- Version 1 ships with an example Grafana dashboard and alert rules. Each alert links to the page in 3.3, so whoever receives it lands on the purpose, contact and notes.
+- A tenant's own metrics leave out accounts, and everything about the server.
+- What Panama records (messages, bytes published, acknowledged and missed) counts from the beginning. The rest (bytes fetched, failures, requests) counts from when the server started, as Prometheus expects.
+- `examples/prometheus-rules.yaml` has alert rules. They contain no thresholds for lateness, because each channel and publisher already says what is normal. When there is a UI, each alert will link to the page in 3.3. An example Grafana dashboard is to come.
 
 ## 11. Implementation
 
@@ -671,7 +682,11 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
    4. The part of the management API that creates groups, channels, publishers, subscriptions and accounts, with `panama init`, `panama apply`, a configuration file, staging quotas and the utility functions. *Done.*
    5. Work queues: claiming, work areas and queueing again. *Done.*
    6. HTTPS and client certificates. *Done.*
-2. **Visibility:** the full record, notes, naming policies, retention, withdrawal, integrity scan, health, overdue publishers, metrics, the event feed and the rest of the management API.
+2. **Visibility,** in four parts:
+   1. Noticing silence: retention, health, overdue publishers, notes, reviews, following up, impact and metrics. *Done.*
+   2. Endings: withdrawing messages, ending publishers and subscriptions, the stages of a channel, the history of messages, pruning old records, and the integrity scan.
+   3. Control: roles, the audit log and the event feed.
+   4. Naming policies, and the rest of the management API.
 3. **Browser UI:** sign-in, roles, records and the follow-up page. *Scenarios B and D are now served.*
 4. **Stated identity,** for networks that are themselves the security. *Scenario C.*
 5. **Public access:** public channels, private groups and abuse limits. *Scenario A, last because it carries the most risk.*
@@ -733,3 +748,5 @@ Tested on 2026-12-23 and 24 against throwaway Go servers, using curl 8.5.0, Open
 | Pinned self-signed certificate, no CA | Accepted; a different one with the same subject refused |
 | Certificate from another CA with the right subject, or one meant for servers | Refused |
 | Expired certificate, over TLS 1.2 and 1.3 | Refused, with a message naming it and the date |
+| Metrics read by the parsers of Prometheus and of its Python client | Accepted by both |
+| Each example alert rule evaluated by Prometheus's own engine, on made-up data | Each fires for the case it is for, and no other |

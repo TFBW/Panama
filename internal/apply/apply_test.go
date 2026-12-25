@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -237,6 +238,34 @@ groups:
 	} {
 		if _, err := Apply(ctx, c, strings.NewReader(text), false, new(bytes.Buffer)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want something about %q", text, err, want)
+		}
+	}
+}
+
+// Settings that have parts, or defaults that are not empty, must not look
+// changed for ever.
+func TestApplyRetention(t *testing.T) {
+	c, cat := setup(t)
+	head := "groups:\n  ops:\n    channels:\n      c: {purpose: P, team: T"
+	logs := model.ChannelRef{Group: "ops", Channel: "c"}
+	two := 2.0
+	for i, step := range []struct {
+		text string
+		want catalogue.Retention
+	}{
+		{", retention: {days: 30}", catalogue.Retention{Days: 30, EarlyRelease: true}},
+		{", retention: {alert_after_days: 2, early_release: false}", catalogue.Retention{Days: 30, AlertAfterDays: &two}},
+		{", retention: {days: null, early_release: null}", catalogue.Retention{Days: 14, AlertAfterDays: &two, EarlyRelease: true}},
+		{", retention: null", catalogue.DefaultRetention},
+	} {
+		first := Result{Changed: 1, Unchanged: 1, Unlisted: 1}
+		if i == 0 {
+			first = Result{Created: 2, Unlisted: 1}
+		}
+		run(t, c, head+step.text+"}\n", false, first)
+		run(t, c, head+step.text+"}\n", false, Result{Unchanged: 2, Unlisted: 1})
+		if ch, err := cat.GetChannel(ctx, logs); err != nil || !reflect.DeepEqual(ch.Retention, step.want) {
+			t.Errorf("%s: %+v, %v", step.text, ch.Retention, err)
 		}
 	}
 }

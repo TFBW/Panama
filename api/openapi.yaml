@@ -1,8 +1,8 @@
-# Panama API description, draft 9. See docs/SPEC.md for behaviour.
+# Panama API description, draft 10. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.9
+  version: 1.0.0-draft.10
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -18,13 +18,13 @@ info:
 
     **Formats:** transfer and utility operations answer in plain text unless asked for JSON with `Accept`. Management operations use JSON. File content is always a download.
 
-    **Ports:** the management port offers everything. The transfer port offers only the staging, collection, work and utility operations, `/v1/~`, and `/v1/~/credentials`.
+    **Ports:** the management port offers everything. The transfer port offers only the staging, collection, work and utility operations, `/v1/~`, `/v1/~/subscriptions` and `/v1/~/credentials`.
 
     **Requests made by other web sites**, as a browser reports them, get `403` from anything that would change something.
 
     **Failures of the server itself** give `500`, from any operation, with an ordinary error as the body. The details are only in the server's log.
 
-    **Extensions:** `x-panama-role` is the least role needed; administrators can do anything. `x-panama-stage` is the build stage from section 11.1 of the specification. A field marked with a later stage than its operation is not there yet: it is missing from replies, and refused with `422` in requests.
+    **Extensions:** `x-panama-role` is the least role needed; administrators can do anything. `x-panama-stage` is the build stage from section 11.1 of the specification. An operation with `x-panama-planned` is not there yet. A field with it is not either: it is missing from replies, and refused with `422` in requests.
 servers:
 - url: http://panama.example:8480
   description: Transfer port
@@ -625,6 +625,7 @@ paths:
       tags:
       - Public channels
       x-panama-stage: 5
+      x-panama-planned: true
       x-panama-role: none
       security: []
       responses:
@@ -658,6 +659,7 @@ paths:
       tags:
       - Public channels
       x-panama-stage: 5
+      x-panama-planned: true
       x-panama-role: none
       security: []
       responses:
@@ -694,6 +696,7 @@ paths:
       tags:
       - Public channels
       x-panama-stage: 5
+      x-panama-planned: true
       x-panama-role: none
       security: []
       responses:
@@ -827,6 +830,7 @@ paths:
       tags:
       - Utilities
       x-panama-stage: 2
+      x-panama-planned: true
       x-panama-role: publisher on the channel
       description: Changes nothing and reserves nothing. A sequence number may differ by the time of publishing.
       parameters:
@@ -889,6 +893,7 @@ paths:
       tags:
       - Yourself
       x-panama-stage: 3
+      x-panama-planned: true
       x-panama-role: none
       description: Management port only.
       security: []
@@ -929,6 +934,7 @@ paths:
       tags:
       - Yourself
       x-panama-stage: 3
+      x-panama-planned: true
       x-panama-role: any person
       responses:
         '204':
@@ -942,6 +948,7 @@ paths:
       tags:
       - Yourself
       x-panama-stage: 3
+      x-panama-planned: true
       x-panama-role: any person
       requestBody:
         required: true
@@ -999,6 +1006,8 @@ paths:
                     - string
                     - 'null'
                     description: Pass as `after` to get the next page. Null on the last page.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
   /v1/~/credentials:
@@ -1256,6 +1265,8 @@ paths:
                     - string
                     - 'null'
                     description: Pass as `after` to get the next page. Null on the last page.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -1287,8 +1298,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Note'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -1325,6 +1340,7 @@ paths:
       tags:
       - Channels
       x-panama-stage: 2
+      x-panama-planned: true
       x-panama-role: viewer
       parameters:
       - $ref: '#/components/parameters/limit'
@@ -1364,6 +1380,7 @@ paths:
       tags:
       - Channels
       x-panama-stage: 2
+      x-panama-planned: true
       x-panama-role: viewer
       responses:
         '200':
@@ -1387,6 +1404,7 @@ paths:
       tags:
       - Channels
       x-panama-stage: 2
+      x-panama-planned: true
       x-panama-role: channel manager, or its publisher
       requestBody:
         required: true
@@ -1594,6 +1612,8 @@ paths:
                     - string
                     - 'null'
                     description: Pass as `after` to get the next page. Null on the last page.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -1625,8 +1645,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Note'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -1642,6 +1666,7 @@ paths:
       tags:
       - Publishers
       x-panama-stage: 2
+      x-panama-planned: true
       x-panama-role: channel manager
       requestBody:
         required: true
@@ -1849,6 +1874,8 @@ paths:
                     - string
                     - 'null'
                     description: Pass as `after` to get the next page. Null on the last page.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -1880,8 +1907,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Note'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -1921,6 +1952,8 @@ paths:
       - Subscriptions
       x-panama-stage: 2
       x-panama-role: channel manager
+      description: Files are still deleted at their age limit. The rest of the system can see the silence, who asked
+        for it, and why.
       requestBody:
         required: true
         content:
@@ -1932,8 +1965,11 @@ paths:
               - note
               properties:
                 until:
-                  type: string
+                  type:
+                  - string
+                  - 'null'
                   format: date-time
+                  description: In the future. Null turns alerts on again.
                 note:
                   type: string
                   description: Why. Added to the notes.
@@ -1944,6 +1980,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Subscription'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1980,12 +2018,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Subscription'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
   /v1/{group}/{channel}/subscriptions/{subscription}/end:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -1997,6 +2039,7 @@ paths:
       tags:
       - Subscriptions
       x-panama-stage: 2
+      x-panama-planned: true
       x-panama-role: channel manager or subscriber
       requestBody:
         required: true
@@ -2404,6 +2447,7 @@ paths:
       tags:
       - Groups and accounts
       x-panama-stage: 2
+      x-panama-planned: true
       x-panama-role: channel manager
       responses:
         '200':
@@ -2426,6 +2470,7 @@ paths:
       tags:
       - Groups and accounts
       x-panama-stage: 2
+      x-panama-planned: true
       x-panama-role: administrator
       requestBody:
         required: true
@@ -2460,6 +2505,7 @@ paths:
       tags:
       - Groups and accounts
       x-panama-stage: 2
+      x-panama-planned: true
       x-panama-role: administrator
       responses:
         '204':
@@ -2479,6 +2525,7 @@ paths:
       tags:
       - Observation
       x-panama-stage: 2
+      x-panama-planned: true
       x-panama-role: channel manager
       description: '`next` is never null: keep it, and pass it as `after` to continue later.'
       parameters:
@@ -2518,6 +2565,7 @@ paths:
       tags:
       - Observation
       x-panama-stage: 2
+      x-panama-planned: true
       x-panama-role: channel manager
       parameters:
       - $ref: '#/components/parameters/limit'
@@ -2553,6 +2601,7 @@ paths:
       tags:
       - Observation
       x-panama-stage: 2
+      x-panama-planned: true
       x-panama-role: administrator
       description: '`next` is never null: keep it, and pass it as `after` to continue later.'
       parameters:
@@ -2590,6 +2639,7 @@ paths:
       tags:
       - Observation
       x-panama-stage: 2
+      x-panama-planned: true
       x-panama-role: administrator
       parameters:
       - $ref: '#/components/parameters/limit'
@@ -2647,6 +2697,7 @@ paths:
       tags:
       - Server
       x-panama-stage: 2
+      x-panama-planned: true
       x-panama-role: administrator
       responses:
         '200':
@@ -2667,6 +2718,7 @@ paths:
       tags:
       - Server
       x-panama-stage: 2
+      x-panama-planned: true
       x-panama-role: administrator
       responses:
         '200':
@@ -2687,6 +2739,7 @@ paths:
       tags:
       - Server
       x-panama-stage: 2
+      x-panama-planned: true
       x-panama-role: administrator
       requestBody:
         required: true
@@ -2718,6 +2771,7 @@ paths:
       tags:
       - Server
       x-panama-stage: 2
+      x-panama-planned: true
       x-panama-role: administrator
       description: The last one cannot be removed.
       responses:
@@ -3235,11 +3289,10 @@ components:
       type: object
       properties:
         days:
-          type:
-          - integer
-          - 'null'
-          description: Null only on a public channel limited by `messages`
+          type: integer
+          description: Content is deleted at this age, collected or not
           minimum: 1
+          maximum: 3650
           default: 14
         messages:
           type:
@@ -3247,15 +3300,16 @@ components:
           - 'null'
           description: 'Public channels only: keep this many of the newest'
           minimum: 1
+          x-panama-planned: true
         early_release:
           type: boolean
-          description: Delete content once every subscription has settled
+          description: Delete content once every subscription has settled, not at its age limit
           default: true
         alert_after_days:
           type:
           - number
           - 'null'
-          description: When pending files count as late. Null means half of `days`.
+          description: When a file that waits counts as late. Null means half of `days`. At most `days`.
     ChannelInput:
       type: object
       required:
@@ -3281,13 +3335,11 @@ components:
           type: string
           description: Description of the content and its format
         retention:
-          allOf:
-          - $ref: '#/components/schemas/Retention'
-          x-panama-stage: 2
+          $ref: '#/components/schemas/Retention'
         naming:
           allOf:
           - $ref: '#/components/schemas/NamingPolicy'
-          x-panama-stage: 2
+          x-panama-planned: true
         access:
           type: string
           description: Whether accounts may subscribe themselves
@@ -3295,16 +3347,16 @@ components:
           - open
           - managed
           default: managed
-          x-panama-stage: 2
+          x-panama-planned: true
         public:
           type: boolean
           default: false
-          x-panama-stage: 5
+          x-panama-planned: true
         max_file_bytes:
           type:
           - integer
           - 'null'
-          x-panama-stage: 2
+          x-panama-planned: true
         stage:
           type: string
           enum:
@@ -3313,11 +3365,11 @@ components:
           - closed
           - archived
           default: active
-          x-panama-stage: 2
+          x-panama-planned: true
         notice:
           type: string
           description: Shown to users of a deprecated channel
-          x-panama-stage: 2
+          x-panama-planned: true
     Channel:
       type: object
       required:
@@ -3328,6 +3380,7 @@ components:
       - readers
       - created
       - created_by
+      - retention
       properties:
         name:
           $ref: '#/components/schemas/Name'
@@ -3347,13 +3400,11 @@ components:
           type: string
           description: Description of the content and its format
         retention:
-          allOf:
-          - $ref: '#/components/schemas/Retention'
-          x-panama-stage: 2
+          $ref: '#/components/schemas/Retention'
         naming:
           allOf:
           - $ref: '#/components/schemas/NamingPolicy'
-          x-panama-stage: 2
+          x-panama-planned: true
         access:
           type: string
           description: Whether accounts may subscribe themselves
@@ -3361,16 +3412,16 @@ components:
           - open
           - managed
           default: managed
-          x-panama-stage: 2
+          x-panama-planned: true
         public:
           type: boolean
           default: false
-          x-panama-stage: 5
+          x-panama-planned: true
         max_file_bytes:
           type:
           - integer
           - 'null'
-          x-panama-stage: 2
+          x-panama-planned: true
         stage:
           type: string
           enum:
@@ -3379,11 +3430,11 @@ components:
           - closed
           - archived
           default: active
-          x-panama-stage: 2
+          x-panama-planned: true
         notice:
           type: string
           description: Shown to users of a deprecated channel
-          x-panama-stage: 2
+          x-panama-planned: true
         group:
           type: string
         readers:
@@ -3425,8 +3476,7 @@ components:
           type:
           - number
           - 'null'
-          description: Longest expected gap between files
-          x-panama-stage: 2
+          description: Longest expected gap between files. If it is exceeded, the publisher is overdue.
     Publisher:
       type: object
       required:
@@ -3436,6 +3486,9 @@ components:
       - accounts
       - created
       - created_by
+      - expected_gap_hours
+      - overdue
+      - last_published
       properties:
         name:
           $ref: '#/components/schemas/Name'
@@ -3460,23 +3513,21 @@ components:
           type:
           - number
           - 'null'
-          description: Longest expected gap between files
-          x-panama-stage: 2
+          description: Longest expected gap between files. If it is exceeded, the publisher is overdue.
         ended:
           type:
           - string
           - 'null'
           format: date-time
-          x-panama-stage: 2
+          x-panama-planned: true
         overdue:
           type: boolean
-          x-panama-stage: 2
+          description: Nothing was published for longer than expected
         last_published:
           type:
           - string
           - 'null'
           format: date-time
-          x-panama-stage: 2
         created:
           type: string
           format: date-time
@@ -3521,7 +3572,8 @@ components:
           - string
           - 'null'
           format: date
-          x-panama-stage: 2
+          description: When somebody should confirm that this is still needed. Null means never. If a new subscription
+            does not say, the server decides.
     Subscription:
       type: object
       required:
@@ -3536,6 +3588,15 @@ components:
       - created_by
       - queue
       - claimed_messages
+      - review_by
+      - health
+      - silenced_until
+      - oldest_pending
+      - last_seen
+      - last_fetched
+      - last_acknowledged
+      - missed_messages
+      - last_missed
       properties:
         name:
           $ref: '#/components/schemas/Name'
@@ -3568,7 +3629,8 @@ components:
           - string
           - 'null'
           format: date
-          x-panama-stage: 2
+          description: When somebody should confirm that this is still needed. Null means never. If a new subscription
+            does not say, the server decides.
         channel:
           type: string
         ended:
@@ -3576,20 +3638,21 @@ components:
           - string
           - 'null'
           format: date-time
-          x-panama-stage: 2
+          x-panama-planned: true
         health:
           type: string
           enum:
           - current
           - late
           - missing_data
-          x-panama-stage: 2
+          description: '`late` if a file has waited for longer than the channel allows. `missing_data` if files
+            were deleted before they were collected, and none has been acknowledged since.'
         silenced_until:
           type:
           - string
           - 'null'
           format: date-time
-          x-panama-stage: 2
+          description: Null unless alerts are silenced now
         pending_messages:
           type: integer
         pending_bytes:
@@ -3604,19 +3667,25 @@ components:
           - string
           - 'null'
           format: date-time
-          x-panama-stage: 2
+          description: When a subscriber last asked for anything here, even if there was nothing to collect
         last_fetched:
           type:
           - string
           - 'null'
           format: date-time
-          x-panama-stage: 2
         last_acknowledged:
           type:
           - string
           - 'null'
           format: date-time
-          x-panama-stage: 2
+        missed_messages:
+          type: integer
+          description: Files that were deleted before they were collected, since the start
+        last_missed:
+          type:
+          - string
+          - 'null'
+          format: date-time
         created:
           type: string
           format: date-time
@@ -3640,7 +3709,7 @@ components:
           - visible
           - private
           default: visible
-          x-panama-stage: 5
+          x-panama-planned: true
         team:
           type: string
           description: Responsible team. The primary contact.
@@ -3664,7 +3733,7 @@ components:
           - visible
           - private
           default: visible
-          x-panama-stage: 5
+          x-panama-planned: true
         team:
           type: string
           description: Responsible team. The primary contact.
@@ -3711,6 +3780,7 @@ components:
       - created
       - created_by
       - administrator
+      - last_seen
       properties:
         name:
           $ref: '#/components/schemas/Name'
@@ -3739,7 +3809,6 @@ components:
           - string
           - 'null'
           format: date-time
-          x-panama-stage: 2
         created:
           type: string
           format: date-time
@@ -3783,6 +3852,7 @@ components:
       - type
       - title
       - created
+      - last_used
       properties:
         id:
           type: string
@@ -3819,7 +3889,6 @@ components:
           - string
           - 'null'
           format: date-time
-          x-panama-stage: 2
         certificate_expires:
           type:
           - string
@@ -3834,6 +3903,7 @@ components:
       - type
       - title
       - created
+      - last_used
       properties:
         id:
           type: string
@@ -3870,7 +3940,6 @@ components:
           - string
           - 'null'
           format: date-time
-          x-panama-stage: 2
         certificate_expires:
           type:
           - string
@@ -3999,11 +4068,14 @@ components:
             $ref: '#/components/schemas/Subscription'
         public_requests_30_days:
           type: integer
+          x-panama-planned: true
     FollowUp:
       type: object
       required:
       - channel_purpose
       - subscription
+      - usual_interval_hours
+      - first_loss
       - notes
       - draft
       properties:

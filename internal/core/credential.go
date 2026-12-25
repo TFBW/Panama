@@ -38,5 +38,19 @@ func (s *Storage) AddCertificate(ctx context.Context, a model.AccountRef, title,
 // Authenticate returns the account that a secret belongs to. It fails with
 // model.ErrBadSecret if it is not the one named.
 func (s *Storage) Authenticate(ctx context.Context, a model.AccountRef, secret string) (catalogue.Account, error) {
-	return s.Catalogue.Authenticate(ctx, a, sha256.Sum256([]byte(secret)))
+	account, id, err := s.Catalogue.Authenticate(ctx, a, sha256.Sum256([]byte(secret)))
+	if err == nil {
+		s.sawAccount(account.AccountRef, id)
+	}
+	return account, err
+}
+
+// AuthenticateCertificate returns the account that a certificate belongs to. It
+// fails as the catalogue does.
+func (s *Storage) AuthenticateCertificate(ctx context.Context, p catalogue.Presented) (catalogue.Account, error) {
+	account, id, err := s.Catalogue.AuthenticateCertificate(ctx, p)
+	if err == nil {
+		s.sawAccount(account.AccountRef, id)
+	}
+	return account, err
 }

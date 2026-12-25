@@ -11,6 +11,29 @@ import (
 	"github.com/TFBW/Panama/internal/model"
 )
 
+// milli reads a time, which is zero if the database has NULL.
+type milli struct{ t *time.Time }
+
+func (m milli) Scan(v any) error {
+	switch v := v.(type) {
+	case nil:
+		*m.t = time.Time{}
+	case int64:
+		*m.t = time.UnixMilli(v)
+	default:
+		return fmt.Errorf("%v is not a time", v)
+	}
+	return nil
+}
+
+// orNever is the opposite.
+func orNever(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t.UnixMilli()
+}
+
 // one returns the only row of a query, or fails with model.ErrNotFound.
 func one[T any](ctx context.Context, q querier, what string, scan func(*sql.Rows) (T, error), query string, args ...any) (T, error) {
 	var none T
@@ -68,7 +91,7 @@ func (c *Catalogue) ListGroups(ctx context.Context, p catalogue.Page) ([]catalog
 	return collect(ctx, c.read, scanGroup, selectGroup+"WHERE name > ? ORDER BY name LIMIT ?", p.After, p.Limit)
 }
 
-func (c *Catalogue) UpdateGroup(ctx context.Context, g catalogue.Group) error {
+func (c *Catalogue) UpdateGroup(ctx context.Context, g catalogue.Group, _ catalogue.Created) error {
 	if err := g.Check(); err != nil {
 		return err
 	}
@@ -83,15 +106,17 @@ func (c *Catalogue) UpdateGroup(ctx context.Context, g catalogue.Group) error {
 
 // Accounts
 
-const selectAccount = `
-	SELECT g.name, a.name, a.title, a.kind, a.team, a.contact, a.staging_quota, a.disabled, a.administrator, a.created_at, a.created_by, a.version
+const accountColumns = `g.name, a.name, a.title, a.kind, a.team, a.contact, a.staging_quota, a.disabled, a.administrator, a.created_at, a.created_by, a.version, a.seen_at
 	FROM accounts a JOIN groups g ON g.id = a.group_id `
 
-func scanAccount(rows *sql.Rows) (a catalogue.Account, err error) {
-	var at int64
-	err = rows.Scan(&a.Group, &a.Account, &a.Title, &a.Kind, &a.Team, &a.Contact, &a.StagingQuota, &a.Disabled, &a.Administrator, &at, &a.Created.By, &a.Version)
-	a.Created.At = time.UnixMilli(at)
-	return a, err
+const selectAccount = "SELECT " + accountColumns
+
+func scanAccount(rows *sql.Rows) (catalogue.Account, error) { return scanAccountAfter(rows) }
+
+// scanAccountAfter reads the accountColumns, and whatever comes before them.
+func scanAccountAfter(rows *sql.Rows, before ...any) (a catalogue.Account, err error) {
+	return a, rows.Scan(append(before, &a.Group, &a.Account, &a.Title, &a.Kind, &a.Team, &a.Contact, &a.StagingQuota, &a.Disabled, &a.Administrator,
+		milli{&a.Created.At}, &a.Created.By, &a.Version, milli{&a.LastSeen})...)
 }
 
 func (c *Catalogue) CreateAccount(ctx context.Context, a catalogue.Account) error {
@@ -123,7 +148,7 @@ func (c *Catalogue) ListAccounts(ctx context.Context, group string, p catalogue.
 	return collect(ctx, c.read, scanAccount, selectAccount+"WHERE a.group_id = ? AND a.name > ? ORDER BY a.name LIMIT ?", id, p.After, p.Limit)
 }
 
-func (c *Catalogue) UpdateAccount(ctx context.Context, a catalogue.Account) error {
+func (c *Catalogue) UpdateAccount(ctx context.Context, a catalogue.Account, _ catalogue.Created) error {
 	if err := a.Check(); err != nil {
 		return err
 	}
@@ -186,15 +211,13 @@ func (c *Catalogue) IsPublisher(ctx context.Context, a model.AccountRef) (ok boo
 // Channels
 
 const selectChannel = `
-	SELECT g.name, c.name, c.title, c.purpose, c.team, c.contact, c.content, c.created_at, c.created_by, c.version,
+	SELECT g.name, c.name, c.title, c.purpose, c.team, c.contact, c.content, c.keep_days, c.alert_after_days, c.early_release, c.created_at, c.created_by, c.version,
 		(SELECT count(*) FROM subscriptions WHERE channel_id = c.id)
 	FROM channels c JOIN groups g ON g.id = c.group_id `
 
 func scanChannel(rows *sql.Rows) (c catalogue.Channel, err error) {
-	var at int64
-	err = rows.Scan(&c.Group, &c.Channel, &c.Title, &c.Purpose, &c.Team, &c.Contact, &c.Content, &at, &c.Created.By, &c.Version, &c.Readers)
-	c.Created.At = time.UnixMilli(at)
-	return c, err
+	return c, rows.Scan(&c.Group, &c.Channel, &c.Title, &c.Purpose, &c.Team, &c.Contact, &c.Content, &c.Days, &c.AlertAfterDays, &c.EarlyRelease,
+		milli{&c.Created.At}, &c.Created.By, &c.Version, &c.Readers)
 }
 
 func (c *Catalogue) CreateChannel(ctx context.Context, ch catalogue.Channel) error {
@@ -207,9 +230,9 @@ func (c *Catalogue) CreateChannel(ctx context.Context, ch catalogue.Channel) err
 			return err
 		}
 		_, err = insert(ctx, tx, "channel "+ch.String(),
-			`INSERT INTO channels (group_id, name, title, purpose, team, contact, content, created_at, created_by)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			group, ch.Channel, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.Created.At.UnixMilli(), ch.Created.By)
+			`INSERT INTO channels (group_id, name, title, purpose, team, contact, content, keep_days, alert_after_days, early_release, created_at, created_by)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			group, ch.Channel, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.Days, ch.AlertAfterDays, ch.EarlyRelease, ch.Created.At.UnixMilli(), ch.Created.By)
 		return err
 	})
 }
@@ -226,7 +249,7 @@ func (c *Catalogue) ListChannels(ctx context.Context, group string, p catalogue.
 	return collect(ctx, c.read, scanChannel, selectChannel+"WHERE c.group_id = ? AND c.name > ? ORDER BY c.name LIMIT ?", id, p.After, p.Limit)
 }
 
-func (c *Catalogue) UpdateChannel(ctx context.Context, ch catalogue.Channel) error {
+func (c *Catalogue) UpdateChannel(ctx context.Context, ch catalogue.Channel, by catalogue.Created) error {
 	if err := ch.Check(); err != nil {
 		return err
 	}
@@ -235,22 +258,34 @@ func (c *Catalogue) UpdateChannel(ctx context.Context, ch catalogue.Channel) err
 		if err != nil {
 			return err
 		}
-		return update(ctx, tx, "channel "+ch.String(), "channels", "title = ?, purpose = ?, team = ?, contact = ?, content = ?",
-			id, ch.Version, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content)
+		old, err := one(ctx, tx, "channel "+ch.String(), scanChannel, selectChannel+"WHERE c.id = ?", id)
+		if err != nil {
+			return err
+		}
+		if err := update(ctx, tx, "channel "+ch.String(), "channels", "title = ?, purpose = ?, team = ?, contact = ?, content = ?, keep_days = ?, alert_after_days = ?, early_release = ?",
+			id, ch.Version, ch.Title, ch.Purpose, ch.Team, ch.Contact, ch.Content, ch.Days, ch.AlertAfterDays, ch.EarlyRelease); err != nil {
+			return err
+		}
+		if n, ok := ch.Change(old, by); ok {
+			_, err = addNote(ctx, tx, subject{channel: id}, n)
+		}
+		return err
 	})
 }
 
 // Publishers and subscriptions, which are much alike
 
+// relation is what they have in common. Of the last two, only the one for its
+// kind is used, and only for what is not in common.
 type relation struct {
-	id       int64
-	name     string
-	about    catalogue.About
-	depends  string // for subscriptions only
-	queue    bool   // the same
-	accounts []model.AccountRef
-	created  catalogue.Created
-	version  int64
+	id           int64
+	name         string
+	about        catalogue.About
+	accounts     []model.AccountRef
+	created      catalogue.Created
+	version      int64
+	publisher    catalogue.Publisher
+	subscription catalogue.Subscription
 }
 
 // kind is a kind of relation. It names the tables.
@@ -261,19 +296,49 @@ const (
 	subscribing kind = "subscription"
 )
 
+// columns are those that can be set.
 func (k kind) columns() []string {
+	common := []string{"title", "purpose", "team", "contact"}
 	if k == subscribing {
-		return []string{"title", "purpose", "team", "contact", "depends", "queue"}
+		return append(common, "depends", "queue", "review_by")
 	}
-	return []string{"title", "purpose", "team", "contact"}
+	return append(common, "expected_gap_hours")
 }
 
 func (k kind) values(r relation) []any {
-	v := []any{r.about.Title, r.about.Purpose, r.about.Team, r.about.Contact}
+	common := []any{r.about.Title, r.about.Purpose, r.about.Team, r.about.Contact}
 	if k == subscribing {
-		v = append(v, r.depends, r.queue)
+		return append(common, r.subscription.Depends, r.subscription.Queue, orNever(r.subscription.ReviewBy))
 	}
-	return v
+	return append(common, r.publisher.ExpectedGapHours)
+}
+
+// sel is how to read everything but the accounts, and scan reads it.
+func (k kind) sel() string {
+	own := "x.expected_gap_hours, x.last_published_at, x.messages, x.bytes"
+	if k == subscribing {
+		own = `x.depends, x.queue, x.review_by, x.silenced_until, x.seen_at, x.fetched_at, x.acknowledged_at, x.missed_at, x.acknowledgements, x.misses,
+			c.keep_days, c.alert_after_days, c.early_release`
+	}
+	return fmt.Sprintf(`SELECT g.name, c.name, x.id, x.name, x.title, x.purpose, x.team, x.contact, x.created_at, x.created_by, x.version, %s
+		FROM %ss x JOIN channels c ON c.id = x.channel_id JOIN groups g ON g.id = c.group_id `, own, k)
+}
+
+func (k kind) scan(rows *sql.Rows) (r relation, err error) {
+	var ch model.ChannelRef
+	into := []any{&ch.Group, &ch.Channel, &r.id, &r.name, &r.about.Title, &r.about.Purpose, &r.about.Team, &r.about.Contact, milli{&r.created.At}, &r.created.By, &r.version}
+	if k == subscribing {
+		s := &r.subscription
+		into = append(into, &s.Depends, &s.Queue, milli{&s.ReviewBy}, milli{&s.SilencedUntil}, milli{&s.Activity.Seen}, milli{&s.Activity.Fetched},
+			milli{&s.Activity.Acknowledged}, milli{&s.Activity.Missed}, &s.Activity.Acknowledgements, &s.Activity.Misses,
+			&s.Retention.Days, &s.Retention.AlertAfterDays, &s.Retention.EarlyRelease)
+	} else {
+		p := &r.publisher
+		into = append(into, &p.ExpectedGapHours, milli{&p.LastPublished}, &p.Messages, &p.Bytes)
+	}
+	err = rows.Scan(into...)
+	r.publisher.ChannelRef, r.subscription.ChannelRef = ch, ch
+	return r, err
 }
 
 func (k kind) create(ctx context.Context, c *Catalogue, ch model.ChannelRef, what string, r relation) error {
@@ -309,16 +374,34 @@ func (k kind) setAccounts(ctx context.Context, tx *sql.Tx, id int64, accounts []
 	return nil
 }
 
-func (k kind) update(ctx context.Context, c *Catalogue, ch model.ChannelRef, what string, r relation) error {
+func (k kind) update(ctx context.Context, c *Catalogue, ch model.ChannelRef, what string, r relation, by catalogue.Created) error {
 	return c.change(ctx, func(tx *sql.Tx) error {
 		id, err := k.find(ctx, tx, ch, r.name, what)
+		if err != nil {
+			return err
+		}
+		old, err := k.query(ctx, tx, "WHERE x.id = ?", id)
 		if err != nil {
 			return err
 		}
 		if err := update(ctx, tx, string(k)+" "+what, string(k)+"s", strings.Join(k.columns(), " = ?, ")+" = ?", id, r.version, k.values(r)...); err != nil {
 			return err
 		}
-		return k.setAccounts(ctx, tx, id, r.accounts)
+		if err := k.setAccounts(ctx, tx, id, r.accounts); err != nil {
+			return err
+		}
+		channel, err := findChannel(ctx, tx, ch)
+		if err != nil {
+			return err
+		}
+		if k == subscribing {
+			if n, ok := r.toSubscription().Change(old[0].toSubscription(), by); ok {
+				_, err = addNote(ctx, tx, subject{channel: channel, subscription: id}, n)
+			}
+		} else if n, ok := r.toPublisher().Change(old[0].toPublisher(), by); ok {
+			_, err = addNote(ctx, tx, subject{channel: channel, publisher: id}, n)
+		}
+		return err
 	})
 }
 
@@ -336,7 +419,7 @@ func (k kind) list(ctx context.Context, c *Catalogue, ch model.ChannelRef, p cat
 	if err != nil {
 		return nil, err
 	}
-	return k.query(ctx, c, "WHERE channel_id = ? AND name > ? ORDER BY name LIMIT ?", channel, p.After, p.Limit)
+	return k.query(ctx, c.read, "WHERE x.channel_id = ? AND x.name > ? ORDER BY x.name LIMIT ?", channel, p.After, p.Limit)
 }
 
 func (k kind) get(ctx context.Context, c *Catalogue, ch model.ChannelRef, name, what string) (relation, error) {
@@ -344,24 +427,15 @@ func (k kind) get(ctx context.Context, c *Catalogue, ch model.ChannelRef, name, 
 	if err != nil {
 		return relation{}, err
 	}
-	rs, err := k.query(ctx, c, "WHERE id = ?", id)
+	rs, err := k.query(ctx, c.read, "WHERE x.id = ?", id)
 	if err != nil {
 		return relation{}, err
 	}
 	return rs[0], nil
 }
 
-func (k kind) query(ctx context.Context, c *Catalogue, where string, args ...any) ([]relation, error) {
-	extra := "'', 0"
-	if k == subscribing {
-		extra = "depends, queue"
-	}
-	rs, err := collect(ctx, c.read, func(rows *sql.Rows) (r relation, err error) {
-		var at int64
-		err = rows.Scan(&r.id, &r.name, &r.about.Title, &r.about.Purpose, &r.about.Team, &r.about.Contact, &r.depends, &r.queue, &at, &r.created.By, &r.version)
-		r.created.At = time.UnixMilli(at)
-		return r, err
-	}, fmt.Sprintf("SELECT id, name, title, purpose, team, contact, %s, created_at, created_by, version FROM %ss %s", extra, k, where), args...)
+func (k kind) query(ctx context.Context, q querier, where string, args ...any) ([]relation, error) {
+	rs, err := collect(ctx, q, k.scan, k.sel()+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -369,94 +443,129 @@ func (k kind) query(ctx context.Context, c *Catalogue, where string, args ...any
 	// the older version number. An update based on that is refused, as it
 	// should be.
 	for i := range rs {
-		rs[i].accounts, err = collect(ctx, c.read, func(rows *sql.Rows) (a model.AccountRef, err error) { return a, rows.Scan(&a.Group, &a.Account) },
+		rs[i].accounts, err = collect(ctx, q, func(rows *sql.Rows) (a model.AccountRef, err error) { return a, rows.Scan(&a.Group, &a.Account) },
 			fmt.Sprintf(`SELECT g.name, a.name FROM %s_accounts x JOIN accounts a ON a.id = x.account_id JOIN groups g ON g.id = a.group_id
 			             WHERE x.%s_id = ? ORDER BY g.name, a.name`, k, k), rs[i].id)
 		if err != nil {
 			return nil, err
 		}
+		if k == subscribing {
+			b, err := backlogs(ctx, q, "d.subscription_id = ?", rs[i].id)
+			if err != nil {
+				return nil, err
+			}
+			rs[i].subscription.Backlog = b[rs[i].id]
+		}
 	}
 	return rs, nil
 }
 
-func (r relation) publisher(ch model.ChannelRef) catalogue.Publisher {
-	return catalogue.Publisher{PublisherRef: model.PublisherRef{ChannelRef: ch, Publisher: r.name},
-		About: r.about, Accounts: r.accounts, Created: r.created, Version: r.version}
+// backlogs works out what each of some subscriptions is owed. Those that are
+// owed nothing are left out.
+func backlogs(ctx context.Context, q querier, which string, args ...any) (map[int64]catalogue.Backlog, error) {
+	out := map[int64]catalogue.Backlog{}
+	_, err := collect(ctx, q, func(rows *sql.Rows) (_ struct{}, err error) {
+		var id int64
+		var b catalogue.Backlog
+		err = rows.Scan(&id, &b.Messages, &b.Bytes, &b.Claimed, milli{&b.Oldest}, milli{&b.Since}, milli{&b.OldestClaim})
+		out[id] = b
+		return struct{}{}, err
+	}, `
+		SELECT d.subscription_id, count(*), sum(m.length), sum(d.state = 'claimed'), min(m.published_at),
+			min(CASE WHEN d.state = 'pending' THEN coalesce(d.requeued_at, m.published_at) END),
+			min(CASE WHEN d.state = 'claimed' THEN (SELECT claimed_at FROM work w
+				WHERE w.subscription_id = d.subscription_id AND w.message_seq = d.message_seq AND w.ended_at IS NULL) END)
+		FROM deliveries d JOIN messages m ON m.seq = d.message_seq
+		WHERE d.settled_at IS NULL AND `+which+" GROUP BY d.subscription_id", args...)
+	return out, err
+}
+
+func (r relation) toPublisher() catalogue.Publisher {
+	p := r.publisher
+	p.Publisher, p.About, p.Accounts, p.Created, p.Version = r.name, r.about, r.accounts, r.created, r.version
+	return p
+}
+
+func fromPublisher(p catalogue.Publisher) relation {
+	return relation{name: p.Publisher, about: p.About, accounts: p.Accounts, created: p.Created, version: p.Version, publisher: p}
+}
+
+func (r relation) toSubscription() catalogue.Subscription {
+	s := r.subscription
+	s.Subscription, s.About, s.Accounts, s.Created, s.Version = r.name, r.about, r.accounts, r.created, r.version
+	s.ReviewBy = s.ReviewBy.UTC() // it is a date
+	return s
+}
+
+func fromSubscription(s catalogue.Subscription) relation {
+	return relation{name: s.Subscription, about: s.About, accounts: s.Accounts, created: s.Created, version: s.Version, subscription: s}
 }
 
 func (c *Catalogue) CreatePublisher(ctx context.Context, p catalogue.Publisher) error {
 	if err := p.Check(); err != nil {
 		return err
 	}
-	return publisher.create(ctx, c, p.ChannelRef, p.String(), relation{name: p.Publisher, about: p.About, accounts: p.Accounts, created: p.Created})
+	return publisher.create(ctx, c, p.ChannelRef, p.String(), fromPublisher(p))
 }
 
 func (c *Catalogue) GetPublisher(ctx context.Context, p model.PublisherRef) (catalogue.Publisher, error) {
 	r, err := publisher.get(ctx, c, p.ChannelRef, p.Publisher, p.String())
-	return r.publisher(p.ChannelRef), err
+	return r.toPublisher(), err
 }
 
 func (c *Catalogue) ListPublishers(ctx context.Context, ch model.ChannelRef, p catalogue.Page) (out []catalogue.Publisher, err error) {
 	rs, err := publisher.list(ctx, c, ch, p)
 	for _, r := range rs {
-		out = append(out, r.publisher(ch))
+		out = append(out, r.toPublisher())
 	}
 	return out, err
 }
 
-func (c *Catalogue) UpdatePublisher(ctx context.Context, p catalogue.Publisher) error {
+func (c *Catalogue) UpdatePublisher(ctx context.Context, p catalogue.Publisher, by catalogue.Created) error {
 	if err := p.Check(); err != nil {
 		return err
 	}
-	return publisher.update(ctx, c, p.ChannelRef, p.String(), relation{name: p.Publisher, about: p.About, accounts: p.Accounts, version: p.Version})
-}
-
-func (c *Catalogue) subscription(ctx context.Context, r relation, ch model.ChannelRef) (catalogue.Subscription, error) {
-	s := catalogue.Subscription{SubscriptionRef: model.SubscriptionRef{ChannelRef: ch, Subscription: r.name},
-		About: r.about, Depends: r.depends, Queue: r.queue, Accounts: r.accounts, Created: r.created, Version: r.version}
-	var oldest sql.NullInt64
-	err := c.read.QueryRowContext(ctx, `
-		SELECT count(*), coalesce(sum(m.length), 0), coalesce(sum(d.state = 'claimed'), 0), min(m.published_at) FROM deliveries d JOIN messages m ON m.seq = d.message_seq
-		WHERE d.subscription_id = ? AND d.state IN ('pending', 'claimed')`, r.id).Scan(&s.Backlog.Messages, &s.Backlog.Bytes, &s.Backlog.Claimed, &oldest)
-	if oldest.Valid {
-		s.Backlog.Oldest = time.UnixMilli(oldest.Int64)
-	}
-	return s, err
+	return publisher.update(ctx, c, p.ChannelRef, p.String(), fromPublisher(p), by)
 }
 
 func (c *Catalogue) CreateSubscription(ctx context.Context, s catalogue.Subscription) error {
 	if err := s.Check(); err != nil {
 		return err
 	}
-	return subscribing.create(ctx, c, s.ChannelRef, s.String(), relation{name: s.Subscription, about: s.About, depends: s.Depends, queue: s.Queue, accounts: s.Accounts, created: s.Created})
+	return subscribing.create(ctx, c, s.ChannelRef, s.String(), fromSubscription(s))
 }
 
 func (c *Catalogue) GetSubscription(ctx context.Context, s model.SubscriptionRef) (catalogue.Subscription, error) {
 	r, err := subscribing.get(ctx, c, s.ChannelRef, s.Subscription, s.String())
-	if err != nil {
-		return catalogue.Subscription{}, err
-	}
-	return c.subscription(ctx, r, s.ChannelRef)
+	return r.toSubscription(), err
 }
 
-func (c *Catalogue) ListSubscriptions(ctx context.Context, ch model.ChannelRef, p catalogue.Page) (out []catalogue.Subscription, err error) {
+func subscriptions(rs []relation) (out []catalogue.Subscription) {
+	for _, r := range rs {
+		out = append(out, r.toSubscription())
+	}
+	return out
+}
+
+func (c *Catalogue) ListSubscriptions(ctx context.Context, ch model.ChannelRef, p catalogue.Page) ([]catalogue.Subscription, error) {
 	rs, err := subscribing.list(ctx, c, ch, p)
+	return subscriptions(rs), err
+}
+
+func (c *Catalogue) ListAccountSubscriptions(ctx context.Context, a model.AccountRef, p catalogue.Page) ([]catalogue.Subscription, error) {
+	account, err := findAccount(ctx, c.read, a)
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range rs {
-		s, err := c.subscription(ctx, r, ch)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, s)
-	}
-	return out, nil
+	rs, err := subscribing.query(ctx, c.read, `
+		WHERE x.id IN (SELECT subscription_id FROM subscription_accounts WHERE account_id = ?) AND g.name || '/' || c.name || '/' || x.name > ?
+		ORDER BY g.name || '/' || c.name || '/' || x.name LIMIT ?`, account, p.After, p.Limit)
+	return subscriptions(rs), err
 }
 
-func (c *Catalogue) UpdateSubscription(ctx context.Context, s catalogue.Subscription) error {
+func (c *Catalogue) UpdateSubscription(ctx context.Context, s catalogue.Subscription, by catalogue.Created) error {
 	if err := s.Check(); err != nil {
 		return err
 	}
-	return subscribing.update(ctx, c, s.ChannelRef, s.String(), relation{name: s.Subscription, about: s.About, depends: s.Depends, queue: s.Queue, accounts: s.Accounts, version: s.Version})
+	return subscribing.update(ctx, c, s.ChannelRef, s.String(), fromSubscription(s), by)
 }

@@ -116,10 +116,14 @@ func (c *Catalogue) FetchWork(ctx context.Context, by model.AccountRef, item str
 			return err
 		}
 		w.Fetched = time.UnixMilli(at.UnixMilli())
-		_, err = tx.ExecContext(ctx, `
+		var subscription int64
+		if err := tx.QueryRowContext(ctx, `
 			UPDATE deliveries SET first_fetched = coalesce(first_fetched, ?1), last_fetched = ?1
-			WHERE (subscription_id, message_seq) = (SELECT subscription_id, message_seq FROM work WHERE id = ?2)`, at.UnixMilli(), item)
-		return err
+			WHERE (subscription_id, message_seq) = (SELECT subscription_id, message_seq FROM work WHERE id = ?2)
+			RETURNING subscription_id`, at.UnixMilli(), item).Scan(&subscription); err != nil {
+			return err
+		}
+		return fetched(ctx, tx, subscription, at)
 	})
 	if err != nil {
 		return catalogue.Work{}, err
@@ -148,12 +152,13 @@ func (c *Catalogue) FinishWork(ctx context.Context, by model.AccountRef, item st
 			return model.ErrMismatch
 		case outcome == "finished":
 			return nil
+		case outcome == "expired":
+			return settled("missed")
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE work SET ended_at = ?, outcome = 'finished' WHERE id = ?", at.UnixMilli(), item); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE deliveries SET state = 'acknowledged', settled_at = ? WHERE subscription_id = ? AND message_seq = ?", at.UnixMilli(), subscription, message)
-		return err
+		return acknowledge(ctx, tx, subscription, message, at)
 	})
 }
 
@@ -187,7 +192,13 @@ func (c *Catalogue) Requeue(ctx context.Context, by model.AccountRef, s model.Su
 		if _, err := tx.ExecContext(ctx, "UPDATE work SET ended_at = ?, outcome = 'requeued' WHERE subscription_id = ? AND message_seq = ? AND ended_at IS NULL", at.UnixMilli(), id, seq); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE deliveries SET state = 'pending', settled_at = NULL WHERE subscription_id = ? AND message_seq = ?", id, seq)
+		if _, err := tx.ExecContext(ctx, "UPDATE messages SET needs_content = 1 WHERE seq = ?", seq); err != nil {
+			return err
+		}
+		if err := needed(ctx, tx, fp); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE deliveries SET state = 'pending', settled_at = NULL, requeued_at = ? WHERE subscription_id = ? AND message_seq = ?", at.UnixMilli(), id, seq)
 		return err
 	})
 }

@@ -27,7 +27,7 @@ func (c *Catalogue) Claim(_ context.Context, r catalogue.Claim) (catalogue.Work,
 	if !s.Queue {
 		return catalogue.Work{}, false, fmt.Errorf("%w: %s", model.ErrNotQueue, r.Subscription)
 	}
-	i := slices.IndexFunc(s.deliveries, func(d *delivery) bool { return !d.acknowledged && d.current() == nil })
+	i := slices.IndexFunc(s.deliveries, (*delivery).waiting)
 	if i < 0 {
 		return catalogue.Work{}, false, nil
 	}
@@ -65,7 +65,7 @@ func (c *Catalogue) Claimed(_ context.Context, by model.AccountRef, ref model.Su
 
 func (c *Catalogue) findWork(by model.AccountRef, item string) (*claim, error) {
 	i := slices.IndexFunc(c.claims, func(w *claim) bool { return w.id == item && w.account == by })
-	if i < 0 || c.claims[i].ended && !c.claims[i].finished {
+	if i < 0 || c.claims[i].ended && !c.claims[i].finished && !c.claims[i].expired {
 		return nil, need(false, "work item", item)
 	}
 	return c.claims[i], nil
@@ -84,10 +84,12 @@ func (c *Catalogue) FetchWork(_ context.Context, by model.AccountRef, item strin
 		return catalogue.Work{}, err
 	}
 	w.d.fetched = at.Truncate(time.Millisecond)
+	s := c.subscriptions[w.subscription]
+	s.Activity.Fetched = later(s.Activity.Fetched, at)
 	return c.work(w), nil
 }
 
-func (c *Catalogue) FinishWork(_ context.Context, by model.AccountRef, item string, fp *model.Fingerprint, _ time.Time) error {
+func (c *Catalogue) FinishWork(_ context.Context, by model.AccountRef, item string, fp *model.Fingerprint, at time.Time) error {
 	defer c.lock()()
 	w, err := c.findWork(by, item)
 	if err != nil {
@@ -96,13 +98,17 @@ func (c *Catalogue) FinishWork(_ context.Context, by model.AccountRef, item stri
 	if fp != nil && *fp != w.d.m.fp {
 		return model.ErrMismatch
 	}
+	if w.expired {
+		return settled("missed")
+	}
 	if !w.ended {
-		w.ended, w.finished, w.d.acknowledged = true, true, true
+		w.ended, w.finished = true, true
+		c.subscriptions[w.subscription].acknowledge(w.d, at)
 	}
 	return nil
 }
 
-func (c *Catalogue) Requeue(_ context.Context, by model.AccountRef, ref model.SubscriptionRef, id string, _ time.Time) error {
+func (c *Catalogue) Requeue(_ context.Context, by model.AccountRef, ref model.SubscriptionRef, id string, at time.Time) error {
 	defer c.lock()()
 	s, err := c.findFor(by, ref, true)
 	if err != nil {
@@ -117,9 +123,20 @@ func (c *Catalogue) Requeue(_ context.Context, by model.AccountRef, ref model.Su
 	if !s.Queue && w == nil {
 		return fmt.Errorf("%w: %s", model.ErrNotQueue, ref)
 	}
+	if d.waiting() {
+		return nil
+	}
+	if d.missed {
+		return settled("missed")
+	}
+	b := c.blobs[d.m.fp]
+	if b == nil {
+		return fmt.Errorf("%w: its content is no longer kept", model.ErrSettled)
+	}
 	if w != nil {
 		w.ended = true
 	}
-	d.acknowledged = false
+	d.acknowledged, d.requeued = time.Time{}, at.Truncate(time.Millisecond)
+	d.m.done, b.unneeded = false, time.Time{}
 	return nil
 }

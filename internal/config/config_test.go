@@ -29,12 +29,12 @@ func TestExampleMatchesDefaults(t *testing.T) {
 }
 
 func TestSettings(t *testing.T) {
-	c, err := Read(strings.NewReader("max_file_bytes: 5\nstaging_days: 2\nstaging_quota_bytes: 0\nupload_shortcut: off\nfree_space_floor_percent: 2.5\ntrusted_networks: [10.0.0.0/8, 'fd00::/8']\n"))
+	c, err := Read(strings.NewReader("max_file_bytes: 5\nstaging_days: 2\nstaging_quota_bytes: 0\nupload_shortcut: off\nfree_space_floor_percent: 2.5\nkeep_unreferenced_hours: 0\nreview_months: 3\ntrusted_networks: [10.0.0.0/8, 'fd00::/8']\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := c.Settings()
-	if s.MaxFile != 5 || s.StagingLife != 48*time.Hour || s.StagingQuota == nil || *s.StagingQuota != 0 || s.Shortcut != catalogue.ShortcutOff || s.MinFree != 0.025 {
+	if s.MaxFile != 5 || s.StagingLife != 48*time.Hour || s.StagingQuota == nil || *s.StagingQuota != 0 || s.Shortcut != catalogue.ShortcutOff || s.MinFree != 0.025 || s.KeepUnneeded != 0 || s.ReviewMonths != 3 {
 		t.Errorf("settings are %+v", s)
 	}
 	if n := c.Trusted(); len(n) != 2 || n[0].String() != "10.0.0.0/8" {
@@ -45,6 +45,10 @@ func TestSettings(t *testing.T) {
 func TestRefused(t *testing.T) {
 	for text, want := range map[string]string{
 		"staging_days: 3\n---\nstaging_days: 4":                        "one YAML document",
+		"keep_unreferenced_hours: -1":                                  "keep_unreferenced_hours",
+		"keep_unreferenced_hours: 1000000":                             "keep_unreferenced_hours",
+		"review_months: -1":                                            "review_months",
+		"metrics: {listen: 8482}":                                      "metrics",
 		"stagingdays: 3":                                               "stagingdays",
 		"staging_days: 3\nstaging_days: 4":                             "already",
 		"staging_days: 200000":                                         "staging_days",
@@ -75,7 +79,7 @@ func TestRefused(t *testing.T) {
 			t.Errorf("%q: %v, want something about %q", text, err, want)
 		}
 	}
-	for _, text := range []string{"management: {listen: ':1', certificate: x, key: y}", "management: {listen: '10.1.1.1:8481', plain_http: true}", "management: {listen: 'localhost:1'}", "management: {listen: '[::1]:1'}"} {
+	for _, text := range []string{"management: {listen: ':1', certificate: x, key: y}", "metrics: {listen: ''}", "management: {listen: '10.1.1.1:8481', plain_http: true}", "management: {listen: 'localhost:1'}", "management: {listen: '[::1]:1'}"} {
 		if _, err := Read(strings.NewReader(text)); err != nil {
 			t.Errorf("%q: %v", text, err)
 		}

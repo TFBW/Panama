@@ -80,16 +80,18 @@ func TestManageEverything(t *testing.T) {
 		{"/v1/new/-/accounts", "/v1/new/-/accounts/a", `{"name":"a","title":"T","kind":"person","team":"Tm","contact":"C","staging_quota_bytes":5,"disabled":false}`,
 			`{"group":"new","administrator":false,"created_by":"it/admin"}`, `{"kind":"system","staging_quota_bytes":null,"disabled":true}`,
 			`{"name":"a","title":"T","kind":"system","staging_quota_bytes":null,"disabled":true}`},
-		{"/v1/new/-/channels", "/v1/new/c", `{"name":"c",` + about + `,"content":"CSV"}`, `{"group":"new","readers":0}`,
-			`{"content":"XML"}`, `{"content":"XML","purpose":"P"}`},
-		{"/v1/new/c/publishers", "/v1/new/c/publishers/p", `{"name":"p",` + about + `,"accounts":["isp/site","new/a"]}`, `{"created_by":"it/admin"}`,
-			`{"accounts":["isp/colleague"],"name":"p"}`, `{"accounts":["isp/colleague"],"team":"Tm"}`},
-		{"/v1/new/c/subscriptions", "/v1/new/c/subscriptions/s", `{"name":"s",` + about + `,"depends":"D","accounts":["billing/reader"]}`,
-			`{"channel":"new/c","queue":false,"claimed_messages":0,"pending_messages":0,"pending_bytes":0,"oldest_pending":null}`, `{"depends":"","queue":true}`, `{"depends":"","queue":true,"accounts":["billing/reader"]}`},
+		{"/v1/new/-/channels", "/v1/new/c", `{"name":"c",` + about + `,"content":"CSV","retention":{"days":30}}`, `{"group":"new","readers":0,"retention":{"days":30,"alert_after_days":null,"early_release":true}}`,
+			`{"content":"XML","retention":{"alert_after_days":2.5}}`, `{"content":"XML","purpose":"P","retention":{"days":30,"alert_after_days":2.5,"early_release":true}}`},
+		{"/v1/new/c/publishers", "/v1/new/c/publishers/p", `{"name":"p",` + about + `,"accounts":["isp/site","new/a"],"expected_gap_hours":0.5}`, `{"created_by":"it/admin","overdue":false,"last_published":null}`,
+			`{"accounts":["isp/colleague"],"name":"p","expected_gap_hours":null}`, `{"accounts":["isp/colleague"],"team":"Tm","expected_gap_hours":null}`},
+		{"/v1/new/c/subscriptions", "/v1/new/c/subscriptions/s", `{"name":"s",` + about + `,"depends":"D","accounts":["billing/reader"],"review_by":"2030-02-28"}`,
+			`{"channel":"new/c","queue":false,"claimed_messages":0,"pending_messages":0,"pending_bytes":0,"oldest_pending":null}`, `{"depends":"","queue":true,"review_by":null}`, `{"depends":"","queue":true,"accounts":["billing/reader"],"review_by":null}`},
 	} {
 		f.want("not yet there", f.do(admin, "GET", c.item, nil), 404, "not found")
 		made := f.want("create "+c.item, f.post(admin, c.list, c.in), 201, "{")
-		f.has("created "+c.item, made, c.in)
+		if !strings.Contains(c.in, `"retention"`) { // which comes back with the rest of it
+			f.has("created "+c.item, made, c.in)
+		}
 		f.has("created "+c.item, made, c.extra)
 		f.want("create again", f.post(admin, c.list, c.in), 409, "exists")
 
@@ -138,6 +140,7 @@ func TestOnlyAdministratorsManage(t *testing.T) {
 		{"GET", "/v1/isp/-/accounts/site", ""},
 		{"GET", "/v1/it/-/accounts/admin/credentials", ""},
 		{"DELETE", "/v1/it/-/accounts/admin/credentials/x", ""},
+		{"POST", "/v1/isp/logs/subscriptions/archive/silence", `{"until":null,"note":"x"}`},
 	} {
 		types := map[string]string{"PATCH": "application/merge-patch+json", "POST": "application/json"}
 		send := func(as string) response {
@@ -151,7 +154,8 @@ func TestOnlyAdministratorsManage(t *testing.T) {
 	}
 	// Every relation is there for all to see.
 	for _, p := range []string{"/v1/-/groups", "/v1/isp/-", "/v1/isp/-/channels", "/v1/isp/logs", "/v1/isp/logs/publishers", "/v1/isp/logs/publishers/sites",
-		"/v1/isp/logs/subscriptions", "/v1/isp/logs/subscriptions/archive"} {
+		"/v1/isp/logs/subscriptions", "/v1/isp/logs/subscriptions/archive", "/v1/isp/logs/impact", "/v1/isp/logs/notes",
+		"/v1/isp/logs/publishers/sites/notes", "/v1/isp/logs/subscriptions/archive/notes", "/v1/isp/logs/subscriptions/archive/follow-up"} {
 		f.want(p, f.do(site, "GET", p, nil), 200, "{")
 	}
 }
@@ -169,7 +173,15 @@ func TestRefusedRecords(t *testing.T) {
 		{`{"purpose":"P","team":"T"}`, 422, `"field":"name"`},
 		{`{"name":"x","Purpose":"P","team":"T"}`, 422, `"field":"Purpose"`},
 		{`{"name":"x","purpose":"P","team":["T"]}`, 422, `"field":"team"`},
-		{`{"name":"x","purpose":"P","team":"T","retention":{}}`, 422, `"field":"retention"`},
+		{`{"name":"x","purpose":"P","team":"T","naming":{}}`, 422, `"field":"naming"`},
+		{`{"name":"x","purpose":"P","team":"T","retention":7}`, 422, `"field":"retention"`},
+		{`{"name":"x","purpose":"P","team":"T","retention":{"dayz":7}}`, 422, `"field":"retention.dayz"`},
+		{`{"name":"x","purpose":"P","team":"T","retention":{"days":"7"}}`, 422, `"field":"retention.days"`},
+		{`{"name":"x","purpose":"P","team":"T","retention":{"days":7.5}}`, 422, `"field":"retention.days"`},
+		{`{"name":"x","purpose":"P","team":"T","retention":{"days":0}}`, 422, `"field":"retention.days"`},
+		{`{"name":"x","purpose":"P","team":"T","retention":{"days":3651}}`, 422, `"field":"retention.days"`},
+		{`{"name":"x","purpose":"P","team":"T","retention":{"days":1e99}}`, 422, `"field":"retention.days"`},
+		{`{"name":"x","purpose":"P","team":"T","retention":{"days":7,"alert_after_days":8}}`, 422, `"field":"retention.alert_after_days"`},
 		{`[]`, 400, "bad_request"},
 		{`null`, 400, "bad_request"},
 		{`{"name":"x"} {}`, 400, "bad_request"},

@@ -12,7 +12,7 @@ import (
 )
 
 func authenticate(c catalogue.Catalogue, a model.AccountRef, hash [32]byte) error {
-	got, err := c.Authenticate(ctx, a, hash)
+	got, _, err := c.Authenticate(ctx, a, hash)
 	if err == nil && got.AccountRef != a {
 		return fmt.Errorf("authenticated %s as %s", a, got.AccountRef)
 	}
@@ -36,16 +36,18 @@ func same[T any](t *testing.T, what string, got T, err error, want T, at func(*T
 }
 
 var (
-	about = catalogue.About{Title: "T", Purpose: "Pürpose\nin two lines", Team: "Tm", Contact: "C"}
-	quota = int64(5)
-	inG   = model.ChannelRef{Group: "g", Channel: "c"}
+	about        = catalogue.About{Title: "T", Purpose: "Pürpose\nin two lines", Team: "Tm", Contact: "C"}
+	quota        = int64(5)
+	quarter, gap = 0.25, 25.5
+	review       = time.Date(2027, 3, 4, 0, 0, 0, 0, time.UTC)
+	inG          = model.ChannelRef{Group: "g", Channel: "c"}
 
 	fullGroup   = catalogue.Group{Name: "g", Title: "T", Team: "Tm", Contact: "C", Created: by, Version: 1}
 	fullAccount = catalogue.Account{AccountRef: model.AccountRef{Group: "g", Account: "a"}, Title: "T", Kind: catalogue.Person, Team: "Tm", Contact: "C",
 		StagingQuota: &quota, Created: by, Version: 1}
-	fullChannel      = catalogue.Channel{ChannelRef: inG, About: about, Content: "CSV", Created: by, Version: 1}
-	fullPublisher    = catalogue.Publisher{PublisherRef: model.PublisherRef{ChannelRef: inG, Publisher: "p"}, About: about, Accounts: []model.AccountRef{loader, site1}, Created: by, Version: 1}
-	fullSubscription = catalogue.Subscription{SubscriptionRef: model.SubscriptionRef{ChannelRef: inG, Subscription: "s"}, About: about, Depends: "invoices",
+	fullChannel      = catalogue.Channel{Retention: catalogue.Retention{Days: 30, AlertAfterDays: &quarter, EarlyRelease: true}, ChannelRef: inG, About: about, Content: "CSV", Created: by, Version: 1}
+	fullPublisher    = catalogue.Publisher{PublisherRef: model.PublisherRef{ChannelRef: inG, Publisher: "p"}, About: about, ExpectedGapHours: &gap, Accounts: []model.AccountRef{loader, site1}, Created: by, Version: 1}
+	fullSubscription = catalogue.Subscription{SubscriptionRef: model.SubscriptionRef{ChannelRef: inG, Subscription: "s"}, About: about, Depends: "invoices", ReviewBy: review, Retention: catalogue.Retention{Days: 30, AlertAfterDays: &quarter, EarlyRelease: true},
 		Accounts: []model.AccountRef{loader, site1}, Created: by, Version: 1}
 )
 
@@ -109,7 +111,7 @@ func records(t *testing.T, c catalogue.Catalogue) {
 		a, err := c.GetAccount(ctx, account(name))
 		want(t, "get "+name, err, nil)
 		a.Disabled = d
-		return c.UpdateAccount(ctx, a)
+		return c.UpdateAccount(ctx, a, by)
 	}
 	want(t, "disable the only administrator", disable("g/boss", true), model.ErrLastAdministrator)
 	want(t, "second administrator", c.MakeAdministrator(ctx, fullAccount.AccountRef), nil)
@@ -203,42 +205,47 @@ func updates(t *testing.T, c catalogue.Catalogue) {
 
 	g := fullGroup
 	g.Title, g.Team, g.Contact, g.Created = "T2", "Tm2", "C2", later
-	want(t, "update group", c.UpdateGroup(ctx, g), nil)
-	want(t, "update group again", c.UpdateGroup(ctx, g), model.ErrStale)
+	want(t, "update group", c.UpdateGroup(ctx, g, by), nil)
+	want(t, "update group again", c.UpdateGroup(ctx, g, by), model.ErrStale)
 	g.Created, g.Version = by, 2
 	got, err := c.GetGroup(ctx, "g")
 	same(t, "group", got, err, g, groupAt)
 
 	a := fullAccount
 	a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.Disabled, a.Administrator, a.Created = "T2", catalogue.System, "Tm2", "C2", nil, true, true, later
-	want(t, "update account", c.UpdateAccount(ctx, a), nil)
-	want(t, "update account again", c.UpdateAccount(ctx, a), model.ErrStale)
+	want(t, "update account", c.UpdateAccount(ctx, a, by), nil)
+	want(t, "update account again", c.UpdateAccount(ctx, a, by), model.ErrStale)
 	a.Created, a.Version, a.Administrator = by, 2, false
 	gotA, err := c.GetAccount(ctx, a.AccountRef)
 	same(t, "account", gotA, err, a, accountAt)
 
 	ch := fullChannel
 	ch.About, ch.Content, ch.Created, ch.Readers = new, "XML", later, 99
-	want(t, "update channel", c.UpdateChannel(ctx, ch), nil)
-	want(t, "update channel again", c.UpdateChannel(ctx, ch), model.ErrStale)
+	ch.Retention = catalogue.Retention{Days: 3}
+	want(t, "update channel", c.UpdateChannel(ctx, ch, by), nil)
+	want(t, "update channel again", c.UpdateChannel(ctx, ch, by), model.ErrStale)
 	ch.Created, ch.Version, ch.Readers = by, 2, 1
 	gotC, err := c.GetChannel(ctx, inG)
 	same(t, "channel", gotC, err, ch, channelAt)
 
 	p := fullPublisher
 	p.About, p.Accounts, p.Created = new, []model.AccountRef{site2, site1}, later
-	want(t, "update publisher", c.UpdatePublisher(ctx, p), nil)
-	want(t, "update publisher again", c.UpdatePublisher(ctx, p), model.ErrStale)
+	p.ExpectedGapHours, p.Messages, p.Bytes, p.LastPublished = nil, 99, 99, now
+	want(t, "update publisher", c.UpdatePublisher(ctx, p, by), nil)
+	want(t, "update publisher again", c.UpdatePublisher(ctx, p, by), model.ErrStale)
 	p.Accounts, p.Created, p.Version = []model.AccountRef{site1, site2}, by, 2
+	p.Messages, p.Bytes, p.LastPublished = 0, 0, time.Time{}
 	gotP, err := c.GetPublisher(ctx, p.PublisherRef)
 	same(t, "publisher", gotP, err, p, publisherAt)
 
 	s := fullSubscription
-	s.Queue = true
+	s.Queue, s.ReviewBy, s.SilencedUntil, s.Activity.Misses = true, time.Time{}, now, 99
+	s.Retention = catalogue.Retention{Days: 99}
 	s.About, s.Depends, s.Accounts, s.Created, s.Backlog.Messages = new, "", []model.AccountRef{site2}, later, 99
-	want(t, "update subscription", c.UpdateSubscription(ctx, s), nil)
-	want(t, "update subscription again", c.UpdateSubscription(ctx, s), model.ErrStale)
+	want(t, "update subscription", c.UpdateSubscription(ctx, s, by), nil)
+	want(t, "update subscription again", c.UpdateSubscription(ctx, s, by), model.ErrStale)
 	s.Created, s.Version, s.Backlog.Messages = by, 2, 0
+	s.Retention, s.SilencedUntil, s.Activity.Misses = catalogue.Retention{Days: 3}, time.Time{}, 0
 	gotS, err := c.GetSubscription(ctx, s.SubscriptionRef)
 	same(t, "subscription", gotS, err, s, subscriptionAt)
 
@@ -250,15 +257,15 @@ func updates(t *testing.T, c catalogue.Catalogue) {
 
 	// A refused update changes nothing.
 	p.Accounts, p.Title = []model.AccountRef{account("isp/nobody")}, "T3"
-	want(t, "unknown account", c.UpdatePublisher(ctx, p), model.ErrNotFound)
+	want(t, "unknown account", c.UpdatePublisher(ctx, p, by), model.ErrNotFound)
 	p.Accounts = nil
-	want(t, "no accounts", c.UpdatePublisher(ctx, p), model.ErrInvalid)
+	want(t, "no accounts", c.UpdatePublisher(ctx, p, by), model.ErrInvalid)
 	if gotP, _ = c.GetPublisher(ctx, p.PublisherRef); gotP.Title != "T2" || len(gotP.Accounts) != 2 {
 		t.Errorf("after refused updates: %+v", gotP)
 	}
 	ch.Purpose = ""
-	want(t, "no purpose", c.UpdateChannel(ctx, ch), model.ErrInvalid)
-	want(t, "no such group", c.UpdateGroup(ctx, catalogue.Group{Name: "x", Version: 1}), model.ErrNotFound)
+	want(t, "no purpose", c.UpdateChannel(ctx, ch, by), model.ErrInvalid)
+	want(t, "no such group", c.UpdateGroup(ctx, catalogue.Group{Name: "x", Version: 1}, by), model.ErrNotFound)
 }
 
 func roles(t *testing.T, c catalogue.Catalogue) {
@@ -306,7 +313,7 @@ func disabled(t *testing.T, c catalogue.Catalogue) {
 		a, err := c.GetAccount(ctx, site1)
 		a.Disabled = d
 		want(t, "get", err, nil)
-		want(t, "update", c.UpdateAccount(ctx, a), nil)
+		want(t, "update", c.UpdateAccount(ctx, a, by), nil)
 	}
 	set(true)
 	want(t, "while disabled", authenticate(c, site1, [32]byte{}), model.ErrBadSecret)

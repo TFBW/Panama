@@ -26,12 +26,17 @@ type Config struct {
 		Port      `yaml:",inline"`
 		PlainHTTP bool `yaml:"plain_http"`
 	} `yaml:"management"`
+	Metrics struct {
+		Listen string `yaml:"listen"`
+	} `yaml:"metrics"`
 	ClientCAs       []CA     `yaml:"client_cas"`
 	TrustedNetworks []string `yaml:"trusted_networks"`
 	MaxFileBytes    *int64   `yaml:"max_file_bytes"`
 	StagingDays     int      `yaml:"staging_days"`
 	StagingQuota    *int64   `yaml:"staging_quota_bytes"`
 	UploadShortcut  string   `yaml:"upload_shortcut"`
+	KeepUnneeded    int      `yaml:"keep_unreferenced_hours"`
+	ReviewMonths    int      `yaml:"review_months"`
 	FreeSpaceFloor  float64  `yaml:"free_space_floor_percent"`
 
 	networks []netip.Prefix
@@ -89,6 +94,13 @@ management:
   listen: 127.0.0.1:8481
   plain_http: false
 
+# Where Prometheus and the like can read /metrics. It asks nobody who they are, and
+# tells them the names of everything here, so think before letting other machines
+# reach it. An empty address turns it off. Each group's own metrics are also on
+# the management port, for anyone who can sign in.
+metrics:
+  listen: 127.0.0.1:8482
+
 # CAs whose certificates can identify clients. This is only about clients: do not
 # list a public CA, nor the server's own unless it issues certificates to clients
 # too. The name is for referring to it when registering an account's
@@ -117,6 +129,14 @@ staging_quota_bytes: null
 # account's own "group", on the whole "server", or not at all ("off").
 upload_shortcut: group
 
+# How long to keep a file after nothing needs it any longer. That is time to put
+# a mistake right, such as by queueing finished work again.
+keep_unreferenced_hours: 24
+
+# How long until somebody should confirm that a new subscription is still needed.
+# Nothing happens if nobody does, except that it is flagged. 0 means never.
+review_months: 12
+
 # Refuse uploads that would leave less of the disk free than this.
 free_space_floor_percent: 10
 `
@@ -131,6 +151,9 @@ func Default() Config {
 	c.Transfer.Listen = "127.0.0.1:8480"
 	c.Management.Listen = "127.0.0.1:8481"
 	c.StagingDays = 7
+	c.Metrics.Listen = "127.0.0.1:8482"
+	c.KeepUnneeded = 24
+	c.ReviewMonths = 12
 	c.UploadShortcut = "group"
 	c.FreeSpaceFloor = 10
 	c.Transfer.ClientCertificates, c.Management.ClientCertificates = "off", "off"
@@ -186,6 +209,9 @@ func (c *Config) check() error {
 	if c.Management.Certificate != "" && c.Management.PlainHTTP {
 		return errors.New("management: plain_http cannot be true with a certificate, which means HTTPS")
 	}
+	if _, _, err := net.SplitHostPort(c.Metrics.Listen); err != nil && c.Metrics.Listen != "" {
+		return fmt.Errorf("metrics: listen: %q is not an address and port, such as 127.0.0.1:8482", c.Metrics.Listen)
+	}
 	seen := map[string]bool{}
 	for _, ca := range c.ClientCAs {
 		if err := model.CheckName(ca.Name); err != nil {
@@ -217,6 +243,10 @@ func (c *Config) check() error {
 		return fmt.Errorf("staging_days must be from 1 to %d", maxStagingDays)
 	case c.StagingQuota != nil && *c.StagingQuota < 0:
 		return errors.New("staging_quota_bytes cannot be negative; use null for no limit")
+	case c.KeepUnneeded < 0 || c.KeepUnneeded > 24*maxStagingDays:
+		return fmt.Errorf("keep_unreferenced_hours must be from 0 to %d", 24*maxStagingDays)
+	case c.ReviewMonths < 0 || c.ReviewMonths > 120:
+		return errors.New("review_months must be from 0 to 120")
 	case !(c.FreeSpaceFloor >= 0 && c.FreeSpaceFloor <= 100):
 		return errors.New("free_space_floor_percent must be from 0 to 100")
 	}
@@ -272,6 +302,8 @@ func (c Config) Settings() core.Settings {
 	}
 	s.StagingLife = time.Duration(c.StagingDays) * 24 * time.Hour
 	s.StagingQuota = c.StagingQuota
+	s.KeepUnneeded = time.Duration(c.KeepUnneeded) * time.Hour
+	s.ReviewMonths = c.ReviewMonths
 	s.Shortcut = shortcuts[c.UploadShortcut]
 	s.MinFree = c.FreeSpaceFloor / 100
 	return s

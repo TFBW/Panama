@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,7 +43,10 @@ type kind[R, I any] struct {
 	list   func(context.Context, *http.Request, catalogue.Page) ([]R, error)
 	get    func(ctx context.Context, r *http.Request, name string) (R, error)
 	create func(context.Context, R) error
-	update func(context.Context, R) error
+	update func(context.Context, R, catalogue.Created) error
+
+	defaults I        // for fields that a client leaves out or sets to null
+	initial  func() I // if a new record starts with anything else
 
 	name  func(R) string
 	input func(R) I
@@ -87,13 +91,9 @@ func register[R, I any](s *Server, k kind[R, I], lists registrar, list string, i
 	}
 
 	lists("GET "+list, reader(func(w http.ResponseWriter, r *http.Request, _ caller) error {
-		page := catalogue.Page{After: r.URL.Query().Get("after"), Limit: defaultLimit}
-		if l := r.URL.Query().Get("limit"); l != "" {
-			n, err := strconv.Atoi(l)
-			if err != nil || n < 1 || n > maxLimit {
-				return &badRequest{"limit", fmt.Sprintf("limit must be from 1 to %d", maxLimit)}
-			}
-			page.Limit = n
+		page, err := pageOf(r)
+		if err != nil {
+			return err
 		}
 		page.Limit++ // to see whether there are more
 		records, err := k.list(r.Context(), r, page)
@@ -117,11 +117,15 @@ func register[R, I any](s *Server, k kind[R, I], lists registrar, list string, i
 	}))
 
 	lists("POST "+list, administrator(func(w http.ResponseWriter, r *http.Request, by caller) error {
-		fields, err := readObject(w, r, "application/json")
+		body, err := readObject(w, r, "application/json")
 		if err != nil {
 			return err
 		}
-		in, err := decode[I](k.what, fields)
+		from := k.defaults
+		if k.initial != nil {
+			from = k.initial()
+		}
+		in, err := decode(k.what, from, body, k.defaults)
 		if err != nil {
 			return err
 		}
@@ -129,7 +133,7 @@ func register[R, I any](s *Server, k kind[R, I], lists registrar, list string, i
 		if err := k.set(r, &record, in); err != nil {
 			return err
 		}
-		*k.created(&record) = catalogue.Created{At: s.Storage.Now(), By: by.String()}
+		*k.created(&record) = s.now(by)
 		if err := k.create(r.Context(), record); err != nil {
 			return err
 		}
@@ -150,7 +154,7 @@ func register[R, I any](s *Server, k kind[R, I], lists registrar, list string, i
 		return nil
 	}))
 
-	items("PATCH "+item, administrator(func(w http.ResponseWriter, r *http.Request, _ caller) error {
+	items("PATCH "+item, administrator(func(w http.ResponseWriter, r *http.Request, by caller) error {
 		match := r.Header.Get("If-Match")
 		if match == "" {
 			return errNoVersion
@@ -166,12 +170,7 @@ func register[R, I any](s *Server, k kind[R, I], lists registrar, list string, i
 		if match != strconv.Quote(strconv.FormatInt(*k.version(&record), 10)) {
 			return model.ErrStale
 		}
-		fields, err := object(k.input(record))
-		if err != nil {
-			return err
-		}
-		maps.Copy(fields, patch)
-		in, err := decode[I](k.what, fields)
+		in, err := decode(k.what, k.input(record), patch, k.defaults)
 		if err != nil {
 			return err
 		}
@@ -182,7 +181,7 @@ func register[R, I any](s *Server, k kind[R, I], lists registrar, list string, i
 		if k.name(record) != name {
 			return model.InvalidField("name", "the name of a %s cannot be changed; change its title instead", k.what)
 		}
-		if err := k.update(r.Context(), record); err != nil {
+		if err := k.update(r.Context(), record, s.now(by)); err != nil {
 			return err
 		}
 		if record, err = k.get(r.Context(), r, name); err != nil {
@@ -193,13 +192,31 @@ func register[R, I any](s *Server, k kind[R, I], lists registrar, list string, i
 	}))
 }
 
+// pageOf says which part of a list a request is for.
+func pageOf(r *http.Request) (catalogue.Page, error) {
+	page := catalogue.Page{After: r.URL.Query().Get("after"), Limit: defaultLimit}
+	if l := r.URL.Query().Get("limit"); l != "" {
+		n, err := strconv.Atoi(l)
+		if err != nil || n < 1 || n > maxLimit {
+			return page, &badRequest{"limit", fmt.Sprintf("limit must be from 1 to %d", maxLimit)}
+		}
+		page.Limit = n
+	}
+	return page, nil
+}
+
+// now is who is doing something, and when.
+func (s *Server) now(by caller) catalogue.Created {
+	return catalogue.Created{At: s.Storage.Now(), By: by.String()}
+}
+
 // json sends a reply that is always JSON.
 func (s *Server) json(w http.ResponseWriter, status int, v any) {
 	s.send(w, status, "", v)
 }
 
 // readObject reads the JSON object in the body of a request.
-func readObject(w http.ResponseWriter, r *http.Request, want string) (map[string]json.RawMessage, error) {
+func readObject(w http.ResponseWriter, r *http.Request, want string) (fields, error) {
 	// Insisting on the type stops a web page from sending one of these with an
 	// ordinary form.
 	if got, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); got != want {
@@ -209,34 +226,71 @@ func readObject(w http.ResponseWriter, r *http.Request, want string) (map[string
 	if err != nil {
 		return nil, &badRequest{"", fmt.Sprintf("the body could not be read: %v", err)}
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(b, &fields); err != nil || fields == nil {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	var out fields
+	if err := d.Decode(&out); err != nil || out == nil {
 		return nil, &badRequest{"", "the body is not a JSON object"}
 	}
-	return fields, nil
+	if _, err := d.Token(); err != io.EOF {
+		return nil, &badRequest{"", "there is something after the JSON object in the body"}
+	}
+	return out, nil
 }
 
-func object(v any) (fields map[string]json.RawMessage, err error) {
+type fields = map[string]any
+
+// object turns v into JSON and back, to see it as a client would.
+func object(v any) (out fields, err error) {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
 	}
-	return fields, json.Unmarshal(b, &fields)
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	return out, d.Decode(&out)
 }
 
-// decode turns fields into an I, whose own fields must all be in its JSON. A
-// null is the same as leaving the field out.
-func decode[I any](what string, fields map[string]json.RawMessage) (in I, err error) {
-	known, err := object(in)
+// merge changes some fields as a JSON merge patch says: objects field by field,
+// and anything else as a whole. A null puts back the default. Only fields that
+// have a default are allowed, so that a mistake is not ignored.
+func merge(what, prefix string, to, patch, defaults fields) error {
+	for _, f := range slices.Sorted(maps.Keys(patch)) {
+		usual, ok := defaults[f]
+		if !ok {
+			return model.InvalidField(prefix+f, "%q is not something that can be set on a %s, at least in this version", prefix+f, what)
+		}
+		inner, isObject := patch[f].(fields)
+		usualInner, hasInner := usual.(fields)
+		switch {
+		case patch[f] == nil:
+			to[f] = usual
+		case isObject && hasInner:
+			if err := merge(what, prefix+f+".", to[f].(fields), inner, usualInner); err != nil {
+				return err
+			}
+		default:
+			to[f] = patch[f]
+		}
+	}
+	return nil
+}
+
+// decode applies a client's fields to what is there already, which it does not
+// change.
+func decode[I any](what string, from I, patch fields, defaults I) (in I, err error) {
+	to, err := object(from)
 	if err != nil {
 		return in, err
 	}
-	for _, f := range slices.Sorted(maps.Keys(fields)) {
-		if _, ok := known[f]; !ok {
-			return in, model.InvalidField(f, "%q is not something that can be set on a %s, at least in this version", f, what)
-		}
+	usual, err := object(defaults)
+	if err != nil {
+		return in, err
 	}
-	b, err := json.Marshal(fields)
+	if err := merge(what, "", to, patch, usual); err != nil {
+		return in, err
+	}
+	b, err := json.Marshal(to)
 	if err != nil {
 		return in, err
 	}
@@ -287,18 +341,27 @@ type accountInput struct {
 
 type channelInput struct {
 	aboutInput
-	Content string `json:"content"`
+	Content   string        `json:"content"`
+	Retention retentionJSON `json:"retention"`
+}
+
+type retentionJSON struct {
+	Days           int      `json:"days"`
+	AlertAfterDays *float64 `json:"alert_after_days"`
+	EarlyRelease   bool     `json:"early_release"`
 }
 
 type publisherInput struct {
 	aboutInput
-	Accounts []string `json:"accounts"`
+	Accounts    []string `json:"accounts"`
+	ExpectedGap *float64 `json:"expected_gap_hours"`
 }
 
 type subscriptionInput struct {
 	aboutInput
 	Depends  string   `json:"depends"`
 	Queue    bool     `json:"queue"`
+	ReviewBy *string  `json:"review_by"`
 	Accounts []string `json:"accounts"`
 }
 
@@ -392,10 +455,11 @@ func (s *Server) accounts() kind[catalogue.Account, accountInput] {
 		show: func(a catalogue.Account) any {
 			return struct {
 				accountInput
-				Group         string `json:"group"`
-				Administrator bool   `json:"administrator"`
+				Group         string  `json:"group"`
+				Administrator bool    `json:"administrator"`
+				LastSeen      *string `json:"last_seen"`
 				createdJSON
-			}{input(a), a.Group, a.Administrator, origin(a.Created)}
+			}{input(a), a.Group, a.Administrator, stampOrNull(a.LastSeen), origin(a.Created)}
 		},
 		set: func(r *http.Request, a *catalogue.Account, in accountInput) error {
 			a.AccountRef = model.AccountRef{Group: r.PathValue("group"), Account: in.Name}
@@ -410,10 +474,11 @@ func (s *Server) accounts() kind[catalogue.Account, accountInput] {
 func (s *Server) channels() kind[catalogue.Channel, channelInput] {
 	c := s.Storage.Catalogue
 	input := func(ch catalogue.Channel) channelInput {
-		return channelInput{aboutOf(ch.Channel, ch.About), ch.Content}
+		return channelInput{aboutOf(ch.Channel, ch.About), ch.Content, retentionJSON(ch.Retention)}
 	}
 	return kind[catalogue.Channel, channelInput]{
-		what: "channel",
+		what:     "channel",
+		defaults: channelInput{Retention: retentionJSON(catalogue.DefaultRetention)},
 		list: func(ctx context.Context, r *http.Request, p catalogue.Page) ([]catalogue.Channel, error) {
 			return c.ListChannels(ctx, r.PathValue("group"), p)
 		},
@@ -434,7 +499,7 @@ func (s *Server) channels() kind[catalogue.Channel, channelInput] {
 		},
 		set: func(r *http.Request, ch *catalogue.Channel, in channelInput) error {
 			ch.ChannelRef = model.ChannelRef{Group: r.PathValue("group"), Channel: in.Name}
-			ch.About, ch.Content = in.about(), in.Content
+			ch.About, ch.Content, ch.Retention = in.about(), in.Content, catalogue.Retention(in.Retention)
 			return nil
 		},
 		created: func(ch *catalogue.Channel) *catalogue.Created { return &ch.Created },
@@ -442,11 +507,71 @@ func (s *Server) channels() kind[catalogue.Channel, channelInput] {
 	}
 }
 
+func publisherFields(p catalogue.Publisher) publisherInput {
+	return publisherInput{aboutOf(p.Publisher, p.About), names(p.Accounts), p.ExpectedGapHours}
+}
+
+func (s *Server) showPublisher(p catalogue.Publisher) any {
+	return struct {
+		publisherInput
+		Overdue       bool    `json:"overdue"`
+		LastPublished *string `json:"last_published"`
+		createdJSON
+	}{publisherFields(p), p.Overdue(s.Storage.Now()), stampOrNull(p.LastPublished), origin(p.Created)}
+}
+
+func subscriptionFields(p catalogue.Subscription) subscriptionInput {
+	return subscriptionInput{aboutInput: aboutOf(p.Subscription, p.About), Depends: p.Depends, Queue: p.Queue, ReviewBy: dateOrNull(p.ReviewBy), Accounts: names(p.Accounts)}
+}
+
+func (s *Server) showSubscription(p catalogue.Subscription) any {
+	now := s.Storage.Now()
+	var silenced *string // only while it lasts
+	if p.Silenced(now) {
+		silenced = stampOrNull(p.SilencedUntil)
+	}
+	return struct {
+		subscriptionInput
+		Channel          string           `json:"channel"`
+		Health           catalogue.Health `json:"health"`
+		PendingMessages  int64            `json:"pending_messages"`
+		PendingBytes     int64            `json:"pending_bytes"`
+		OldestPending    *string          `json:"oldest_pending"`
+		ClaimedMessages  int64            `json:"claimed_messages"`
+		LastSeen         *string          `json:"last_seen"`
+		LastFetched      *string          `json:"last_fetched"`
+		LastAcknowledged *string          `json:"last_acknowledged"`
+		MissedMessages   int64            `json:"missed_messages"`
+		LastMissed       *string          `json:"last_missed"`
+		SilencedUntil    *string          `json:"silenced_until"`
+		createdJSON
+	}{subscriptionFields(p), p.ChannelRef.String(), p.Health(now),
+		p.Backlog.Messages, p.Backlog.Bytes, stampOrNull(p.Backlog.Oldest), p.Backlog.Claimed,
+		stampOrNull(p.Activity.LastSeen()), stampOrNull(p.Activity.Fetched), stampOrNull(p.Activity.Acknowledged),
+		p.Activity.Misses, stampOrNull(p.Activity.Missed), silenced, origin(p.Created)}
+}
+
+func dateOrNull(t time.Time) *string {
+	if t.IsZero() {
+		return nil
+	}
+	s := t.UTC().Format(time.DateOnly)
+	return &s
+}
+
+func parseDate(s *string) (time.Time, error) {
+	if s == nil {
+		return time.Time{}, nil
+	}
+	t, err := time.Parse(time.DateOnly, *s)
+	if err != nil || t.Year() < 2000 {
+		return t, model.InvalidField("review_by", "%q is not a date such as 2027-12-31", *s)
+	}
+	return t, nil
+}
+
 func (s *Server) publishers() kind[catalogue.Publisher, publisherInput] {
 	c := s.Storage.Catalogue
-	input := func(p catalogue.Publisher) publisherInput {
-		return publisherInput{aboutOf(p.Publisher, p.About), names(p.Accounts)}
-	}
 	return kind[catalogue.Publisher, publisherInput]{
 		what: "publisher",
 		list: func(ctx context.Context, r *http.Request, p catalogue.Page) ([]catalogue.Publisher, error) {
@@ -458,16 +583,11 @@ func (s *Server) publishers() kind[catalogue.Publisher, publisherInput] {
 		create: c.CreatePublisher,
 		update: c.UpdatePublisher,
 		name:   func(p catalogue.Publisher) string { return p.Publisher },
-		input:  input,
-		show: func(p catalogue.Publisher) any {
-			return struct {
-				publisherInput
-				createdJSON
-			}{input(p), origin(p.Created)}
-		},
+		input:  publisherFields,
+		show:   s.showPublisher,
 		set: func(r *http.Request, p *catalogue.Publisher, in publisherInput) (err error) {
 			p.PublisherRef = model.PublisherRef{ChannelRef: pathChannel(r), Publisher: in.Name}
-			p.About = in.about()
+			p.About, p.ExpectedGapHours = in.about(), in.ExpectedGap
 			p.Accounts, err = accounts(in.Accounts)
 			return err
 		},
@@ -478,9 +598,6 @@ func (s *Server) publishers() kind[catalogue.Publisher, publisherInput] {
 
 func (s *Server) subscriptions() kind[catalogue.Subscription, subscriptionInput] {
 	c := s.Storage.Catalogue
-	input := func(p catalogue.Subscription) subscriptionInput {
-		return subscriptionInput{aboutOf(p.Subscription, p.About), p.Depends, p.Queue, names(p.Accounts)}
-	}
 	return kind[catalogue.Subscription, subscriptionInput]{
 		what: "subscription",
 		list: func(ctx context.Context, r *http.Request, p catalogue.Page) ([]catalogue.Subscription, error) {
@@ -490,23 +607,19 @@ func (s *Server) subscriptions() kind[catalogue.Subscription, subscriptionInput]
 			return c.GetSubscription(ctx, model.SubscriptionRef{ChannelRef: pathChannel(r), Subscription: name})
 		},
 		create: c.CreateSubscription,
+		initial: func() subscriptionInput {
+			return subscriptionInput{ReviewBy: dateOrNull(s.Storage.NextReview())}
+		},
 		update: c.UpdateSubscription,
 		name:   func(p catalogue.Subscription) string { return p.Subscription },
-		input:  input,
-		show: func(p catalogue.Subscription) any {
-			return struct {
-				subscriptionInput
-				Channel         string  `json:"channel"`
-				ClaimedMessages int64   `json:"claimed_messages"`
-				PendingMessages int64   `json:"pending_messages"`
-				PendingBytes    int64   `json:"pending_bytes"`
-				OldestPending   *string `json:"oldest_pending"`
-				createdJSON
-			}{input(p), p.ChannelRef.String(), p.Backlog.Claimed, p.Backlog.Messages, p.Backlog.Bytes, stampOrNull(p.Backlog.Oldest), origin(p.Created)}
-		},
+		input:  subscriptionFields,
+		show:   s.showSubscription,
 		set: func(r *http.Request, p *catalogue.Subscription, in subscriptionInput) (err error) {
 			p.SubscriptionRef = model.SubscriptionRef{ChannelRef: pathChannel(r), Subscription: in.Name}
 			p.About, p.Depends, p.Queue = in.about(), in.Depends, in.Queue
+			if p.ReviewBy, err = parseDate(in.ReviewBy); err != nil {
+				return err
+			}
 			p.Accounts, err = accounts(in.Accounts)
 			return err
 		},
@@ -528,7 +641,7 @@ type credentialInput struct {
 
 // showCredential describes a credential, leaving out whatever does not apply.
 func showCredential(k catalogue.Credential) map[string]any {
-	out := map[string]any{"id": k.ID, "type": "secret", "title": k.Title, "created": stamp(k.Created.At), "created_by": k.Created.By}
+	out := map[string]any{"id": k.ID, "type": "secret", "title": k.Title, "created": stamp(k.Created.At), "created_by": k.Created.By, "last_used": stampOrNull(k.LastUsed)}
 	if c := k.Certificate; c != nil {
 		out["type"] = "certificate"
 		out["certificate_expires"] = stampOrNull(c.Expires)
@@ -596,11 +709,11 @@ func (s *Server) credentials(add registrar, path string, limit func(accountHandl
 		return nil
 	}))
 	add("POST "+path, limit(func(w http.ResponseWriter, r *http.Request, by caller) error {
-		fields, err := readObject(w, r, "application/json")
+		body, err := readObject(w, r, "application/json")
 		if err != nil {
 			return err
 		}
-		in, err := decode[credentialInput]("credential", fields)
+		in, err := decode("credential", credentialInput{}, body, credentialInput{})
 		if err != nil {
 			return err
 		}

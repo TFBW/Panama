@@ -30,6 +30,7 @@ type Storage struct {
 
 	arrivals signal // set off by each publication
 	arriving uploads
+	seen     sightings
 }
 
 // Settings are the limits that Storage applies.
@@ -55,16 +56,26 @@ type Settings struct {
 	// bytes, unless it has a quota of its own. Nil means no limit.
 	StagingQuota *int64
 
+	// KeepUnneeded is how long to keep content that nothing needs any longer, so
+	// that a mistake can be put right.
+	KeepUnneeded time.Duration
+
+	// ReviewMonths is how long until somebody should confirm that a new
+	// subscription is still needed. Zero means never.
+	ReviewMonths int
+
 	// MinFree is the fraction of the disk to leave free.
 	MinFree float64
 }
 
 // DefaultSettings are those of the specification.
 var DefaultSettings = Settings{
-	StagingLife: 7 * 24 * time.Hour,
-	OrphanLife:  24 * time.Hour,
-	RepeatLife:  7 * 24 * time.Hour,
-	MinFree:     0.10,
+	StagingLife:  7 * 24 * time.Hour,
+	OrphanLife:   24 * time.Hour,
+	RepeatLife:   7 * 24 * time.Hour,
+	KeepUnneeded: 24 * time.Hour,
+	ReviewMonths: 12,
+	MinFree:      0.10,
 }
 
 // Upload receives content for an account's staging area, starting at offset,
@@ -100,12 +111,13 @@ func (s *Storage) Upload(ctx context.Context, by model.AccountRef, fp model.Fing
 	return held, nil
 }
 
-// Tidied says what Tidy did.
+// Tidied says what Tidy removed.
 type Tidied struct {
-	Unfinished  int // uploads abandoned partway
-	Unpublished int // staged files that were never published
-	Unneeded    int // files deleted because nothing needs them
-	Orphans     int // files deleted because the catalogue did not know of them
+	Unfinished  int                           // partial uploads that were abandoned
+	Unpublished map[model.AccountRef]int      // staged files that were never published
+	Missed      map[model.SubscriptionRef]int // messages that nobody collected in time
+	Unneeded    int                           // content that nothing needed any longer
+	Orphans     int                           // content that the catalogue did not know of
 }
 
 const batch = 500
@@ -120,8 +132,11 @@ func (s *Storage) Tidy(ctx context.Context) (t Tidied, err error) {
 	if t.Unpublished, err = s.Catalogue.ExpireStaging(ctx, now); err != nil {
 		return t, err
 	}
+	if t.Missed, err = s.Catalogue.Expire(ctx, now); err != nil {
+		return t, err
+	}
 	for {
-		keys, err := s.Catalogue.TakeGarbage(ctx, batch)
+		keys, err := s.Catalogue.TakeGarbage(ctx, now, s.Settings.KeepUnneeded, batch)
 		if err != nil {
 			return t, err
 		}

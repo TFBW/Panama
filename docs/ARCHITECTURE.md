@@ -50,7 +50,7 @@ Authentication is the one module where several implementations run at once, chos
 |---|---|
 | **Core rules** | If these varied, two Panama servers would not mean the same thing by "acknowledged" |
 | **Management API** | It is the contract that makes the UI replaceable |
-| **Metrics** | OpenMetrics is already the interface that lets other tools be swapped |
+| **Metrics** | OpenMetrics is already the interface that lets other tools be swapped. They are worked out from the records at each request, not kept beside them, so the two cannot disagree |
 
 ### 3.2 Notifications
 

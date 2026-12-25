@@ -46,7 +46,7 @@ func certificates(t *testing.T, c catalogue.Catalogue) {
 	try := func(what string, p catalogue.Presented, who model.AccountRef, wanted error) {
 		t.Helper()
 		p.At, p.Expires = now, expires
-		a, err := c.AuthenticateCertificate(ctx, p)
+		a, _, err := c.AuthenticateCertificate(ctx, p)
 		want(t, what, err, wanted)
 		if a.AccountRef != who {
 			t.Errorf("%s: it belongs to %s, want %s", what, a.AccountRef, who)
@@ -80,7 +80,7 @@ func certificates(t *testing.T, c catalogue.Catalogue) {
 	a, err := c.GetAccount(ctx, site2)
 	want(t, "get", err, nil)
 	a.Disabled = true
-	want(t, "disable", c.UpdateAccount(ctx, a), nil)
+	want(t, "disable", c.UpdateAccount(ctx, a, by), nil)
 	try("disabled", catalogue.Presented{KeyHash: key(9), CAs: corp, Subject: "CN=a"}, none, model.ErrUnknownCertificate)
 }
 
@@ -90,7 +90,7 @@ func certificateNews(t *testing.T, c catalogue.Catalogue) {
 	want(t, "add", c.CreateCredential(ctx, catalogue.Credential{Account: site1, ID: "s", Title: "T", Certificate: &catalogue.Certificate{CA: "corp", Subject: "CN=a"}, Created: by}), nil)
 	show := func(at time.Duration, expires, recorded time.Time) {
 		t.Helper()
-		_, err := c.AuthenticateCertificate(ctx, catalogue.Presented{CAs: []string{"corp"}, Subject: "CN=a", Expires: expires, At: now.Add(at)})
+		_, _, err := c.AuthenticateCertificate(ctx, catalogue.Presented{CAs: []string{"corp"}, Subject: "CN=a", Expires: expires, At: now.Add(at)})
 		want(t, "present", err, nil)
 		if ks, err := c.ListCredentials(ctx, site1); err != nil || !ks[0].Certificate.Expires.Equal(recorded) {
 			t.Errorf("after %s: %v, %v; want %s", at, ks[0].Certificate.Expires, err, recorded)

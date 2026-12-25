@@ -194,6 +194,7 @@ func (s *Storage) await(ctx context.Context, wait time.Duration, stop <-chan str
 func (s *Storage) Pending(ctx context.Context, by model.AccountRef, sub model.SubscriptionRef, limit int, wait time.Duration, stop <-chan struct{}) (ps []catalogue.Pending, err error) {
 	err = s.await(ctx, wait, stop, func() (bool, error) {
 		ps, err = s.Catalogue.Pending(ctx, by, sub, limit)
+		s.saw(sub, err)
 		return len(ps) > 0, err
 	})
 	return ps, err
@@ -203,26 +204,35 @@ func (s *Storage) Pending(ctx context.Context, by model.AccountRef, sub model.Su
 // caller must close it.
 func (s *Storage) Fetch(ctx context.Context, by model.AccountRef, sub model.SubscriptionRef, message string) (catalogue.Pending, io.ReadSeekCloser, error) {
 	p, err := s.Catalogue.Fetch(ctx, by, sub, message, s.Now())
+	s.saw(sub, err)
 	if err != nil {
 		return p, nil, err
 	}
-	f, err := s.open(ctx, p)
+	f, err := s.open(ctx, p, func() error { _, err := s.Catalogue.Fetch(ctx, by, sub, message, s.Now()); return err })
 	return p, f, err
 }
 
-func (s *Storage) open(ctx context.Context, p catalogue.Pending) (io.ReadSeekCloser, error) {
+// open opens the content of a message. again asks the catalogue for it again.
+func (s *Storage) open(ctx context.Context, p catalogue.Pending, again func() error) (io.ReadSeekCloser, error) {
 	f, err := s.Content.Open(ctx, p.Content)
-	if err != nil {
-		// The catalogue never refers to content that does not exist, so this is
-		// damage, and must not look like an ordinary "not found".
-		return nil, fmt.Errorf("content of message %s is missing: %v", p.Message, err)
+	if err == nil {
+		return f, nil
 	}
-	return f, nil
+	// It may have reached the end of its time since the catalogue was asked. If
+	// so, the catalogue now says as much.
+	if err := again(); err != nil {
+		return nil, err
+	}
+	// Otherwise it is damage, because the catalogue never refers to content that
+	// does not exist, and must not look like an ordinary "not found".
+	return nil, fmt.Errorf("content of message %s is missing: %v", p.Message, err)
 }
 
 // Acknowledge records that a message was safely received.
 func (s *Storage) Acknowledge(ctx context.Context, by model.AccountRef, sub model.SubscriptionRef, message string, fp model.Fingerprint) error {
-	return s.Catalogue.Acknowledge(ctx, by, sub, message, fp, s.Now())
+	err := s.Catalogue.Acknowledge(ctx, by, sub, message, fp, s.Now())
+	s.saw(sub, err)
+	return err
 }
 
 // signal wakes everyone who is waiting for the next occurrence of something.

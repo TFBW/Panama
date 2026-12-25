@@ -168,7 +168,7 @@ func (c *Catalogue) Stage(ctx context.Context, r catalogue.StageRequest, key con
 		if err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx, "INSERT INTO blobs VALUES (?, ?) ON CONFLICT (fingerprint) DO NOTHING", r.Fingerprint.String(), key)
+		res, err := tx.ExecContext(ctx, "INSERT INTO blobs (fingerprint, key, length) VALUES (?, ?, ?) ON CONFLICT (fingerprint) DO NOTHING", r.Fingerprint.String(), key, r.Fingerprint.Length)
 		if err != nil {
 			return err
 		}
@@ -185,12 +185,22 @@ func (c *Catalogue) Stage(ctx context.Context, r catalogue.StageRequest, key con
 	return surplus, nil
 }
 
+// needed notes that content is in use, so that when it no longer is, the time
+// for which it is kept starts from there.
+func needed(ctx context.Context, tx *sql.Tx, fingerprint string) error {
+	_, err := tx.ExecContext(ctx, "UPDATE blobs SET unneeded_since = NULL WHERE fingerprint = ? AND unneeded_since IS NOT NULL", fingerprint)
+	return err
+}
+
 // stage adds or refreshes a staging entry. An entry already published is
 // replaced, so that it gets a new ID and is no longer tied to the messages
 // that came from it.
 func stage(ctx context.Context, tx *sql.Tx, account int64, r catalogue.StageRequest, uploaded bool) error {
 	fp := r.Fingerprint.String()
 	if _, err := tx.ExecContext(ctx, "DELETE FROM staging WHERE account_id = ? AND fingerprint = ? AND published = 1", account, fp); err != nil {
+		return err
+	}
+	if err := needed(ctx, tx, fp); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx,
@@ -341,6 +351,10 @@ func (c *Catalogue) Publish(ctx context.Context, r catalogue.PublishRequest) (p 
 			if _, err := tx.ExecContext(ctx, "INSERT INTO deliveries (subscription_id, message_seq) SELECT id, ? FROM subscriptions WHERE channel_id = ?", seq, channel); err != nil {
 				return err
 			}
+			if _, err := tx.ExecContext(ctx, "UPDATE publishers SET last_published_at = max(?, coalesce(last_published_at, 0)), messages = messages + 1, bytes = bytes + ? WHERE id = ?",
+				r.At.UnixMilli(), r.Fingerprint.Length, publisher); err != nil {
+				return err
+			}
 			p.Messages = append(p.Messages, catalogue.Published{Channel: t.Channel, Message: id, Name: name})
 		}
 		_, err = tx.ExecContext(ctx, "UPDATE staging SET published = 1, updated_at = ?, expires_at = ? WHERE id = ?", r.At.UnixMilli(), r.RememberUntil.UnixMilli(), staging)
@@ -485,6 +499,21 @@ func findDelivery(ctx context.Context, tx *sql.Tx, subscription int64, message s
 
 func settled(state string) error { return fmt.Errorf("%w: it was %s", model.ErrSettled, state) }
 
+// fetched records that a subscription collected something.
+func fetched(ctx context.Context, tx *sql.Tx, subscription int64, at time.Time) error {
+	_, err := tx.ExecContext(ctx, "UPDATE subscriptions SET fetched_at = max(?, coalesce(fetched_at, 0)) WHERE id = ?", at.UnixMilli(), subscription)
+	return err
+}
+
+// acknowledge settles a delivery.
+func acknowledge(ctx context.Context, tx *sql.Tx, subscription, message int64, at time.Time) error {
+	if _, err := tx.ExecContext(ctx, "UPDATE deliveries SET state = 'acknowledged', settled_at = ? WHERE subscription_id = ? AND message_seq = ?", at.UnixMilli(), subscription, message); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE subscriptions SET acknowledged_at = max(?, coalesce(acknowledged_at, 0)), acknowledgements = acknowledgements + 1 WHERE id = ?", at.UnixMilli(), subscription)
+	return err
+}
+
 func (c *Catalogue) Fetch(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, message string, at time.Time) (p catalogue.Pending, err error) {
 	err = c.change(ctx, func(tx *sql.Tx) error {
 		id, err := findSubscription(ctx, tx, by, s)
@@ -498,6 +527,9 @@ func (c *Catalogue) Fetch(ctx context.Context, by model.AccountRef, s model.Subs
 			return settled(state)
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE deliveries SET first_fetched = coalesce(first_fetched, ?1), last_fetched = ?1 WHERE subscription_id = ?2 AND message_seq = ?3", at.UnixMilli(), id, seq); err != nil {
+			return err
+		}
+		if err := fetched(ctx, tx, id, at); err != nil {
 			return err
 		}
 		found, err := collect(ctx, tx, scanPending, selectPending+"WHERE d.subscription_id = ? AND d.message_seq = ?", id, seq)
@@ -532,43 +564,11 @@ func (c *Catalogue) Acknowledge(ctx context.Context, by model.AccountRef, s mode
 		case state != "pending":
 			return settled(state)
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE deliveries SET state = 'acknowledged', settled_at = ? WHERE subscription_id = ? AND message_seq = ?", at.UnixMilli(), id, seq)
-		return err
+		return acknowledge(ctx, tx, id, seq, at)
 	})
-}
-
-func (c *Catalogue) ExpireStaging(ctx context.Context, now time.Time) (n int, err error) {
-	err = c.change(ctx, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM staging WHERE expires_at <= ? AND published = 0", now.UnixMilli()).Scan(&n); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, "DELETE FROM staging WHERE expires_at <= ?", now.UnixMilli())
-		return err
-	})
-	if err != nil {
-		return 0, err
-	}
-	return n, nil
 }
 
 func scanKey(rows *sql.Rows) (k content.Key, err error) { return k, rows.Scan(&k) }
-
-func (c *Catalogue) TakeGarbage(ctx context.Context, limit int) (keys []content.Key, err error) {
-	err = c.change(ctx, func(tx *sql.Tx) error {
-		keys, err = collect(ctx, tx, scanKey, `
-			DELETE FROM blobs WHERE fingerprint IN (
-				SELECT fingerprint FROM blobs b
-				WHERE NOT EXISTS (SELECT 1 FROM staging WHERE fingerprint = b.fingerprint AND published = 0)
-				AND NOT EXISTS (SELECT 1 FROM messages WHERE fingerprint = b.fingerprint AND needs_content = 1)
-				LIMIT ?)
-			RETURNING key`, limit)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return keys, nil
-}
 
 func (c *Catalogue) Forgotten(ctx context.Context, keys []content.Key) ([]content.Key, error) {
 	if len(keys) == 0 {

@@ -21,7 +21,7 @@ type schema struct {
 	Properties map[string]*schema `yaml:"properties"`
 	Items      *schema            `yaml:"items"`
 	Enum       []any              `yaml:"enum"`
-	Stage      int                `yaml:"x-panama-stage"`
+	Planned    bool               `yaml:"x-panama-planned"`
 }
 
 type describedResponse struct {
@@ -161,8 +161,8 @@ func checkValue(where string, v any, s *schema) error {
 			if !ok {
 				return fmt.Errorf("%s has %q, which is not described", where, k)
 			}
-			if p.Stage > 1 {
-				return fmt.Errorf("%s has %q, which is described as belonging to stage %d", where, k, p.Stage)
+			if p.Planned {
+				return fmt.Errorf("%s has %q, which is described as only planned", where, k)
 			}
 			if err := checkValue(where+"."+k, x, p); err != nil {
 				return err

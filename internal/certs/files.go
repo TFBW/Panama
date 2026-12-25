@@ -24,6 +24,7 @@ type Files struct {
 	sources     []*source
 	authorities Authorities
 	expiries    []func() []expiry
+	servers     map[string]*atomic.Pointer[tls.Certificate]
 }
 
 // source is a set of files that are used together.
@@ -76,17 +77,17 @@ func (f *Files) add(what string, use func([][]byte) error, paths ...string) erro
 	return nil
 }
 
-// AddServer loads the certificate that a port presents to its clients, with any
+// AddServer loads the certificate that a port, called what, presents to its clients, with any
 // that connect it to its CA, and its key.
 func (f *Files) AddServer(what, certificate, key string) (func(*tls.ClientHelloInfo) (*tls.Certificate, error), error) {
 	info, err := os.Stat(key)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
+		return nil, fmt.Errorf("the %s port: %w", what, err)
 	} else if info.Mode().Perm()&0o007 != 0 {
-		return nil, fmt.Errorf("%s: anyone on this machine can use the private key; make it private with: chmod o= %s", what, key)
+		return nil, fmt.Errorf("the %s port: anyone on this machine can use the private key; make it private with: chmod o= %s", what, key)
 	}
-	var current atomic.Pointer[tls.Certificate]
-	err = f.add(what, func(b [][]byte) error {
+	current := new(atomic.Pointer[tls.Certificate])
+	err = f.add("the "+what+" port", func(b [][]byte) error {
 		c, err := tls.X509KeyPair(b[0], b[1])
 		if err == nil {
 			current.Store(&c)
@@ -97,8 +98,12 @@ func (f *Files) AddServer(what, certificate, key string) (func(*tls.ClientHelloI
 		return nil, err
 	}
 	f.expiries = append(f.expiries, func() []expiry {
-		return []expiry{{"the certificate of " + what, current.Load().Leaf.NotAfter, warnAhead}}
+		return []expiry{{"the certificate of the " + what + " port", current.Load().Leaf.NotAfter, warnAhead}}
 	})
+	if f.servers == nil {
+		f.servers = map[string]*atomic.Pointer[tls.Certificate]{}
+	}
+	f.servers[what] = current
 	return func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return current.Load(), nil }, nil
 }
 
@@ -141,6 +146,16 @@ func (f *Files) AddAuthority(name, certificate, revocationList string) error {
 		return out
 	})
 	return nil
+}
+
+// ServerExpiry returns when the certificate that is given to clients expires, by
+// what was given to AddServer.
+func (f *Files) ServerExpiry() map[string]time.Time {
+	out := map[string]time.Time{}
+	for what, c := range f.servers {
+		out[what] = c.Load().Leaf.NotAfter
+	}
+	return out
 }
 
 // Authorities returns the CAs that were added.

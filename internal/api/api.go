@@ -18,6 +18,7 @@ import (
 	"github.com/TFBW/Panama/internal/certs"
 	"github.com/TFBW/Panama/internal/content"
 	"github.com/TFBW/Panama/internal/core"
+	"github.com/TFBW/Panama/internal/metrics"
 	"github.com/TFBW/Panama/internal/model"
 )
 
@@ -33,6 +34,9 @@ type Server struct {
 	// Authorities are the CAs whose certificates may identify clients. It may
 	// be nil.
 	Authorities *certs.Authorities
+
+	// Events counts what happens. It may be nil.
+	Events *metrics.Events
 
 	// IdleTimeout is how long a transfer may go without any progress.
 	IdleTimeout time.Duration
@@ -88,6 +92,8 @@ func (s *Server) Handler(port Port, certificates Certificates) http.Handler {
 	handle(self, "DELETE /v1/~/staging/{fingerprint}", s.discard)
 	handle(self, "POST /v1/~/staging/{fingerprint}/publish", s.publish)
 
+	on(self)("GET /v1/~/subscriptions", s.mySubscriptions)
+
 	const subscription = "/v1/{group}/{channel}/subscriptions/{subscription}"
 	handle(channel, "GET "+subscription+"/messages", s.listPending)
 	handle(channel, "GET "+subscription+"/messages/{message}/content", s.fetch)
@@ -115,6 +121,15 @@ func (s *Server) Handler(port Port, certificates Certificates) http.Handler {
 		register(s, s.publishers(), on(channel), "/v1/{group}/{channel}/publishers", on(channel), "/v1/{group}/{channel}/publishers/{publisher}")
 		register(s, s.subscriptions(), on(channel), "/v1/{group}/{channel}/subscriptions", on(channel), subscription)
 		s.credentials(on(group), "/v1/{group}/-/accounts/{account}/credentials", administrator, accountInPath)
+		for _, path := range []string{"/v1/{group}/{channel}", "/v1/{group}/{channel}/publishers/{publisher}", subscription} {
+			on(channel)("GET "+path+"/notes", s.listNotes)
+			on(channel)("POST "+path+"/notes", s.addNote)
+		}
+		on(channel)("GET /v1/{group}/{channel}/impact", s.impact)
+		on(channel)("GET "+subscription+"/follow-up", s.followUp)
+		on(channel)("POST "+subscription+"/silence", administrator(s.silence))
+		on(channel)("POST "+subscription+"/reconfirm", s.reconfirm)
+		on(group)("GET /v1/{group}/-/metrics", s.groupMetrics)
 	}
 
 	// Browsers remember Basic credentials, and would send them with a request
@@ -206,7 +221,7 @@ func (s *Server) checkCertificate(r *http.Request) (catalogue.Account, error) {
 	if err != nil {
 		return catalogue.Account{}, err
 	}
-	a, err := s.Storage.Catalogue.AuthenticateCertificate(r.Context(), p)
+	a, err := s.Storage.AuthenticateCertificate(r.Context(), p)
 	switch {
 	case errors.Is(err, model.ErrAmbiguousCertificate):
 		return a, &errIdentity{"certificate_unknown", fmt.Sprintf("certificate \"%s\" is registered to more than one account, by its different names", p.Subject)}
@@ -343,6 +358,9 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 			return
 		}
 		s.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+	}
+	if status == http.StatusUnauthorized {
+		s.events().AuthFailures.Add(1, p.Code)
 	}
 	if status == http.StatusUnauthorized && p.Code != "certificate_required" {
 		w.Header().Set("WWW-Authenticate", `Basic realm="Panama"`)

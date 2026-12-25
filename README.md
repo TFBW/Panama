@@ -6,7 +6,8 @@ publishes, who collects, why, and whether it is still happening.
 **This is an early prototype.** It can receive files, publish them and hand them
 on, or share them out as jobs in a queue, and it survives being killed at any
 moment. It can be managed through its API, or from a file. It supports HTTPS and
-client certificates. There is no user interface yet.
+client certificates. It notices when somebody stops publishing or collecting, and
+helps you to find out why. There is no user interface yet.
 
 - [Specification](docs/SPEC.md): what it does
 - [Architecture](docs/ARCHITECTURE.md): how it is put together
@@ -44,6 +45,21 @@ A worker claims a file, works on it, and says when it is done:
 
 If a worker dies, its job stays claimed until something else queues it again.
 `panama.sh working` shows who has what, and `panama.sh requeue` puts it back.
+
+### Noticing silence
+
+A subscription is `late` when a file has waited for half as long as its channel
+keeps files, or for as long as `alert_after_days` says. A publisher is overdue if it
+sends nothing for longer than its `expected_gap_hours`. On the management port:
+
+    m=http://127.0.0.1:8481/v1/isp-ops/frobnicator-logs
+    curl -K admin.curlrc $m/impact                            # who is affected?
+    curl -K admin.curlrc $m/subscriptions/billing/follow-up   # whom to ask, and what
+    curl -K admin.curlrc $m/subscriptions/billing/notes
+
+Metrics for Prometheus are at `http://127.0.0.1:8482/metrics`, and
+[examples/prometheus-rules.yaml](examples/prometheus-rules.yaml) has alerts to go
+with them.
 
 ## Clients and settings
 

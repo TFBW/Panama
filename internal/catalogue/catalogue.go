@@ -70,6 +70,7 @@ type Account struct {
 	Administrator bool // changed only by MakeAdministrator
 	Created       Created
 	Version       int64
+	LastSeen      time.Time // when it last proved who it was; ignored when creating or updating
 }
 
 // Channel is a named stream of files.
@@ -77,6 +78,7 @@ type Channel struct {
 	model.ChannelRef
 	About
 	Content string // what is in the files, and their format
+	Retention
 	Created Created
 	Version int64
 	Readers int // subscriptions; ignored when creating or updating
@@ -87,8 +89,18 @@ type Publisher struct {
 	model.PublisherRef
 	About
 	Accounts []model.AccountRef // at least one, in order of name
-	Created  Created
-	Version  int64
+
+	// ExpectedGapHours is the longest normal time between files. Nil means that
+	// nobody expects anything in particular.
+	ExpectedGapHours *float64
+
+	Created Created
+	Version int64
+
+	// These are ignored when creating or updating.
+	LastPublished time.Time // zero if nothing was
+	Messages      int64     // that it ever published
+	Bytes         int64     // in all of them
 }
 
 // Subscription is a standing arrangement to collect files from a channel.
@@ -98,9 +110,26 @@ type Subscription struct {
 	Depends  string             // what relies on the files
 	Queue    bool               // whether subscribers compete for each message
 	Accounts []model.AccountRef // at least one, in order of name
+	ReviewBy time.Time          // midnight UTC, when to ask if it is still needed; zero for never
 	Created  Created
 	Version  int64
-	Backlog  Backlog // ignored when creating or updating
+
+	// These are ignored when creating or updating.
+	Backlog       Backlog
+	Activity      Activity
+	SilencedUntil time.Time // when to alert people again; zero if never silenced
+	Retention     Retention // the channel's
+}
+
+// Activity is when things last happened to a subscription, or zero.
+type Activity struct {
+	Seen         time.Time // any request from a subscriber; use LastSeen, which is surer
+	Fetched      time.Time
+	Acknowledged time.Time
+	Missed       time.Time // something was deleted before it was collected
+
+	Acknowledgements int64 // how many there ever were
+	Misses           int64
 }
 
 // Backlog is what a subscription is owed.
@@ -109,6 +138,13 @@ type Backlog struct {
 	Bytes    int64
 	Claimed  int64     // messages claimed from a queue and not finished
 	Oldest   time.Time // when the oldest was published; zero if there are none
+
+	// Since is when the first that will be deleted joined the queue, leaving
+	// out those claimed. That is when it was published or, if later, queued
+	// again.
+	Since time.Time
+
+	OldestClaim time.Time // when the oldest current claim was made
 }
 
 // Check reports whether the record is acceptable. Implementations call it
@@ -129,11 +165,11 @@ func (a Account) Check() error {
 }
 
 func (c Channel) Check() error {
-	return firstError(model.AtField("name", c.ChannelRef.Check()), c.About.check())
+	return firstError(model.AtField("name", c.ChannelRef.Check()), c.About.check(), c.Retention.check())
 }
 
 func (p Publisher) Check() error {
-	return firstError(model.AtField("name", p.PublisherRef.Check()), p.About.check(), checkAccounts(p.Accounts))
+	return firstError(model.AtField("name", p.PublisherRef.Check()), p.About.check(), checkAccounts(p.Accounts), checkGap(p.ExpectedGapHours))
 }
 
 func (s Subscription) Check() error {
@@ -184,6 +220,7 @@ type Credential struct {
 	Hash        [32]byte // of the secret, which is itself not kept
 	Certificate *Certificate
 	Created     Created
+	LastUsed    time.Time // zero if never
 }
 
 // Certificate says which certificates belong to an account. That is either one
@@ -362,6 +399,37 @@ type Claim struct {
 // Check reports whether the request makes sense.
 func (c Claim) Check() error { return checkOptionalName(c.Worker) }
 
+// Sightings is when each of these was last seen.
+type Sightings struct {
+	Subscriptions map[model.SubscriptionRef]time.Time
+	Accounts      map[model.AccountRef]time.Time
+	Credentials   map[string]time.Time // by ID
+}
+
+// Statistics is an overview, for metrics.
+type Statistics struct {
+	Channels      []Channel
+	Publishers    []Publisher
+	Subscriptions []Subscription
+	Staging       []StagingStatistics // only of accounts with something there
+	Certificates  []CertificateExpiry // the latest for each account that has one
+	HeldBytes     int64               // of content, for the whole server; each file counts once
+}
+
+// StagingStatistics is what an account has staged and not published.
+type StagingStatistics struct {
+	Account model.AccountRef
+	Files   int64
+	Bytes   int64
+	Oldest  time.Time
+}
+
+// CertificateExpiry is when an account's certificate runs out.
+type CertificateExpiry struct {
+	Account model.AccountRef
+	Expires time.Time
+}
+
 // Catalogue keeps the records. Implementations must pass cataloguetest.Run.
 //
 // Every method either does all that it describes or, if it returns an error,
@@ -397,15 +465,51 @@ type Catalogue interface {
 	// The Update methods replace everything in a record except its name and how
 	// it was created. They fail with model.ErrStale unless its version is still
 	// the one given, and otherwise as the Create methods do.
-	UpdateGroup(context.Context, Group) error
+	//
+	// by says who made the change and when. Changes to channels, publishers and
+	// subscriptions are described in a note on the record.
+	UpdateGroup(ctx context.Context, g Group, by Created) error
 
 	// UpdateAccount also fails with model.ErrLastAdministrator, rather than
 	// disable the last administrator.
-	UpdateAccount(context.Context, Account) error
+	UpdateAccount(ctx context.Context, a Account, by Created) error
 
-	UpdateChannel(context.Context, Channel) error
-	UpdatePublisher(context.Context, Publisher) error
-	UpdateSubscription(context.Context, Subscription) error
+	UpdateChannel(ctx context.Context, c Channel, by Created) error
+	UpdatePublisher(ctx context.Context, p Publisher, by Created) error
+	UpdateSubscription(ctx context.Context, s Subscription, by Created) error
+
+	// ListAccountSubscriptions lists the subscriptions that an account may
+	// collect from, in order of their full names.
+	ListAccountSubscriptions(context.Context, model.AccountRef, Page) ([]Subscription, error)
+
+	// AddNote adds a note, and returns it with its ID. It fails with
+	// model.ErrInvalid or model.ErrNotFound.
+	AddNote(context.Context, Subject, Note) (Note, error)
+
+	// ListNotes lists the notes on a record, newest first. If before is not
+	// empty, it starts after the note with that ID.
+	ListNotes(ctx context.Context, s Subject, before string, limit int) ([]Note, error)
+
+	// Silence holds back alerts about a subscription until the given time, or
+	// not at all if that is zero, and adds a note that says why.
+	Silence(ctx context.Context, s model.SubscriptionRef, until time.Time, why Note) error
+
+	// Reconfirm changes when a subscription is next to be reviewed, and adds a
+	// note. by must be a subscriber or an administrator. If not, it fails with
+	// model.ErrNotSubscriber.
+	Reconfirm(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, reviewBy time.Time, n Note) error
+
+	// Collections returns when a subscription's latest messages were
+	// acknowledged. The messages are the newest, and come first.
+	Collections(ctx context.Context, s model.SubscriptionRef, limit int) ([]time.Time, error)
+
+	// Seen records when accounts last did something. It ignores any that do not
+	// exist, and times earlier than those already recorded.
+	Seen(context.Context, Sightings) error
+
+	// Statistics returns the records of a group, or of all groups if it is
+	// empty. To save time, Accounts are left out of them.
+	Statistics(ctx context.Context, group string) (Statistics, error)
 
 	// MakeAdministrator lets an account do anything.
 	MakeAdministrator(context.Context, model.AccountRef) error
@@ -426,8 +530,9 @@ type Catalogue interface {
 	RevokeCredential(ctx context.Context, a model.AccountRef, id string) error
 
 	// Authenticate returns the account that a secret belongs to. It fails with
-	// model.ErrBadSecret if that is not a, or if the account is disabled.
-	Authenticate(ctx context.Context, a model.AccountRef, hash [32]byte) (Account, error)
+	// model.ErrBadSecret if that is not a, or if the account is disabled. It
+	// also returns the ID of the credential.
+	Authenticate(ctx context.Context, a model.AccountRef, hash [32]byte) (Account, string, error)
 
 	// AuthenticateCertificate returns the account that a certificate belongs
 	// to, and records when it expires. One that is registered itself belongs to
@@ -435,8 +540,8 @@ type Catalogue interface {
 	//
 	// It fails with model.ErrUnknownCertificate if there is no such account, or
 	// it is disabled, and with model.ErrAmbiguousCertificate if there are
-	// several.
-	AuthenticateCertificate(context.Context, Presented) (Account, error)
+	// several. It also returns the ID of the credential.
+	AuthenticateCertificate(context.Context, Presented) (Account, string, error)
 
 	// IsPublisher reports whether an account is a publisher on any channel.
 	IsPublisher(context.Context, model.AccountRef) (bool, error)
@@ -525,7 +630,8 @@ type Catalogue interface {
 	// FinishWork removes an item from an account's work area, and acknowledges
 	// the message. Repeating it is harmless. It fails with model.ErrNotFound if
 	// the item is not there, as when the message was queued again; and with
-	// model.ErrMismatch if fp is neither nil nor that of the message.
+	// model.ErrMismatch if fp is neither nil nor that of the message; and with
+	// model.ErrSettled if the age limit ended the claim first.
 	FinishWork(ctx context.Context, by model.AccountRef, item string, fp *model.Fingerprint, at time.Time) error
 
 	// Requeue puts a message, claimed or finished, back in its queue, in its
@@ -536,17 +642,30 @@ type Catalogue interface {
 	// model.ErrNotQueue if the subscription is not a queue, unless the message
 	// was claimed when it was; with model.ErrSettled if the delivery was missed
 	// or cancelled, or the content is gone; and otherwise as Claimed does.
+	// Its age limit starts again.
 	Requeue(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, message string, at time.Time) error
 
 	// ExpireStaging empties staging areas of everything that expired at or
-	// before the given time. It returns how many files had never been
-	// published.
-	ExpireStaging(ctx context.Context, now time.Time) (int, error)
+	// before the given time. It returns how many files each account had never
+	// published, leaving out those with none.
+	ExpireStaging(ctx context.Context, now time.Time) (map[model.AccountRef]int, error)
 
-	// TakeGarbage forgets up to limit files that nothing needs any longer, and
-	// returns their keys, for the caller to delete. If the caller fails to,
-	// Forgotten will find them.
-	TakeGarbage(ctx context.Context, limit int) ([]content.Key, error)
+	// Expire applies the age limits of channels. It returns how many messages
+	// each subscription missed, leaving out those with none.
+	//
+	// A message that waits is missed once it has waited for the whole limit.
+	// One that was claimed is missed once the claim is as old as that, and the
+	// claim ends. A message that nobody waits for, or has claimed, lets go of
+	// its content at the limit; or at once, if the channel allows early release
+	// and there was somebody to collect it.
+	Expire(ctx context.Context, now time.Time) (map[model.SubscriptionRef]int, error)
+
+	// TakeGarbage forgets up to limit files that nothing has needed for as long
+	// as keep, and returns their keys, for the caller to delete. If the caller
+	// fails to, Forgotten will find them.
+	//
+	// The time counts from the first call to notice that a file is not needed.
+	TakeGarbage(ctx context.Context, now time.Time, keep time.Duration, limit int) ([]content.Key, error)
 
 	// Forgotten returns those of the given keys that are not in the catalogue.
 	Forgotten(context.Context, []content.Key) ([]content.Key, error)

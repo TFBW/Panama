@@ -1,0 +1,86 @@
+# Alerts for Prometheus. Point it at the metrics port:
+#
+#   scrape_configs:
+#     - job_name: panama
+#       static_configs: [{targets: ["127.0.0.1:8482"]}]
+#
+# Panama decides what counts as late, overdue or lost, from what each channel
+# and publisher says is normal, so the rules need no thresholds of their own.
+# The subscription's follow-up, at .../subscriptions/{name}/follow-up on the
+# management port, says whom to ask, and has a message ready to send.
+groups:
+  - name: panama-relations
+    rules:
+      - alert: PanamaFilesLost
+        expr: panama_subscription_missing_data == 1 unless panama_subscription_silenced == 1
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.group }}/{{ $labels.channel }}/{{ $labels.subscription }} has lost files that it never collected"
+
+      - alert: PanamaSubscriptionLate
+        expr: panama_subscription_late == 1 unless panama_subscription_silenced == 1
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.group }}/{{ $labels.channel }}/{{ $labels.subscription }} has stopped collecting its files"
+
+      # This one ignores silence, because the files are about to go.
+      - alert: PanamaFilesAboutToBeLost
+        expr: panama_subscription_late == 1 and panama_subscription_first_loss_timestamp_seconds - time() < 86400
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.group }}/{{ $labels.channel }}/{{ $labels.subscription }} loses its first file within a day"
+
+      - alert: PanamaPublisherOverdue
+        expr: panama_publisher_overdue == 1
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.group }}/{{ $labels.channel }} expected something from {{ $labels.publisher }} by now"
+
+      - alert: PanamaClaimAbandoned
+        expr: time() - panama_subscription_oldest_claimed_timestamp_seconds > 86400
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.group }}/{{ $labels.channel }}/{{ $labels.subscription }} has work that was claimed over a day ago"
+
+      - alert: PanamaReviewDue
+        expr: panama_subscription_review_due == 1
+        labels: {severity: info}
+        annotations:
+          summary: "Somebody should confirm that {{ $labels.group }}/{{ $labels.channel }}/{{ $labels.subscription }} is still needed"
+
+  - name: panama-server
+    rules:
+      - alert: PanamaDown
+        expr: up{job="panama"} == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "Panama's metrics cannot be read"
+
+      - alert: PanamaDiskFilling
+        expr: predict_linear(panama_storage_free_bytes[6h], 2 * 86400) < 0
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "At this rate, Panama's disk will be full within two days"
+
+      - alert: PanamaCertificateExpiring
+        expr: panama_server_certificate_expiry_timestamp_seconds - time() < 14 * 86400
+        labels: {severity: warning}
+        annotations:
+          summary: "The certificate of the {{ $labels.port }} port expires within two weeks"
+
+      - alert: PanamaClientCertificateExpiring
+        expr: panama_client_certificate_expiry_timestamp_seconds - time() < 14 * 86400
+        labels: {severity: warning}
+        annotations:
+          summary: "The certificate of {{ $labels.group }}/{{ $labels.account }} expires within two weeks"
+
+      - alert: PanamaErrors
+        expr: sum by (operation) (rate(panama_http_request_duration_seconds_count{code=~"5.."}[5m])) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Panama keeps failing at {{ $labels.operation }}"

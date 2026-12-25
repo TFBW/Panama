@@ -16,12 +16,14 @@ import (
 	"github.com/TFBW/Panama/internal/certs"
 	"github.com/TFBW/Panama/internal/config"
 	"github.com/TFBW/Panama/internal/core"
+	"github.com/TFBW/Panama/internal/metrics"
 )
 
 const (
 	idleTimeout = 2 * time.Minute  // for a transfer making no progress
 	grace       = 20 * time.Second // for transfers to finish when stopping
 	tidyEvery   = time.Hour
+	seenEvery   = 30 * time.Second
 )
 
 func serve(ctx context.Context, args []string) (err error) {
@@ -53,7 +55,8 @@ func serve(ctx context.Context, args []string) (err error) {
 			return err
 		}
 	}
-	handlers := &api.Server{Storage: storage, Log: log, Trusted: conf.Trusted(), Authorities: files.Authorities(), IdleTimeout: idleTimeout, Stopping: ctx.Done()}
+	events := metrics.NewEvents()
+	handlers := &api.Server{Storage: storage, Log: log, Trusted: conf.Trusted(), Authorities: files.Authorities(), Events: events, IdleTimeout: idleTimeout, Stopping: ctx.Done()}
 	var servers []*http.Server
 	var listeners []net.Listener
 	for _, p := range []struct {
@@ -73,7 +76,7 @@ func serve(ctx context.Context, args []string) (err error) {
 		server.Protocols.SetHTTP1(true)
 		scheme := "http"
 		if p.Certificate != "" {
-			certificate, err := files.AddServer("the "+p.what+" port", p.Certificate, p.Key)
+			certificate, err := files.AddServer(p.what, p.Certificate, p.Key)
 			if err != nil {
 				return err
 			}
@@ -87,6 +90,25 @@ func serve(ctx context.Context, args []string) (err error) {
 		defer l.Close() // in case the other cannot be opened
 		log.Info("listening", "for", p.what, "address", scheme+"://"+l.Addr().String())
 		servers = append(servers, server)
+		listeners = append(listeners, l)
+	}
+	if conf.Metrics.Listen != "" {
+		l, err := net.Listen("tcp", conf.Metrics.Listen)
+		if err != nil {
+			return err
+		}
+		defer l.Close()
+		log.Info("listening", "for", "metrics", "address", "http://"+l.Addr().String()+"/metrics")
+		servers = append(servers, &http.Server{
+			Handler: handlers.MetricsHandler(func(ctx context.Context) (metrics.Server, error) {
+				free, _, err := storage.Content.Space(ctx)
+				return metrics.Server{FreeBytes: free, Certificates: files.ServerExpiry()}, err
+			}),
+			ReadHeaderTimeout: 30 * time.Second,
+			WriteTimeout:      time.Minute,
+			IdleTimeout:       2 * time.Minute,
+			ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		})
 		listeners = append(listeners, l)
 	}
 	failed := make(chan error, len(servers))
@@ -104,10 +126,17 @@ func serve(ctx context.Context, args []string) (err error) {
 		log.Warn("management is over plain HTTP, so anyone watching the network can steal an administrator's secret")
 	}
 
-	tidied := make(chan struct{})
-	tidyCtx, stopTidying := context.WithCancel(ctx)
-	go func() { defer close(tidied); tidy(tidyCtx, storage, log) }()
-	defer func() { stopTidying(); <-tidied }() // before the storage is closed
+	chores, stopChores := context.WithCancel(ctx)
+	var done sync.WaitGroup
+	done.Go(func() { tidy(chores, storage, events, log) })
+	done.Go(func() { recordSeen(chores, storage, log) })
+	defer func() { // before the storage is closed
+		stopChores()
+		done.Wait()
+		if err := storage.RecordSeen(context.Background()); err != nil {
+			log.Error("the latest activity was not recorded", "error", err)
+		}
+	}()
 
 	select {
 	case err := <-failed:
@@ -132,18 +161,42 @@ func serve(ctx context.Context, args []string) (err error) {
 }
 
 // tidy keeps removing what is no longer needed.
-func tidy(ctx context.Context, s *core.Storage, log *slog.Logger) {
-	every := time.NewTicker(tidyEvery)
+func tidy(ctx context.Context, s *core.Storage, events *metrics.Events, log *slog.Logger) {
+	repeat(ctx, tidyEvery, func() {
+		t, err := s.Tidy(ctx)
+		// Even if it failed, some of it may have been done.
+		unpublished := 0
+		for a, n := range t.Unpublished {
+			unpublished += n
+			events.StagingExpired.Add(float64(n), a.Group, a.Account)
+		}
+		for sub, n := range t.Missed {
+			log.Warn("files reached their age limit before they were collected", "subscription", sub.String(), "files", n)
+		}
+		if t.Unfinished+unpublished+t.Unneeded+t.Orphans > 0 {
+			log.Info("tidied", "unfinished", t.Unfinished, "unpublished", unpublished, "unneeded", t.Unneeded, "orphans", t.Orphans)
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Error("tidying failed", "error", err)
+		}
+	})
+}
+
+// recordSeen keeps writing down who was seen.
+func recordSeen(ctx context.Context, s *core.Storage, log *slog.Logger) {
+	repeat(ctx, seenEvery, func() {
+		if err := s.RecordSeen(ctx); err != nil && ctx.Err() == nil {
+			log.Error("the latest activity was not recorded", "error", err)
+		}
+	})
+}
+
+// repeat does something now, and then at intervals until ctx ends.
+func repeat(ctx context.Context, interval time.Duration, do func()) {
+	every := time.NewTicker(interval)
 	defer every.Stop()
 	for {
-		switch t, err := s.Tidy(ctx); {
-		case ctx.Err() != nil:
-			return
-		case err != nil:
-			log.Error("tidying failed", "error", err)
-		case t != core.Tidied{}:
-			log.Info("tidied", "unfinished", t.Unfinished, "unpublished", t.Unpublished, "unneeded", t.Unneeded, "orphans", t.Orphans)
-		}
+		do()
 		select {
 		case <-every.C:
 		case <-ctx.Done():

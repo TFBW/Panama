@@ -94,7 +94,7 @@ func (s *Server) fetchWork(w http.ResponseWriter, r *http.Request, by model.Acco
 		return err
 	}
 	defer f.Close()
-	download(w, r, item.Pending, f)
+	s.download(w, r, item.Subscription, item.Pending, f)
 	return nil
 }
 

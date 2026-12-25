@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +38,7 @@ type fixture struct {
 	api     *api.Server
 	storage *core.Storage
 	secrets map[string]string
+	ahead   atomic.Int64 // how far the server's clock is, as a time.Duration
 	log     bytes.Buffer
 }
 
@@ -60,7 +62,8 @@ func newFixture(t *testing.T) *fixture {
 	}
 	settings := core.DefaultSettings
 	settings.MinFree = 0 // the machine running the tests may have little
-	f := &fixture{T: t, client: http.DefaultClient, secrets: map[string]string{}, storage: &core.Storage{Content: files, Catalogue: cat, Settings: settings, Now: time.Now}}
+	f := &fixture{T: t, client: http.DefaultClient, secrets: map[string]string{}, storage: &core.Storage{Content: files, Catalogue: cat, Settings: settings}}
+	f.storage.Now = func() time.Time { return time.Now().Add(time.Duration(f.ahead.Load())) }
 
 	why := catalogue.About{Purpose: "Testing", Team: "Tests"}
 	logs, usage := model.ChannelRef{Group: "isp", Channel: "logs"}, model.ChannelRef{Group: "billing", Channel: "usage"}
@@ -73,10 +76,10 @@ func newFixture(t *testing.T) *fixture {
 		f.secrets[a] = secret
 	}
 	publisher := func(c model.ChannelRef, name string, as ...model.AccountRef) {
-		errs = append(errs, cat.CreatePublisher(ctx, catalogue.Publisher{PublisherRef: model.PublisherRef{ChannelRef: c, Publisher: name}, About: why, Accounts: as}))
+		errs = append(errs, cat.CreatePublisher(ctx, catalogue.Publisher{PublisherRef: model.PublisherRef{ChannelRef: c, Publisher: name}, About: why, Accounts: as, Created: catalogue.Created{At: time.Now(), By: "test"}}))
 	}
 	for _, c := range []model.ChannelRef{logs, usage} {
-		errs = append(errs, cat.CreateChannel(ctx, catalogue.Channel{ChannelRef: c, About: why}))
+		errs = append(errs, cat.CreateChannel(ctx, catalogue.Channel{Retention: catalogue.DefaultRetention, ChannelRef: c, About: why}))
 		errs = append(errs, cat.CreateSubscription(ctx, catalogue.Subscription{SubscriptionRef: model.SubscriptionRef{ChannelRef: c, Subscription: "archive"}, About: why, Accounts: []model.AccountRef{reader}}))
 	}
 	publisher(logs, "sites", site, account("isp/colleague"))

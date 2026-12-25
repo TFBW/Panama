@@ -8,7 +8,7 @@ package sqlite
 // of misunderstood.
 //
 // Times are in milliseconds since 1970, UTC.
-const baseline = 4
+const baseline = 5
 
 var migrations = []string{`
 CREATE TABLE groups (
@@ -36,6 +36,7 @@ CREATE TABLE accounts (
 	created_at INTEGER NOT NULL,
 	created_by TEXT NOT NULL,
 	version    INTEGER NOT NULL DEFAULT 1,
+	seen_at    INTEGER,
 	UNIQUE (group_id, name)
 ) STRICT;
 
@@ -55,6 +56,7 @@ CREATE TABLE credentials (
 	expires_as_of INTEGER, -- when that was recorded
 	created_at  INTEGER NOT NULL,
 	created_by  TEXT NOT NULL,
+	used_at     INTEGER,
 	CHECK ((hash IS NOT NULL) + (certificate IS NOT NULL) + (subject IS NOT NULL) + (dns_name IS NOT NULL) = 1),
 	CHECK ((certificate IS NULL) = (key_hash IS NULL)),
 	CHECK ((ca IS NOT NULL) = (subject IS NOT NULL OR dns_name IS NOT NULL))
@@ -74,6 +76,9 @@ CREATE TABLE channels (
 	team       TEXT NOT NULL,
 	contact    TEXT NOT NULL,
 	content    TEXT NOT NULL,
+	keep_days        INTEGER NOT NULL,
+	alert_after_days REAL,
+	early_release    INTEGER NOT NULL,
 	created_at INTEGER NOT NULL,
 	created_by TEXT NOT NULL,
 	version    INTEGER NOT NULL DEFAULT 1,
@@ -88,6 +93,10 @@ CREATE TABLE publishers (
 	purpose    TEXT NOT NULL,
 	team       TEXT NOT NULL,
 	contact    TEXT NOT NULL,
+	expected_gap_hours REAL,
+	last_published_at  INTEGER,
+	messages   INTEGER NOT NULL DEFAULT 0, -- ever published
+	bytes      INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL,
 	created_by TEXT NOT NULL,
 	version    INTEGER NOT NULL DEFAULT 1,
@@ -111,6 +120,14 @@ CREATE TABLE subscriptions (
 	contact    TEXT NOT NULL,
 	depends    TEXT NOT NULL,
 	queue      INTEGER NOT NULL,
+	review_by  INTEGER,
+	silenced_until  INTEGER,
+	seen_at         INTEGER, -- these are when each last happened
+	fetched_at      INTEGER,
+	acknowledged_at INTEGER,
+	missed_at       INTEGER,
+	acknowledgements INTEGER NOT NULL DEFAULT 0,
+	misses           INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL,
 	created_by TEXT NOT NULL,
 	version    INTEGER NOT NULL DEFAULT 1,
@@ -128,7 +145,9 @@ CREATE INDEX subscription_accounts_by_account ON subscription_accounts (account_
 -- every row has a file.
 CREATE TABLE blobs (
 	fingerprint TEXT NOT NULL PRIMARY KEY,
-	key         TEXT NOT NULL UNIQUE
+	key         TEXT NOT NULL UNIQUE,
+	length      INTEGER NOT NULL,
+	unneeded_since INTEGER -- NULL if something needs it, or nobody has noticed yet
 ) STRICT, WITHOUT ROWID;
 
 -- An unpublished row keeps its content from being deleted. A published one
@@ -166,6 +185,7 @@ CREATE TABLE messages (
 CREATE INDEX messages_by_fingerprint ON messages (fingerprint);
 CREATE INDEX messages_by_staging ON messages (staging_id) WHERE staging_id IS NOT NULL;
 CREATE INDEX messages_by_channel ON messages (channel_id, seq);
+CREATE INDEX messages_needing_content ON messages (channel_id, seq) WHERE needs_content = 1;
 
 CREATE TABLE deliveries (
 	subscription_id INTEGER NOT NULL REFERENCES subscriptions,
@@ -175,11 +195,12 @@ CREATE TABLE deliveries (
 	settled_at      INTEGER,
 	first_fetched   INTEGER,
 	last_fetched    INTEGER,
+	requeued_at     INTEGER,
 	PRIMARY KEY (subscription_id, message_seq),
 	CHECK ((state IN ('pending', 'claimed')) = (settled_at IS NULL))
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX deliveries_pending ON deliveries (subscription_id, message_seq) WHERE state = 'pending';
-CREATE INDEX deliveries_claimed ON deliveries (subscription_id, message_seq) WHERE state = 'claimed';
+CREATE INDEX deliveries_owed ON deliveries (subscription_id, message_seq) WHERE settled_at IS NULL;
 CREATE INDEX deliveries_by_message ON deliveries (message_seq);
 
 -- Claims, past and present. One that has not ended is an item in the account's
@@ -193,11 +214,25 @@ CREATE TABLE work (
 	worker          TEXT NOT NULL,
 	claimed_at      INTEGER NOT NULL,
 	ended_at        INTEGER,
-	outcome         TEXT CHECK (outcome IN ('finished', 'requeued')),
+	outcome         TEXT CHECK (outcome IN ('finished', 'requeued', 'expired')),
 	FOREIGN KEY (subscription_id, message_seq) REFERENCES deliveries,
 	CHECK ((ended_at IS NULL) = (outcome IS NULL))
 ) STRICT;
 CREATE INDEX work_by_message ON work (subscription_id, message_seq);
 CREATE UNIQUE INDEX work_current ON work (subscription_id, message_seq) WHERE ended_at IS NULL;
 CREATE INDEX work_by_account ON work (account_id, seq) WHERE ended_at IS NULL;
+
+-- What people have written about records, and what Panama has. One of publisher_id
+-- and subscription_id may be set; if neither is, it is about the channel.
+CREATE TABLE notes (
+	id              INTEGER PRIMARY KEY AUTOINCREMENT,
+	channel_id      INTEGER NOT NULL REFERENCES channels,
+	publisher_id    INTEGER REFERENCES publishers,
+	subscription_id INTEGER REFERENCES subscriptions,
+	written_at      INTEGER NOT NULL,
+	author          TEXT NOT NULL,
+	text            TEXT NOT NULL,
+	CHECK (publisher_id IS NULL OR subscription_id IS NULL)
+) STRICT;
+CREATE INDEX notes_by_subject ON notes (channel_id, publisher_id, subscription_id, id);
 `}

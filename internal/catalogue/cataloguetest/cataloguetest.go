@@ -76,7 +76,7 @@ func populate(t *testing.T, c catalogue.Catalogue) {
 		errs = append(errs, c.CreateAccount(ctx, catalogue.Account{Kind: catalogue.System, AccountRef: a, Created: by}))
 	}
 	for _, ch := range []model.ChannelRef{logs, audit, usage, quiet} {
-		errs = append(errs, c.CreateChannel(ctx, catalogue.Channel{ChannelRef: ch, About: why, Created: by}))
+		errs = append(errs, c.CreateChannel(ctx, catalogue.Channel{Retention: catalogue.DefaultRetention, ChannelRef: ch, About: why, Created: by}))
 	}
 	errs = append(errs,
 		c.CreatePublisher(ctx, publisher(logs, "sites", site1, site2)),
@@ -109,6 +109,17 @@ func Run(t *testing.T, open func(t *testing.T) catalogue.Catalogue) {
 		{"CertificateNews", certificateNews},
 		{"Disabled", disabled},
 		{"Backlog", backlog},
+		{"AgeLimit", ageLimit},
+		{"AgeLimitOfWork", ageLimitOfWork},
+		{"EarlyRelease", earlyRelease},
+		{"KeptAWhile", keptAWhile},
+		{"Activity", activity},
+		{"Notes", notes},
+		{"AutomaticNotes", automaticNotes},
+		{"SilenceAndReviews", silenceAndReviews},
+		{"Seen", seen},
+		{"AccountSubscriptions", accountSubscriptions},
+		{"Statistics", statistics},
 		{"Queue", queue},
 		{"Requeue", requeue},
 		{"QueueOrNot", queueOrNot},
@@ -221,12 +232,12 @@ func wantPending(t *testing.T, c catalogue.Catalogue, s model.SubscriptionRef, m
 func names(t *testing.T, c catalogue.Catalogue) {
 	want(t, "group", c.CreateGroup(ctx, catalogue.Group{Name: "isp"}), model.ErrExists)
 	want(t, "account", c.CreateAccount(ctx, catalogue.Account{Kind: catalogue.System, AccountRef: site1}), model.ErrExists)
-	want(t, "channel", c.CreateChannel(ctx, catalogue.Channel{ChannelRef: logs, About: why}), model.ErrExists)
+	want(t, "channel", c.CreateChannel(ctx, catalogue.Channel{Retention: catalogue.DefaultRetention, ChannelRef: logs, About: why}), model.ErrExists)
 	want(t, "publisher", c.CreatePublisher(ctx, publisher(logs, "sites", site1)), model.ErrExists)
 	want(t, "subscription", c.CreateSubscription(ctx, subscribe(logsArchive, site1)), model.ErrExists)
 	// The same names are free elsewhere, and case matters.
 	want(t, "account in another group", c.CreateAccount(ctx, catalogue.Account{Kind: catalogue.System, AccountRef: account("billing/site1")}), nil)
-	want(t, "channel in another group", c.CreateChannel(ctx, catalogue.Channel{ChannelRef: channel("billing/logs"), About: why}), nil)
+	want(t, "channel in another group", c.CreateChannel(ctx, catalogue.Channel{Retention: catalogue.DefaultRetention, ChannelRef: channel("billing/logs"), About: why}), nil)
 	want(t, "publisher on another channel", c.CreatePublisher(ctx, publisher(usage, "sites", site1)), nil)
 	want(t, "different case", c.CreateGroup(ctx, catalogue.Group{Name: "ISP"}), nil)
 }
@@ -234,7 +245,7 @@ func names(t *testing.T, c catalogue.Catalogue) {
 func refusals(t *testing.T, c catalogue.Catalogue) {
 	nobody, nowhere := account("isp/nobody"), channel("isp/nowhere")
 	want(t, "account in no group", c.CreateAccount(ctx, catalogue.Account{Kind: catalogue.System, AccountRef: account("x/y")}), model.ErrNotFound)
-	want(t, "channel in no group", c.CreateChannel(ctx, catalogue.Channel{ChannelRef: channel("x/y"), About: why}), model.ErrNotFound)
+	want(t, "channel in no group", c.CreateChannel(ctx, catalogue.Channel{Retention: catalogue.DefaultRetention, ChannelRef: channel("x/y"), About: why}), model.ErrNotFound)
 	want(t, "publisher on no channel", c.CreatePublisher(ctx, publisher(nowhere, "p", site1)), model.ErrNotFound)
 	want(t, "publisher for nobody", c.CreatePublisher(ctx, publisher(logs, "p", site1, nobody)), model.ErrNotFound)
 	want(t, "the same again, properly", c.CreatePublisher(ctx, publisher(logs, "p", site1)), nil) // so nothing was left behind
@@ -244,7 +255,7 @@ func refusals(t *testing.T, c catalogue.Catalogue) {
 	want(t, "no accounts", c.CreatePublisher(ctx, publisher(logs, "q")), model.ErrInvalid)
 	want(t, "account twice", c.CreatePublisher(ctx, publisher(logs, "q", site1, site1)), model.ErrInvalid)
 	for _, a := range []catalogue.About{{Team: "x"}, {Purpose: "x"}, {Purpose: " \n", Team: "x"}} {
-		want(t, fmt.Sprintf("channel with %+v", a), c.CreateChannel(ctx, catalogue.Channel{ChannelRef: nowhere, About: a}), model.ErrInvalid)
+		want(t, fmt.Sprintf("channel with %+v", a), c.CreateChannel(ctx, catalogue.Channel{Retention: catalogue.DefaultRetention, ChannelRef: nowhere, About: a}), model.ErrInvalid)
 		p := publisher(logs, "q", site1)
 		p.About = a
 		want(t, fmt.Sprintf("publisher with %+v", a), c.CreatePublisher(ctx, p), model.ErrInvalid)
@@ -585,8 +596,8 @@ func expiry(t *testing.T, c catalogue.Catalogue) {
 		n     int
 		left  int
 	}{{time.Hour - time.Millisecond, 0, 2}, {time.Hour, 1, 1}, {3*time.Hour - time.Millisecond, 0, 1}, {3 * time.Hour, 0, 0}} {
-		if n, err := c.ExpireStaging(ctx, now.Add(x.after)); n != x.n || err != nil {
-			t.Errorf("after %v: ExpireStaging = %d, %v; want %d", x.after, n, err, x.n)
+		if n, err := c.ExpireStaging(ctx, now.Add(x.after)); n[site1] != x.n || len(n) != min(x.n, 1) || err != nil {
+			t.Errorf("after %v: ExpireStaging = %v, %v; want %d", x.after, n, err, x.n)
 		}
 		if got, err := c.Staged(ctx, site1); err != nil || len(got) != x.left {
 			t.Errorf("after %v: %d left, %v; want %d", x.after, len(got), err, x.left)
@@ -597,7 +608,7 @@ func expiry(t *testing.T, c catalogue.Catalogue) {
 
 func takeGarbage(t *testing.T, c catalogue.Catalogue, limit int) []content.Key {
 	t.Helper()
-	ks, err := c.TakeGarbage(ctx, limit)
+	ks, err := c.TakeGarbage(ctx, now, 0, limit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -726,7 +737,7 @@ func concurrentStaging(t *testing.T, c catalogue.Catalogue) {
 					if err != nil && !errors.Is(err, model.ErrNotFound) { // others share the account
 						t.Error(err)
 					}
-					ks, err := c.TakeGarbage(ctx, 10)
+					ks, err := c.TakeGarbage(ctx, now, 0, 10)
 					if err != nil {
 						t.Error(err)
 					}

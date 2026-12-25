@@ -7,6 +7,7 @@
 set -eu
 port=${PORT:-8493}
 admin_port=$((port + 1))
+metrics_port=$((port + 2))
 dir=$(mktemp -d)
 pid=
 trap 'stop; rm -rf "$dir"' EXIT
@@ -29,6 +30,7 @@ if "$dir/panama" init --data "$dir/data" --admin it/other 2>"$dir/ignored"; then
 cat >"$dir/data/panama.yaml" <<EOF
 transfer: {listen: "127.0.0.1:$port"}
 management: {listen: "127.0.0.1:$admin_port"}
+metrics: {listen: "127.0.0.1:$metrics_port"}
 free_space_floor_percent: 1
 EOF
 start
@@ -169,6 +171,34 @@ worker w1
 [ "$(cat "$dir"/out/* | wc -l)" -eq 40 ] && [ -z "$(client/panama.sh work)" ] || fail "the abandoned job was not done"
 echo "ok: queue, shared by $(cat "$dir"/out/* | sort -u | wc -l) workers"
 
+# Somebody stops collecting, and it shows.
+cat >"$dir/impatient.yaml" <<EOF
+groups:
+  isp-ops:
+    channels:
+      frobnicator-logs: {retention: {alert_after_days: 0.00001}}
+EOF
+metric() { curl -sS "http://127.0.0.1:$metrics_port/metrics" | grep "^$1{" | grep "\"$2\"" | sed 's/.* //'; }
+api() { path=$1; shift; curl -sS -K "$PANAMA_CURL" "$@" "http://127.0.0.1:$admin_port/v1/$path"; }
+as admin2
+[ "$(metric panama_subscription_late billing)" = 0 ] || fail "billing is late already"
+manage apply "$dir/impatient.yaml" | grep -q ' channel .*retention' || fail "changing how long is late"
+manage apply "$dir/impatient.yaml" | grep -q '^0 created, 0 changed' || fail "changing it again"
+[ "$(metric panama_subscription_late billing)" = 1 ] || fail "billing is not late"
+[ "$(metric panama_subscription_late jobs)" = 0 ] || fail "jobs is late"
+api $channel | grep -q '"days":30,' || fail "a change to part of retention changed the rest"
+api $channel/subscriptions/billing | grep -q '"health":"late"' || fail "billing does not say that it is late"
+api $channel/subscriptions/billing/follow-up | grep -q 'Subject: Does anyone still need the files' || fail "following up"
+api $channel/notes | grep -q 'Changed by it/admin: alert after days was' || fail "a change left no note"
+api isp-ops/-/metrics | grep -q '^panama_fetched_bytes_total{group="isp-ops",channel="frobnicator-logs",subscription="jobs"} [1-9]' || fail "metrics of one group"
+curl -sS "http://127.0.0.1:$metrics_port/metrics" >"${METRICS:-$dir/metrics}"
+before=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+api "~" >"$dir/ignored"
+stop; start # which must record what it saw
+seen=$(api it/-/accounts/admin | sed 's/.*"last_seen":"\([^"]*\)".*/\1/')
+[ "$(printf '%s\n' "$seen" "$before" | sort | head -n 1)" = "$before" ] || fail "it/admin was last seen at $seen, not after $before"
+echo "ok: silence is noticed"
+
 # HTTPS, with certificates from a home-made CA, and none of the secrets above.
 stop
 ca() { command=$1; shift; examples/private-ca.sh "$command" "$dir/ca" "$@" >"$dir/ignored"; }
@@ -185,6 +215,7 @@ management:
   certificate: ../ca/server.crt
   key: ../ca/server.key
   client_certificates: optional
+metrics: {listen: "127.0.0.1:$metrics_port"}
 client_cas:
   - {name: test, certificate: ../ca/ca.crt, revocation_list: ../ca/ca.crl}
 free_space_floor_percent: 1
@@ -238,6 +269,8 @@ new=$(echo | openssl s_client -connect "127.0.0.1:$port" 2>"$dir/ignored" | open
 [ "$new" != "$old" ] && [ "$new" = "$(openssl x509 -in "$dir/ca/server.crt" -noout -serial)" ] || fail "the server did not notice its new certificate"
 says "revoked" "was revoked by its CA" --cacert "$dir/ca/ca.crt" --cert "$dir/stolen.crt" --key "$dir/stolen.key" "$PANAMA_URL/v1/~"
 says "renewed" '"method":"certificate"' -K "$dir/isp-ops.site1.curlrc" "$PANAMA_URL/v1/~"
+curl -sS "http://127.0.0.1:$metrics_port/metrics" >"$dir/metrics"
+grep -q '^panama_server_certificate_expiry_timestamp_seconds{port="transfer"} [1-9]' "$dir/metrics" || fail "when the server's certificate expires"
 echo "ok: HTTPS, with certificates"
 
 stop

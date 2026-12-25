@@ -37,6 +37,7 @@ func (c *Catalogue) CreateCredential(_ context.Context, k catalogue.Credential) 
 		k.Certificate = &copied
 	}
 	k.Created = clip(k.Created)
+	k.LastUsed = time.Time{}
 	c.credentials = append(c.credentials, k)
 	return nil
 }
@@ -69,18 +70,18 @@ func (c *Catalogue) RevokeCredential(_ context.Context, r model.AccountRef, id s
 	return nil
 }
 
-func (c *Catalogue) Authenticate(_ context.Context, r model.AccountRef, hash [32]byte) (catalogue.Account, error) {
+func (c *Catalogue) Authenticate(_ context.Context, r model.AccountRef, hash [32]byte) (catalogue.Account, string, error) {
 	defer c.lock()()
-	ok := slices.ContainsFunc(c.credentials, func(k catalogue.Credential) bool {
+	i := slices.IndexFunc(c.credentials, func(k catalogue.Credential) bool {
 		return k.Account == r && k.Certificate == nil && k.Hash == hash
 	})
-	if !ok || c.accounts[r].Disabled {
-		return catalogue.Account{}, model.ErrBadSecret
+	if i < 0 || c.accounts[r].Disabled {
+		return catalogue.Account{}, "", model.ErrBadSecret
 	}
-	return *c.accounts[r], nil
+	return *c.accounts[r], c.credentials[i].ID, nil
 }
 
-func (c *Catalogue) AuthenticateCertificate(_ context.Context, p catalogue.Presented) (catalogue.Account, error) {
+func (c *Catalogue) AuthenticateCertificate(_ context.Context, p catalogue.Presented) (catalogue.Account, string, error) {
 	defer c.lock()()
 	var pinned, named []catalogue.Credential
 	for _, k := range c.credentials {
@@ -99,16 +100,16 @@ func (c *Catalogue) AuthenticateCertificate(_ context.Context, p catalogue.Prese
 		found = named
 	}
 	if len(found) == 0 {
-		return catalogue.Account{}, model.ErrUnknownCertificate
+		return catalogue.Account{}, "", model.ErrUnknownCertificate
 	}
 	for _, k := range found {
 		if k.Account != found[0].Account {
-			return catalogue.Account{}, model.ErrAmbiguousCertificate
+			return catalogue.Account{}, "", model.ErrAmbiguousCertificate
 		}
 	}
 	a := c.accounts[found[0].Account]
 	if a.Disabled {
-		return catalogue.Account{}, model.ErrUnknownCertificate
+		return catalogue.Account{}, "", model.ErrUnknownCertificate
 	}
 	for _, k := range found {
 		if last, ok := c.news[k.ID]; !ok || !p.At.Before(last.Add(catalogue.CertificateNews)) {
@@ -118,5 +119,5 @@ func (c *Catalogue) AuthenticateCertificate(_ context.Context, p catalogue.Prese
 			}
 		}
 	}
-	return *a, nil
+	return *a, found[0].ID, nil
 }

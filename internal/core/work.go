@@ -14,6 +14,7 @@ import (
 func (s *Storage) Claim(ctx context.Context, by model.AccountRef, sub model.SubscriptionRef, worker string, wait time.Duration, stop <-chan struct{}) (w catalogue.Work, ok bool, err error) {
 	err = s.await(ctx, wait, stop, func() (bool, error) {
 		w, ok, err = s.Catalogue.Claim(ctx, catalogue.Claim{Account: by, Subscription: sub, Worker: worker, At: s.Now()})
+		s.saw(sub, err)
 		return ok, err
 	})
 	return w, ok, err
@@ -26,7 +27,8 @@ func (s *Storage) FetchWork(ctx context.Context, by model.AccountRef, item strin
 	if err != nil {
 		return w, nil, err
 	}
-	f, err := s.open(ctx, w.Pending)
+	s.saw(w.Subscription, nil)
+	f, err := s.open(ctx, w.Pending, func() error { _, err := s.Catalogue.FetchWork(ctx, by, item, s.Now()); return err })
 	return w, f, err
 }
 

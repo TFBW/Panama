@@ -89,7 +89,7 @@ func (c *Catalogue) ListGroups(_ context.Context, p catalogue.Page) ([]catalogue
 	return list(c.groups, p, func(k string) (string, bool) { return k, true }), nil
 }
 
-func (c *Catalogue) UpdateGroup(_ context.Context, g catalogue.Group) error {
+func (c *Catalogue) UpdateGroup(_ context.Context, g catalogue.Group, _ catalogue.Created) error {
 	if err := g.Check(); err != nil {
 		return err
 	}
@@ -114,6 +114,7 @@ func (c *Catalogue) CreateAccount(_ context.Context, a catalogue.Account) error 
 		return err
 	}
 	a.Created, a.Version, a.Administrator = clip(a.Created), 1, false
+	a.LastSeen = time.Time{}
 	return add(c.accounts, a.AccountRef, a)
 }
 
@@ -134,7 +135,7 @@ func (c *Catalogue) ListAccounts(_ context.Context, group string, p catalogue.Pa
 	return list(c.accounts, p, func(k model.AccountRef) (string, bool) { return k.Account, k.Group == group }), nil
 }
 
-func (c *Catalogue) UpdateAccount(_ context.Context, a catalogue.Account) error {
+func (c *Catalogue) UpdateAccount(_ context.Context, a catalogue.Account, _ catalogue.Created) error {
 	if err := a.Check(); err != nil {
 		return err
 	}
@@ -143,7 +144,7 @@ func (c *Catalogue) UpdateAccount(_ context.Context, a catalogue.Account) error 
 	if err != nil {
 		return err
 	}
-	a.Created, a.Administrator = old.Created, old.Administrator
+	a.Created, a.Administrator, a.LastSeen = old.Created, old.Administrator, old.LastSeen
 	if a.Version, err = next(old.Version, a.Version); err != nil {
 		return err
 	}
@@ -245,7 +246,7 @@ func (c *Catalogue) ListChannels(_ context.Context, group string, p catalogue.Pa
 	return out, nil
 }
 
-func (c *Catalogue) UpdateChannel(_ context.Context, ch catalogue.Channel) error {
+func (c *Catalogue) UpdateChannel(_ context.Context, ch catalogue.Channel, by catalogue.Created) error {
 	if err := ch.Check(); err != nil {
 		return err
 	}
@@ -256,6 +257,9 @@ func (c *Catalogue) UpdateChannel(_ context.Context, ch catalogue.Channel) error
 	}
 	ch.Created = old.Created
 	if ch.Version, err = next(old.Version, ch.Version); err == nil {
+		if n, ok := ch.Change(*old, by); ok {
+			c.addNote(catalogue.Subject{Channel: ch.ChannelRef}, n)
+		}
 		*old = ch
 	}
 	return err
@@ -282,6 +286,7 @@ func (c *Catalogue) CreatePublisher(_ context.Context, p catalogue.Publisher) er
 		return err
 	}
 	p.Created, p.Version, p.Accounts = clip(p.Created), 1, sorted(p.Accounts)
+	p.LastPublished, p.Messages, p.Bytes = time.Time{}, 0, 0
 	return add(c.publishers, p.PublisherRef, p)
 }
 
@@ -302,7 +307,7 @@ func (c *Catalogue) ListPublishers(_ context.Context, ch model.ChannelRef, p cat
 	return list(c.publishers, p, func(k model.PublisherRef) (string, bool) { return k.Publisher, k.ChannelRef == ch }), nil
 }
 
-func (c *Catalogue) UpdatePublisher(_ context.Context, p catalogue.Publisher) error {
+func (c *Catalogue) UpdatePublisher(_ context.Context, p catalogue.Publisher, by catalogue.Created) error {
 	if err := p.Check(); err != nil {
 		return err
 	}
@@ -315,7 +320,11 @@ func (c *Catalogue) UpdatePublisher(_ context.Context, p catalogue.Publisher) er
 		return err
 	}
 	p.Created, p.Accounts = old.Created, sorted(p.Accounts)
+	p.LastPublished, p.Messages, p.Bytes = old.LastPublished, old.Messages, old.Bytes
 	if p.Version, err = next(old.Version, p.Version); err == nil {
+		if n, ok := p.Change(*old, by); ok {
+			c.addNote(catalogue.Subject{Channel: p.ChannelRef, Publisher: p.Publisher}, n)
+		}
 		*old = p
 	}
 	return err
@@ -330,22 +339,33 @@ func (c *Catalogue) CreateSubscription(_ context.Context, s catalogue.Subscripti
 		return err
 	}
 	s.Created, s.Version, s.Accounts = clip(s.Created), 1, sorted(s.Accounts)
+	s.Activity, s.SilencedUntil = catalogue.Activity{}, time.Time{}
 	return add(c.subscriptions, s.SubscriptionRef, subscription{Subscription: s})
 }
 
-func (s subscription) withBacklog() catalogue.Subscription {
+// complete fills in what is worked out from elsewhere.
+func (c *Catalogue) complete(s *subscription) catalogue.Subscription {
 	out := s.Subscription
+	out.Retention = c.channels[s.ChannelRef].Retention
 	out.Backlog = catalogue.Backlog{}
+	b := &out.Backlog
+	earlier := func(t *time.Time, u time.Time) {
+		if t.IsZero() || u.Before(*t) {
+			*t = u
+		}
+	}
 	for _, d := range s.deliveries {
-		if !d.acknowledged {
-			if b := &out.Backlog; b.Messages == 0 || d.m.at.Before(b.Oldest) {
-				b.Oldest = d.m.at
-			}
-			out.Backlog.Messages++
-			if d.current() != nil {
-				out.Backlog.Claimed++
-			}
-			out.Backlog.Bytes += d.m.fp.Length
+		if !d.owed() {
+			continue
+		}
+		b.Messages++
+		b.Bytes += d.m.fp.Length
+		earlier(&b.Oldest, d.m.at)
+		if w := d.current(); w != nil {
+			b.Claimed++
+			earlier(&b.OldestClaim, w.at)
+		} else {
+			earlier(&b.Since, d.since())
 		}
 	}
 	return out
@@ -357,7 +377,7 @@ func (c *Catalogue) GetSubscription(_ context.Context, r model.SubscriptionRef) 
 	if err != nil {
 		return catalogue.Subscription{}, err
 	}
-	return s.withBacklog(), nil
+	return c.complete(s), nil
 }
 
 func (c *Catalogue) ListSubscriptions(_ context.Context, ch model.ChannelRef, p catalogue.Page) (out []catalogue.Subscription, err error) {
@@ -366,12 +386,12 @@ func (c *Catalogue) ListSubscriptions(_ context.Context, ch model.ChannelRef, p 
 		return nil, err
 	}
 	for _, s := range list(c.subscriptions, p, func(k model.SubscriptionRef) (string, bool) { return k.Subscription, k.ChannelRef == ch }) {
-		out = append(out, s.withBacklog())
+		out = append(out, c.complete(&s))
 	}
 	return out, nil
 }
 
-func (c *Catalogue) UpdateSubscription(_ context.Context, s catalogue.Subscription) error {
+func (c *Catalogue) UpdateSubscription(_ context.Context, s catalogue.Subscription, by catalogue.Created) error {
 	if err := s.Check(); err != nil {
 		return err
 	}
@@ -384,7 +404,11 @@ func (c *Catalogue) UpdateSubscription(_ context.Context, s catalogue.Subscripti
 		return err
 	}
 	s.Created, s.Accounts = old.Created, sorted(s.Accounts)
+	s.Activity, s.SilencedUntil = old.Activity, old.SilencedUntil
 	if s.Version, err = next(old.Version, s.Version); err == nil {
+		if n, ok := s.Change(old.Subscription, by); ok {
+			c.addNote(catalogue.Subject{Channel: s.ChannelRef, Subscription: s.Subscription}, n)
+		}
 		old.Subscription = s
 	}
 	return err

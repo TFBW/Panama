@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -40,11 +41,18 @@ func setUp(c catalogue.Catalogue) error {
 	}
 	for _, ch := range []model.ChannelRef{logs, audit} {
 		errs = append(errs,
-			c.CreateChannel(ctx, catalogue.Channel{ChannelRef: ch, About: about}),
+			c.CreateChannel(ctx, catalogue.Channel{Retention: catalogue.DefaultRetention, ChannelRef: ch, About: about}),
 			c.CreatePublisher(ctx, catalogue.Publisher{PublisherRef: model.PublisherRef{ChannelRef: ch, Publisher: "p"}, About: about, Accounts: []model.AccountRef{site, other}}),
 			c.CreateSubscription(ctx, catalogue.Subscription{SubscriptionRef: archive(ch), About: about, Accounts: []model.AccountRef{reader}}))
 	}
 	return errors.Join(errs...)
+}
+
+// settings are the usual, except that content goes as soon as nothing needs it.
+func settings() core.Settings {
+	s := core.DefaultSettings
+	s.KeepUnneeded = 0
+	return s
 }
 
 // each runs a test with the storage used in production, and that used in tests.
@@ -55,7 +63,7 @@ func each(t *testing.T, fn func(t *testing.T, s *core.Storage)) {
 			if err := setUp(cat); err != nil {
 				t.Fatal(err)
 			}
-			fn(t, &core.Storage{Content: files, Catalogue: cat, Settings: core.DefaultSettings, Now: time.Now})
+			fn(t, &core.Storage{Content: files, Catalogue: cat, Settings: settings(), Now: time.Now})
 		})
 	}
 	run("memory", func(*testing.T) (content.Store, catalogue.Catalogue) { return memstore.New(), memory.New() })
@@ -93,7 +101,7 @@ func countFiles(t *testing.T, s *core.Storage) int {
 
 func wantTidied(t *testing.T, s *core.Storage, want core.Tidied) {
 	t.Helper()
-	if got, err := s.Tidy(ctx); err != nil || got != want {
+	if got, err := s.Tidy(ctx); err != nil || fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("Tidy = %+v, %v; want %+v", got, err, want)
 	}
 }
@@ -135,7 +143,7 @@ func TestTidy(t *testing.T) {
 		s.Now = func() time.Time { return time.Now().Add(25 * time.Hour) }
 		wantTidied(t, s, core.Tidied{Orphans: 1})
 		s.Now = func() time.Time { return time.Now().Add(8 * 24 * time.Hour) }
-		wantTidied(t, s, core.Tidied{Unfinished: 1, Unpublished: 1, Unneeded: 1})
+		wantTidied(t, s, core.Tidied{Unfinished: 1, Unpublished: map[model.AccountRef]int{site: 1}, Unneeded: 1})
 		wantTidied(t, s, core.Tidied{})
 
 		ps, err := s.Catalogue.Pending(ctx, reader, archive(logs), 10)
@@ -151,7 +159,7 @@ func TestTidy(t *testing.T) {
 }
 
 func TestTidyInBatches(t *testing.T) {
-	s := &core.Storage{Content: memstore.New(), Catalogue: memory.New(), Settings: core.DefaultSettings, Now: time.Now}
+	s := &core.Storage{Content: memstore.New(), Catalogue: memory.New(), Settings: settings(), Now: time.Now}
 	if err := setUp(s.Catalogue); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +169,7 @@ func TestTidyInBatches(t *testing.T) {
 		s.Content.Write(ctx, "x", contenttest.Fingerprint(orphan), 0, bytes.NewReader(orphan))
 	}
 	s.Now = func() time.Time { return time.Now().Add(8 * 24 * time.Hour) }
-	wantTidied(t, s, core.Tidied{Unpublished: 1001, Unneeded: 1001, Orphans: 1001})
+	wantTidied(t, s, core.Tidied{Unpublished: map[model.AccountRef]int{site: 1001}, Unneeded: 1001, Orphans: 1001})
 }
 
 // A bad name must be refused before the client has sent the whole file.

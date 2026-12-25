@@ -60,7 +60,7 @@ func (c *Catalogue) ListCredentials(ctx context.Context, r model.AccountRef) ([]
 		var t catalogue.Certificate
 		var expires sql.NullInt64
 		var at int64
-		err := rows.Scan(&k.ID, &k.Title, &hash, &t.Pinned, &keyHash, &t.CA, &t.Subject, &t.DNSName, &expires, &at, &k.Created.By)
+		err := rows.Scan(&k.ID, &k.Title, &hash, &t.Pinned, &keyHash, &t.CA, &t.Subject, &t.DNSName, &expires, &at, &k.Created.By, milli{&k.LastUsed})
 		copy(k.Hash[:], hash)
 		copy(t.KeyHash[:], keyHash)
 		if expires.Valid {
@@ -71,7 +71,7 @@ func (c *Catalogue) ListCredentials(ctx context.Context, r model.AccountRef) ([]
 		}
 		k.Created.At = time.UnixMilli(at)
 		return k, err
-	}, `SELECT id, title, hash, certificate, key_hash, coalesce(ca, ''), coalesce(subject, ''), coalesce(dns_name, ''), expires_at, created_at, created_by
+	}, `SELECT id, title, hash, certificate, key_hash, coalesce(ca, ''), coalesce(subject, ''), coalesce(dns_name, ''), expires_at, created_at, created_by, used_at
 	    FROM credentials WHERE account_id = ? ORDER BY created_at, id`, account)
 }
 
@@ -94,25 +94,26 @@ func (c *Catalogue) RevokeCredential(ctx context.Context, r model.AccountRef, id
 	})
 }
 
-func (c *Catalogue) Authenticate(ctx context.Context, r model.AccountRef, hash [32]byte) (catalogue.Account, error) {
-	a, err := one(ctx, c.read, "", scanAccount, selectAccount+`
-		WHERE g.name = ? AND a.name = ? AND a.disabled = 0 AND EXISTS (SELECT 1 FROM credentials WHERE account_id = a.id AND hash = ?)`,
-		r.Group, r.Account, hash[:])
+func (c *Catalogue) Authenticate(ctx context.Context, r model.AccountRef, hash [32]byte) (catalogue.Account, string, error) {
+	var id string
+	a, err := one(ctx, c.read, "", func(rows *sql.Rows) (catalogue.Account, error) { return scanAccountAfter(rows, &id) },
+		"SELECT k.id, "+accountColumns+` JOIN credentials k ON k.account_id = a.id
+		WHERE g.name = ? AND a.name = ? AND a.disabled = 0 AND k.hash = ?`, r.Group, r.Account, hash[:])
 	if errors.Is(err, model.ErrNotFound) {
 		err = model.ErrBadSecret
 	}
-	return a, err
+	return a, id, err
 }
 
-func (c *Catalogue) AuthenticateCertificate(ctx context.Context, p catalogue.Presented) (catalogue.Account, error) {
+func (c *Catalogue) AuthenticateCertificate(ctx context.Context, p catalogue.Presented) (catalogue.Account, string, error) {
 	var none catalogue.Account
 	cas, err := json.Marshal(append([]string{}, p.CAs...)) // not null
 	if err != nil {
-		return none, err
+		return none, "", err
 	}
 	names, err := json.Marshal(append([]string{}, p.DNSNames...))
 	if err != nil {
-		return none, err
+		return none, "", err
 	}
 	type match struct {
 		id      string
@@ -130,20 +131,20 @@ func (c *Catalogue) AuthenticateCertificate(ctx context.Context, p catalogue.Pre
 		SELECT id, account_id, expires_at IS NOT ?5 AND coalesce(expires_as_of, 0) <= ?6 FROM matches`,
 		p.KeyHash[:], string(cas), p.Subject, string(names), p.Expires.UnixMilli(), p.At.Add(-catalogue.CertificateNews).UnixMilli())
 	if err != nil {
-		return none, err
+		return none, "", err
 	} else if len(found) == 0 {
-		return none, model.ErrUnknownCertificate
+		return none, "", model.ErrUnknownCertificate
 	}
 	for _, m := range found[1:] {
 		if m.account != found[0].account {
-			return none, model.ErrAmbiguousCertificate
+			return none, "", model.ErrAmbiguousCertificate
 		}
 	}
 	a, err := one(ctx, c.read, "", scanAccount, selectAccount+"WHERE a.id = ? AND a.disabled = 0", found[0].account)
 	if errors.Is(err, model.ErrNotFound) {
-		return none, model.ErrUnknownCertificate
+		return none, "", model.ErrUnknownCertificate
 	} else if err != nil {
-		return none, err
+		return none, "", err
 	}
 	for _, m := range found {
 		if !m.stale {
@@ -154,8 +155,8 @@ func (c *Catalogue) AuthenticateCertificate(ctx context.Context, p catalogue.Pre
 			return err
 		})
 		if err != nil {
-			return none, err
+			return none, "", err
 		}
 	}
-	return a, nil
+	return a, found[0].id, nil
 }

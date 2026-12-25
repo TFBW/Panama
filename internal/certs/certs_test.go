@@ -272,13 +272,13 @@ func TestRefresh(t *testing.T) {
 	if err := os.Chmod(path("s.key"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.AddServer("the port", path("s.crt"), path("s.key")); err == nil || !strings.Contains(err.Error(), "chmod") {
+	if _, err := f.AddServer("transfer", path("s.crt"), path("s.key")); err == nil || !strings.Contains(err.Error(), "chmod") {
 		t.Errorf("a key for all to read: %v", err)
 	}
 	if err := os.Chmod(path("s.key"), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	get, err := f.AddServer("the port", path("s.crt"), path("s.key"))
+	get, err := f.AddServer("transfer", path("s.crt"), path("s.key"))
 	if err != nil {
 		t.Fatal(err)
 	}

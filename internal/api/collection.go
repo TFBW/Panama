@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -87,11 +88,11 @@ func (s *Server) fetch(w http.ResponseWriter, r *http.Request, by model.AccountR
 		return err
 	}
 	defer f.Close()
-	download(w, r, p, f)
+	s.download(w, r, sub, p, f)
 	return nil
 }
 
-func download(w http.ResponseWriter, r *http.Request, p catalogue.Pending, f io.ReadSeeker) {
+func (s *Server) download(w http.ResponseWriter, r *http.Request, sub model.SubscriptionRef, p catalogue.Pending, f io.ReadSeeker) {
 	h := w.Header()
 	// Whatever the file is, it is only ever a download. A browser that showed a
 	// published web page could be made to act as if Panama had written it.
@@ -101,6 +102,9 @@ func download(w http.ResponseWriter, r *http.Request, p catalogue.Pending, f io.
 	h.Set("Cache-Control", "private, no-cache")
 	h.Set("ETag", `"`+p.Fingerprint.String()+`"`)
 	http.ServeContent(w, r, "", time.Time{}, f) // it takes care of ranges
+	if l, ok := w.(*loggedWriter); ok {
+		s.events().FetchedBytes.Add(float64(l.sent), sub.Group, sub.Channel, sub.Subscription)
+	}
 }
 
 func (s *Server) acknowledge(w http.ResponseWriter, r *http.Request, by model.AccountRef) error {
@@ -113,6 +117,9 @@ func (s *Server) acknowledge(w http.ResponseWriter, r *http.Request, by model.Ac
 		return err
 	}
 	if err := s.Storage.Acknowledge(r.Context(), by, sub, r.PathValue("message"), fp); err != nil {
+		if errors.Is(err, model.ErrMismatch) {
+			s.events().AckMismatches.Add(1, sub.Group, sub.Channel, sub.Subscription)
+		}
 		return err
 	}
 	s.reply(w, r, http.StatusOK, "acknowledged\n", map[string]string{"state": "acknowledged"})

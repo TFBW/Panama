@@ -36,13 +36,39 @@ type message struct {
 	uploaded              bool
 	fp                    model.Fingerprint
 	at                    time.Time
+	done                  bool // it no longer needs its content
 }
 
 type delivery struct {
 	m            *message
-	acknowledged bool
+	acknowledged time.Time // zero until it is
+	missed       bool
 	claims       []*claim
 	fetched      time.Time
+	requeued     time.Time
+}
+
+// waiting reports whether anyone could collect it now.
+func (d *delivery) waiting() bool { return d.owed() && d.current() == nil }
+
+func (d *delivery) owed() bool { return d.acknowledged.IsZero() && !d.missed }
+
+// since is when its age limit started.
+func (d *delivery) since() time.Time {
+	if d.requeued.IsZero() {
+		return d.m.at
+	}
+	return d.requeued
+}
+
+type blob struct {
+	key      content.Key
+	unneeded time.Time // when somebody noticed; zero if it is needed
+}
+
+type note struct {
+	about catalogue.Subject
+	catalogue.Note
 }
 
 type claim struct {
@@ -53,6 +79,7 @@ type claim struct {
 	d            *delivery
 	ended        bool
 	finished     bool
+	expired      bool
 }
 
 // current returns the claim on a message that has not ended, or nil.
@@ -78,7 +105,8 @@ type Catalogue struct {
 	channels      map[model.ChannelRef]*catalogue.Channel
 	publishers    map[model.PublisherRef]*catalogue.Publisher
 	subscriptions map[model.SubscriptionRef]*subscription
-	blobs         map[model.Fingerprint]content.Key
+	blobs         map[model.Fingerprint]*blob
+	notes         []note
 	staging       map[stagingID]*staged
 	messages      []*message
 	order         int
@@ -96,7 +124,7 @@ func New() *Catalogue {
 		channels:      map[model.ChannelRef]*catalogue.Channel{},
 		publishers:    map[model.PublisherRef]*catalogue.Publisher{},
 		subscriptions: map[model.SubscriptionRef]*subscription{},
-		blobs:         map[model.Fingerprint]content.Key{},
+		blobs:         map[model.Fingerprint]*blob{},
 		staging:       map[stagingID]*staged{},
 	}
 }
@@ -120,6 +148,9 @@ func (c *Catalogue) stage(r catalogue.StageRequest, uploaded bool) {
 		s = &staged{order: c.order}
 		c.staging[id] = s
 	}
+	if b := c.blobs[r.Fingerprint]; b != nil {
+		b.unneeded = time.Time{}
+	}
 	s.name, s.updated, s.expires, s.uploaded = r.Name, r.At, r.Expires, s.uploaded || uploaded
 }
 
@@ -137,10 +168,10 @@ func (c *Catalogue) Stage(_ context.Context, r catalogue.StageRequest, key conte
 		return "", err
 	}
 	c.stage(r, true)
-	if _, ok := c.blobs[r.Fingerprint]; ok {
+	if c.blobs[r.Fingerprint] != nil {
 		return key, nil
 	}
-	c.blobs[r.Fingerprint] = key
+	c.blobs[r.Fingerprint] = &blob{key: key}
 	return "", nil
 }
 
@@ -166,7 +197,7 @@ func (c *Catalogue) isHeld(a model.AccountRef, fp model.Fingerprint, s catalogue
 	if err := need(c.accounts[a] != nil, "account", a); err != nil {
 		return false, false, err
 	}
-	if _, ok := c.blobs[fp]; !ok {
+	if c.blobs[fp] == nil {
 		return false, false, nil
 	}
 	var waiting, group bool
@@ -277,11 +308,34 @@ func (c *Catalogue) Publish(_ context.Context, r catalogue.PublishRequest) (cata
 				sub.deliveries = append(sub.deliveries, &delivery{m: m})
 			}
 		}
+		p := c.publishers[m.publisher]
+		p.LastPublished = later(p.LastPublished, m.at)
+		p.Messages++
+		p.Bytes += m.fp.Length
 		out = append(out, result(m))
 	}
 	c.messages = append(c.messages, ms...)
 	s.published, s.updated, s.expires = ms, r.At, r.RememberUntil
 	return catalogue.Publication{Messages: out}, nil
+}
+
+// later returns the later of two times, the second to the millisecond.
+func later(a, b time.Time) time.Time {
+	if b = b.Truncate(time.Millisecond); b.After(a) {
+		return b
+	}
+	return a
+}
+
+func settled(state string) error { return fmt.Errorf("%w: it was %s", model.ErrSettled, state) }
+
+// acknowledge settles a delivery, unless it was already.
+func (s *subscription) acknowledge(d *delivery, at time.Time) {
+	if d.acknowledged.IsZero() {
+		d.acknowledged = at.Truncate(time.Millisecond)
+		s.Activity.Acknowledged = later(s.Activity.Acknowledged, at)
+		s.Activity.Acknowledgements++
+	}
 }
 
 func (c *Catalogue) find(by model.AccountRef, ref model.SubscriptionRef) (*subscription, error) {
@@ -308,7 +362,7 @@ func (c *Catalogue) Pending(_ context.Context, by model.AccountRef, ref model.Su
 	}
 	var out []catalogue.Pending
 	for _, d := range s.deliveries {
-		if !d.acknowledged && d.current() == nil && len(out) < limit {
+		if d.waiting() && len(out) < limit {
 			out = append(out, c.pending(d))
 		}
 	}
@@ -316,8 +370,12 @@ func (c *Catalogue) Pending(_ context.Context, by model.AccountRef, ref model.Su
 }
 
 func (c *Catalogue) pending(d *delivery) catalogue.Pending {
+	var key content.Key
+	if b := c.blobs[d.m.fp]; b != nil {
+		key = b.key
+	}
 	return catalogue.Pending{Message: d.m.id, Fingerprint: d.m.fp, Name: d.m.name, Description: d.m.description,
-		Publisher: d.m.publisher.Publisher, Published: d.m.at, Fetched: d.fetched, Content: c.blobs[d.m.fp]}
+		Publisher: d.m.publisher.Publisher, Published: d.m.at, Fetched: d.fetched, Content: key}
 }
 
 func (c *Catalogue) Fetch(_ context.Context, by model.AccountRef, ref model.SubscriptionRef, id string, at time.Time) (catalogue.Pending, error) {
@@ -333,11 +391,19 @@ func (c *Catalogue) Fetch(_ context.Context, by model.AccountRef, ref model.Subs
 	if s.Queue || s.deliveries[i].current() != nil {
 		return catalogue.Pending{}, model.ErrClaimFirst
 	}
-	s.deliveries[i].fetched = at.Truncate(time.Millisecond)
-	return c.pending(s.deliveries[i]), nil
+	d := s.deliveries[i]
+	if d.missed {
+		return catalogue.Pending{}, settled("missed")
+	}
+	if c.blobs[d.m.fp] == nil {
+		return catalogue.Pending{}, fmt.Errorf("%w: its content is no longer kept", model.ErrSettled)
+	}
+	d.fetched = at.Truncate(time.Millisecond)
+	s.Activity.Fetched = later(s.Activity.Fetched, d.fetched)
+	return c.pending(d), nil
 }
 
-func (c *Catalogue) Acknowledge(_ context.Context, by model.AccountRef, ref model.SubscriptionRef, id string, fp model.Fingerprint, _ time.Time) error {
+func (c *Catalogue) Acknowledge(_ context.Context, by model.AccountRef, ref model.SubscriptionRef, id string, fp model.Fingerprint, at time.Time) error {
 	defer c.lock()()
 	s, err := c.find(by, ref)
 	if err != nil {
@@ -353,50 +419,18 @@ func (c *Catalogue) Acknowledge(_ context.Context, by model.AccountRef, ref mode
 	if s.deliveries[i].m.fp != fp {
 		return model.ErrMismatch
 	}
-	s.deliveries[i].acknowledged = true
+	if s.deliveries[i].missed {
+		return settled("missed")
+	}
+	s.acknowledge(s.deliveries[i], at)
 	return nil
-}
-
-func (c *Catalogue) ExpireStaging(_ context.Context, now time.Time) (int, error) {
-	defer c.lock()()
-	n := 0
-	for id, s := range c.staging {
-		if s.expires.UnixMilli() <= now.UnixMilli() {
-			if s.published == nil {
-				n++
-			}
-			delete(c.staging, id)
-		}
-	}
-	return n, nil
-}
-
-func (c *Catalogue) TakeGarbage(_ context.Context, limit int) ([]content.Key, error) {
-	defer c.lock()()
-	needed := map[model.Fingerprint]bool{}
-	for id, s := range c.staging {
-		if s.published == nil {
-			needed[id.fp] = true
-		}
-	}
-	for _, m := range c.messages {
-		needed[m.fp] = true
-	}
-	var out []content.Key
-	for fp, k := range c.blobs {
-		if !needed[fp] && len(out) < limit {
-			out = append(out, k)
-			delete(c.blobs, fp)
-		}
-	}
-	return out, nil
 }
 
 func (c *Catalogue) Forgotten(_ context.Context, keys []content.Key) ([]content.Key, error) {
 	defer c.lock()()
 	known := map[content.Key]bool{}
-	for _, k := range c.blobs {
-		known[k] = true
+	for _, b := range c.blobs {
+		known[b.key] = true
 	}
 	return slices.DeleteFunc(slices.Clone(keys), func(k content.Key) bool { return known[k] }), nil
 }

@@ -3,6 +3,7 @@ package api
 import (
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -13,6 +14,11 @@ func (s *Server) logged(next http.Handler) http.Handler {
 		start := time.Now()
 		l := &loggedWriter{ResponseWriter: w, idle: s.IdleTimeout}
 		next.ServeHTTP(l, r)
+		operation := r.Pattern // which has the names of things left out
+		if operation == "" {
+			operation = "none"
+		}
+		s.events().Requests.Observe(time.Since(start), operation, strconv.Itoa(l.status))
 		s.Log.Info("request", "method", r.Method, "path", r.URL.Path, "status", l.status, "account", l.account, "identity", l.method,
 			"remote", r.RemoteAddr, "sent", l.sent, "ms", time.Since(start).Milliseconds())
 	})

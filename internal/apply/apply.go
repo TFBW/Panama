@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/TFBW/Panama/internal/catalogue"
 	"github.com/TFBW/Panama/internal/certs"
 	"github.com/TFBW/Panama/internal/client"
 )
@@ -206,9 +207,30 @@ func (a *applier) verb(did string) string {
 	return did
 }
 
-// equal compares a field's value on the server with that in the file.
+// defaults are those that are not simply empty.
+var defaults = map[string]any{
+	"days":          catalogue.DefaultRetention.Days,
+	"early_release": catalogue.DefaultRetention.EarlyRelease,
+	"retention":     map[string]any{"days": nil, "alert_after_days": nil, "early_release": nil},
+}
+
+// equal compares a field's value on the server with that in the file. Of a
+// field that has parts, it compares only those that the file mentions.
 func equal(field string, have, want any) bool {
+	if w, ok := want.(map[string]any); ok {
+		if h, ok := have.(map[string]any); ok {
+			for f, v := range w {
+				if x, ok := h[f]; !ok || !equal(f, x, v) {
+					return false
+				}
+			}
+			return true
+		}
+	}
 	if want == nil { // which means the default
+		if usual, ok := defaults[field]; ok {
+			return equal(field, have, usual)
+		}
 		return have == nil || have == "" || have == false
 	}
 	if field == "accounts" { // whose order means nothing

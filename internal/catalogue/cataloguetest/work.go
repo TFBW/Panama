@@ -191,7 +191,7 @@ func queueOrNot(t *testing.T, c catalogue.Catalogue) {
 		s, err := c.GetSubscription(ctx, jobs)
 		want(t, "get", err, nil)
 		s.Queue, s.Accounts = on, accounts
-		want(t, "update", c.UpdateSubscription(ctx, s), nil)
+		want(t, "update", c.UpdateSubscription(ctx, s, by), nil)
 	}
 	// Claimed work survives the subscription ceasing to be a queue.
 	w := claim(t, c, loader, "", ids[0])
