@@ -71,6 +71,12 @@ sends nothing for longer than its `expected_gap_hours`. On the management port:
 Metrics for Prometheus are at `http://127.0.0.1:8482/metrics`, and
 [docs/METRICS.md](docs/METRICS.md) says how best to collect them, and what alerts to set.
 
+### In a browser
+
+    ./panama password --data /tmp/panama it/me      # a temporary password
+
+Then open http://127.0.0.1:8481/ and sign in as `it/me`. The first page says what needs attention.
+
 ### Who did what
 
     curl -K admin.curlrc http://127.0.0.1:8481/v1/-/audit

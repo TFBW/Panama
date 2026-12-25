@@ -8,7 +8,7 @@ package sqlite
 // of misunderstood.
 //
 // Times are in milliseconds since 1970, UTC.
-const baseline = 10
+const baseline = 11
 
 var migrations = []string{`
 CREATE TABLE groups (
@@ -66,6 +66,26 @@ CREATE UNIQUE INDEX credentials_by_key ON credentials (key_hash) WHERE key_hash 
 CREATE UNIQUE INDEX credentials_by_subject ON credentials (ca, subject) WHERE subject IS NOT NULL;
 CREATE UNIQUE INDEX credentials_by_dns_name ON credentials (ca, dns_name) WHERE dns_name IS NOT NULL;
 CREATE INDEX credentials_by_account ON credentials (account_id);
+
+-- Only for people.
+CREATE TABLE passwords (
+	account_id INTEGER NOT NULL PRIMARY KEY REFERENCES accounts,
+	hash       TEXT NOT NULL,
+	temporary  INTEGER NOT NULL,
+	expires_at INTEGER,
+	changed_at INTEGER NOT NULL,
+	changed_by TEXT NOT NULL,
+	CHECK (temporary = (expires_at IS NOT NULL))
+) STRICT;
+
+-- Of those who are signed in with a browser.
+CREATE TABLE sessions (
+	hash       BLOB NOT NULL PRIMARY KEY,
+	account_id INTEGER NOT NULL REFERENCES accounts,
+	started_at INTEGER NOT NULL,
+	used_at    INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE INDEX sessions_by_account ON sessions (account_id);
 
 CREATE TABLE channels (
 	id         INTEGER PRIMARY KEY,

@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 25, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 26, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -547,11 +547,20 @@ Automation and people need different handling. **[Agreed]** Automation works sta
 
 **Session**
 
-- Signing in is `POST /v1/~/session`; signing out is `DELETE`. The browser holds a random session ID in a cookie, and the server keeps the session, so it can be ended at any time.
-- Sessions end after 8 hours idle, or 24 hours in total.
+- Signing in is `POST /v1/~/session`; signing out is `DELETE`. The browser holds a random session ID in a cookie, and the server keeps its hash, so a session can be ended at any time.
+- Sessions end after 8 hours idle, or 24 hours in total. Changing a password ends all the others, and disabling an account ends them all.
 - The cookie cannot be read by scripts, is never sent with requests from other sites, and is marked HTTPS-only when HTTPS is in use.
 - Browsers share cookies between ports on one host, so changes made with a session must also come from the UI's own address, checked by the `Origin` header.
-- Only the management port accepts sessions. Stateless requests never create one.
+- Only the management port accepts sessions. Stateless requests never create one. A port that accepts only certificates accepts no sessions either.
+- Like secrets, passwords and sessions are refused over plain HTTP, except from networks that are listed as trusted.
+
+**Passwords** are only for accounts whose `kind` is `person`.
+
+- An administrator gives somebody a **temporary password,** with `panama password` or the API. It lasts 7 days, and is good only for choosing another.
+- A password has at least 12 characters. There are no rules about capitals or digits, and none expires, because such rules make people choose worse ones.
+- They are stored with PBKDF2-HMAC-SHA256, at 600,000 rounds.
+- **Guessing is slowed down.** After 5 wrong passwords for an account from one address, each further try waits longer, up to 15 minutes. After 30 from one address, for any accounts, so do all tries from there. An account is never locked, because then anybody could keep an administrator out.
+- If nobody can sign in, `panama password --data` works on the server itself.
 
 ### 7.2 Client certificates
 
@@ -626,7 +635,9 @@ Two consequences for users:
 
 - **The management API does everything.** The UI is an independent web app that uses it and has no private abilities. **[Agreed]**
 - **An event feed** lists everything that happens, readable from any earlier point, so other programs can send notifications or raise tickets.
-- **The browser UI** is where most administration happens in scenario B. **[Agreed]** All its assets are built into the server, so it works on an air-gapped network. To upload, it must hash the file first; browsers' built-in hashing needs HTTPS and the whole file in memory, so the UI carries its own.
+- **The browser UI** is where most administration happens in scenario B. **[Agreed]** It is at `/` on the management port. All its assets are built into the server, so it works on an air-gapped network. `management: ui:` in the settings turns it off, or replaces it with a directory of files.
+- **It opens with what needs attention,** in sentences, the most urgent first, from `GET /v1/-/attention`. Addresses in it have the layout of the API, such as `/#/isp-ops/frobnicator-logs/subscriptions/billing`, so that an alert can link to the page about it.
+- In part 3, it also handles files. To upload, it must hash the file first; browsers' built-in hashing needs HTTPS and the whole file in memory, so the UI carries its own.
 - **A file:** `panama apply {file}` creates or updates groups, channels, publishers, subscriptions and accounts. It is a client of the API, so it works from anywhere that can reach the management port. It changes only the fields that the file mentions, so applying the same file twice changes nothing. Whatever is missing from the file is reported and never removed. `--dry-run` says what would happen. `examples/frobnicator.yaml` shows the format.
 
 **Everything that happens is an event,** recorded in the same transaction as the change itself, so neither exists without the other. There is one log, read in two ways:
@@ -753,7 +764,7 @@ All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metri
 - A tenant's own metrics leave out accounts, and everything about the server.
 - What Panama records (messages, bytes published, acknowledged and missed) counts from the beginning. The rest (bytes fetched, failures, requests) counts from when the server started, as Prometheus expects.
 - **Recommended: an agent on the same machine collects the metrics, and pushes them to storage.** The metrics port then never leaves localhost. `docs/METRICS.md` explains, with VictoriaMetrics as the example. **[Agreed]**
-- `examples/prometheus-rules.yaml` has alert rules. They contain no thresholds for lateness, because each channel and publisher already says what is normal. When there is a UI, each alert will link to the page in 3.3. An example Grafana dashboard is to come.
+- `examples/prometheus-rules.yaml` has alert rules. They contain no thresholds for lateness, because each channel and publisher already says what is normal. A rule can link to the page in 3.3 with an annotation such as `https://panama.example:8481/#/{{ $labels.group }}/{{ $labels.channel }}/subscriptions/{{ $labels.subscription }}`. An example Grafana dashboard is to come.
 
 ## 11. Implementation
 
@@ -779,7 +790,10 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
    2. Endings: withdrawing messages, ending publishers and subscriptions, the stages of a channel, the history of messages, pruning old records, the integrity scan, and a guaranteed minimum and maximum retention. *Done.*
    3. Control: roles, the audit log and the event feed, noticing when the clock jumps, dumping and restoring, and moving channels between servers. *Done.*
    4. Naming policies, limits on size, channels that are open to subscribers, and seeing the settings. *Done.*
-3. **Browser UI:** sign-in, roles, records and the follow-up page. *Scenarios B and D are now served.*
+3. **Browser UI,** in three parts. *After these, scenarios B and D are served.*
+   1. Signing in, what needs attention, looking at channels and their record, and the follow-up page. *Done.*
+   2. Changing records: groups, accounts, channels, publishers, subscriptions, roles and credentials; and the audit log.
+   3. Files: uploading, publishing and downloading.
 4. **Stated identity,** for networks that are themselves the security. *Scenario C.*
 5. **Public access:** public channels, private groups and abuse limits. *Scenario A, last because it carries the most risk.*
 
@@ -816,7 +830,7 @@ Which licence? The 2024 introduction said open source. This needs an answer befo
 
 ## Appendix A: what has been tested
 
-Tested on 2026-12-23 and 24 against throwaway Go servers, using curl 8.5.0, OpenSSL 3.0.13, `dash` and `bash`. **Nothing has been tested on old systems yet,** which is where it matters most. Stated identity, sessions and public channels have not been tested at all.
+Tested on 2026-12-23 and 24 against throwaway Go servers, using curl 8.5.0, OpenSSL 3.0.13, `dash` and `bash`. **Nothing has been tested on old systems yet,** which is where it matters most. Stated identity and public channels have not been tested at all. The browser UI has been tested in Chrome only.
 
 | Test | Result |
 |---|---|

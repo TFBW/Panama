@@ -63,6 +63,7 @@ You need an administrator's account on both servers. The examples call the serve
 - For certificates issued by a CA, the new server's `panama.yaml` must have the same CA under the same name.
 - `--messages all` includes the whole history. The default is only what is still owed, and `--messages none` leaves out even that.
 - `--name GROUP/CHANNEL` gives it another name. Everyone's scripts then need to change.
+- Passwords are never copied. Give people new ones with `panama password`.
 - Roles are not copied. Work that somebody had claimed waits to be claimed again.
 
 **5. Copy the files that are still owed.**

@@ -158,6 +158,12 @@ func (c *Catalogue) UpdateAccount(_ context.Context, a catalogue.Account, by cat
 	}
 	c.changed(nil, a.Change(*old, by))
 	*old = a
+	if a.Kind != catalogue.Person {
+		delete(c.passwords, a.AccountRef)
+	}
+	if a.Disabled || a.Kind != catalogue.Person {
+		c.endSessions(func(_ [32]byte, s *session) bool { return s.Account == a.AccountRef })
+	}
 	return nil
 }
 

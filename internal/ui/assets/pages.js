@@ -1,0 +1,361 @@
+// The pages. Each is a function that gets what it needs, and returns a title and
+// content.
+import { h, get, all, call, form, field, time, date, shortTime, ago, span, count, size, say } from "./lib.js";
+import { can, who, go, passwordForm, signOut } from "./app.js";
+
+const seg = encodeURIComponent;
+const channelPath = (g, c) => `/v1/${seg(g)}/${seg(c)}`;
+const channelLink = (name) => h("a", { href: `#/${name}` }, name);
+const minute = 60 * 1000, day = 1440 * minute;
+
+const list = (first, ...rest) => rest.filter(Boolean).reduce((all, x) => [...all, ", ", x], [first]);
+
+// ask says whom to ask about something.
+function ask(x) {
+  if (!x.team && !x.contact) return null;
+  return [" Ask ", x.team || x.contact, x.team && x.contact ? ` (${x.contact})` : "", "."];
+}
+
+// What needs attention
+
+const concern = {
+  clock_jumped: (x) => ["lost", [h("span", { class: "subject" }, "The server's clock jumped"), `, ${ago(x.since)}.`,
+    " Files are not deleted on account of it until an administrator accepts the clock, or 72 hours have passed. If the clock is right, accept it with ", h("code", {}, "POST /v1/-/clock/accept"), "."]],
+  files_damaged: (x) => ["lost", [h("span", { class: "subject" }, `${count(x.files, "stored file is", "stored files are")} damaged or missing.`),
+    " Suspect the disk. The server's log says which they are. Uploading them again repairs them."]],
+  missing_data: (x) => ["lost", [subject(x), " has lost files that it never collected, most recently ", ago(x.since), ".",
+    x.files > 0 && ` ${count(x.files, "more is", "more are")} waiting.`]],
+  late: (x) => ["late", [subject(x), ` has ${count(x.files, "file")} waiting, the oldest since `, time(x.since), ".",
+    x.deadline && (new Date(x.deadline) > new Date() ? [" They are safe until ", time(x.deadline), "."] : " They can now be deleted when space is needed.")]],
+  overdue: (x) => ["late", [subject(x, "publishers"), x.since ? [" has published nothing since ", time(x.since), ", which is longer than expected."] : " has never published anything, and was expected to."]],
+  certificate_expiring: (x) => ["late", ["The certificate of ", h("span", { class: "subject" }, x.account), new Date(x.deadline) > new Date() ? " expires on " : " expired on ", time(x.deadline), ". After that it cannot sign in."]],
+  no_readers: (x) => ["", [channelLink(`${x.group}/${x.channel}`), " has no subscriptions, so its files are published for nobody."]],
+  review_due: (x) => ["", ["It is time to ask whether ", subject(x), " is still needed."]],
+};
+
+function subject(x, kind = "subscriptions") {
+  const name = kind === "subscriptions" ? x.subscription : x.publisher;
+  return h("a", { class: "subject", href: `#/${x.group}/${x.channel}/${kind}/${name}` }, `${name} on ${x.group}/${x.channel}`);
+}
+
+function watch(items) {
+  return h("ul", { class: "watch" }, items.map((x) => {
+    const [how, text] = (concern[x.kind] ?? (() => ["", `${x.kind} ${x.group ?? ""}/${x.channel ?? ""}`]))(x);
+    return h("li", { class: how || undefined }, h("p", {}, text, ask(x), x.silenced_until && [" Silenced until ", time(x.silenced_until), "."]));
+  }));
+}
+
+export async function attention() {
+  const { items } = await get("/v1/-/attention");
+  const open = items.filter((x) => !x.silenced_until), silenced = items.filter((x) => x.silenced_until);
+  const title = open.length === 0 ? "Nothing needs attention" : count(open.length, "thing needs", "things need") + " attention";
+  return {
+    title, again: minute,
+    content: [
+      h("h1", {}, title),
+      open.length === 0 ? h("p", {}, "Every subscription is being collected, and every publisher is on time. This page keeps itself up to date.")
+        : h("p", { class: "soft" }, "The most urgent comes first. This page keeps itself up to date."),
+      watch(open),
+      silenced.length > 0 && [h("h2", {}, "Silenced"), h("p", { class: "soft" }, "Somebody is dealing with these, and has said when to ask again."), watch(silenced)],
+    ],
+  };
+}
+
+// Channels
+
+const stages = {
+  active: null, deprecated: "It is on its way out.", closed: "It takes no more files.", archived: "It is no longer in use.",
+};
+
+export async function channels() {
+  const groups = await all("/v1/-/groups");
+  const lists = await Promise.all(groups.map((g) => all(`/v1/${seg(g.name)}/-/channels`)));
+  const some = groups.map((g, i) => [g, lists[i]]).filter(([, cs]) => cs.length > 0);
+  return {
+    title: "Channels",
+    content: [
+      h("h1", {}, "Channels"),
+      some.length === 0 && h("p", {}, "There are none yet. An administrator can create some with ", h("code", {}, "panama apply"), "."),
+      some.map(([g, cs]) => [
+        h("h2", {}, g.title ? `${g.title} (${g.name})` : g.name),
+        h("div", { class: "scroll" }, h("table", {},
+          h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Channel"), h("th", { scope: "col" }, "What it is for"), h("th", { scope: "col" }, "Team"), h("th", { scope: "col", class: "number" }, "Subscriptions"))),
+          h("tbody", {}, cs.map((c) => h("tr", {},
+            h("td", { class: "name" }, h("a", { href: `#/${g.name}/${c.name}` }, c.name), c.stage !== "active" && h("div", { class: "late-text" }, c.stage)),
+            h("td", {}, c.purpose), h("td", {}, c.team),
+            h("td", { class: "number" }, c.readers === 0 ? h("span", { class: "late-text" }, "none") : c.readers)))))),
+      ]),
+    ],
+  };
+}
+
+function facts(rows) {
+  return h("dl", { class: "facts" }, rows.filter(Boolean).filter(([, v]) => v || v === 0).map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
+}
+
+const contact = (x) => list(x.team, x.contact);
+const days = (n) => count(n, "day");
+
+function retention(r) {
+  const least = r.min_days === 0 ? "Files can be deleted as soon as space is needed" : `Every file is kept for at least ${days(r.min_days)}`;
+  return `${least}${r.max_days === null ? ", and then until its space is needed." : `, and deleted after ${days(r.max_days)} at the latest.`}`;
+}
+
+function naming(n) {
+  const all = [];
+  if (n.pattern) all.push("Names must match ", h("code", {}, n.pattern), ". ");
+  if (n.template) all.push("The final name is ", h("code", {}, n.template), ". ");
+  if (n.duplicates === "refuse") all.push("No name can be used twice.");
+  return all.length > 0 ? all : null;
+}
+
+export function health(x) {
+  return {
+    current: h("span", { class: "well-text" }, "Current"),
+    late: h("span", { class: "late-text" }, "Late"),
+    missing_data: h("span", { class: "lost-text" }, "Missing data"),
+  }[x.health] ?? x.health;
+}
+
+export async function channel(g, c) {
+  const path = channelPath(g, c);
+  const [impact, notes, messages] = await Promise.all([get(`${path}/impact`), get(`${path}/notes?limit=20`), get(`${path}/messages?limit=10`)]);
+  const ch = impact.channel, name = `${g}/${c}`;
+  return {
+    title: name,
+    content: [
+      h("p", { class: "trail" }, h("a", { href: "#/-/channels" }, "Channels")),
+      h("h1", {}, name), ch.title && h("p", {}, ch.title),
+      ch.stage !== "active" && h("p", {}, h("span", { class: "late-text" }, `This channel is ${ch.stage}. `), stages[ch.stage], " ", ch.notice),
+      facts([["What it is for", ch.purpose], ["What is in the files", ch.content], ["Team", contact(ch)], ["Keeping files", retention(ch.retention)],
+        ["Names", naming(ch.naming)], ["Largest file", ch.max_file_bytes && size(ch.max_file_bytes)],
+        ["Who may subscribe", ch.access === "open" && "Any account can subscribe itself."], ["Created", [time(ch.created), ` by ${ch.created_by}`]]]),
+
+      h("h2", {}, "Who publishes to it"),
+      impact.publishers.length === 0 ? h("p", {}, "Nobody can. It has no publishers.") : h("div", { class: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["Publisher", "What it sends", "Team", "Last published"].map((t) => h("th", { scope: "col" }, t)))),
+        h("tbody", {}, impact.publishers.map((p) => h("tr", {},
+          h("td", { class: "name" }, h("a", { href: `#/${name}/publishers/${p.name}` }, p.name)), h("td", {}, p.purpose), h("td", {}, contact(p)),
+          h("td", {}, time(p.last_published), p.overdue && h("div", { class: "late-text" }, "Overdue"))))))),
+
+      h("h2", {}, "Who would miss it"),
+      impact.subscriptions.length === 0 ? h("p", {}, "Nobody. It has no subscriptions.") : h("div", { class: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["Subscription", "What it is for", "Team", "Collecting", "Last collected"].map((t) => h("th", { scope: "col" }, t)), h("th", { scope: "col", class: "number" }, "Waiting"))),
+        h("tbody", {}, impact.subscriptions.map((s) => h("tr", {},
+          h("td", { class: "name" }, h("a", { href: `#/${name}/subscriptions/${s.name}` }, s.name)),
+          h("td", {}, s.purpose, s.depends && h("div", { class: "soft" }, `Depends on it: ${s.depends}`)), h("td", {}, contact(s)),
+          h("td", {}, health(s), s.silenced_until && h("div", { class: "soft" }, "silenced")), h("td", {}, time(s.last_acknowledged)),
+          h("td", { class: "number" }, s.pending_messages.toLocaleString("en-AU"))))))),
+
+      h("h2", {}, "Latest files"),
+      messages.items.length === 0 ? h("p", {}, "Nothing has been published yet.") : h("div", { class: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["File", "Published", "By", "Where it is up to"].map((t) => h("th", { scope: "col" }, t)))),
+        h("tbody", {}, messages.items.map((m) => h("tr", {}, h("td", { class: "name" }, m.name, m.description && h("div", { class: "soft" }, m.description)),
+          h("td", {}, time(m.published)), h("td", {}, m.publisher), h("td", {}, progress(m))))))),
+      notesOf(path, notes),
+    ],
+  };
+}
+
+// progress says what became of a file.
+function progress(m) {
+  if (m.withdrawn) return `Withdrawn: ${m.withdrawal_reason}`;
+  const n = (...states) => m.deliveries.filter((d) => states.includes(d.state)).length;
+  const done = n("acknowledged"), missed = n("missed");
+  const parts = [`Collected by ${done} of ${m.deliveries.length}`];
+  if (m.deliveries.length === 0) parts[0] = "Nobody was subscribed";
+  if (missed > 0) parts.push(h("div", { class: "lost-text" }, `Missed by ${missed}`));
+  if (m.content_missing) parts.push(h("div", { class: "lost-text" }, "The file is damaged or missing"));
+  else if (!m.content_available) parts.push(h("div", { class: "soft" }, "The file is no longer kept"));
+  return parts;
+}
+
+// Notes, which anybody can add
+
+function notesOf(path, first) {
+  const items = (ns) => ns.map((n) => h("li", {}, time(n.time), ` ${n.author}`, h("p", {}, n.text)));
+  const ul = h("ul", { class: "notes" }, items(first.items));
+  let next = first.next;
+  const more = next && h("button", {
+    type: "button", class: "quiet", onclick: async () => {
+      const page = await get(`${path}/notes?limit=50&after=${seg(next)}`);
+      ul.append(...items(page.items));
+      if (!(next = page.next)) more.remove();
+    },
+  }, "Show older notes");
+  return [
+    h("h2", {}, "Notes"),
+    first.items.length === 0 ? h("p", {}, "There are none yet. Write down what the next person will want to know.") : ul, more,
+    h("details", {}, h("summary", {}, "Add a note"),
+      form(async (v) => {
+        await call("POST", `${path}/notes`, { text: v.text });
+        await go();
+        say("The note was added.");
+      }, "Add note", field("text", "Note", { rows: 3, hint: "It cannot be changed or deleted afterwards." }))),
+  ];
+}
+
+// Following up a subscription
+
+// course draws when things happened, and when they will, to scale.
+function course(stops) {
+  stops = stops.filter(([t]) => t).map(([t, how, label]) => ({ at: new Date(t).getTime(), how, label })).sort((a, b) => a.at - b.at);
+  const from = stops[0].at, to = stops.at(-1).at;
+  const place = (at) => (to === from ? 50 : ((at - from) / (to - from)) * 100);
+  const track = h("div", { class: "track", "aria-hidden": "true" });
+  const put = (css, at, until) => {
+    const e = h("div", { class: css });
+    e.style.left = `${place(at)}%`;
+    if (until) e.style.width = `${place(until) - place(at)}%`;
+    track.append(e);
+  };
+  const oldest = stops.find((s) => s.how === "late"), now = stops.find((s) => s.how === "now");
+  if (oldest && now.at > oldest.at) put("waiting", oldest.at, now.at);
+  for (const s of stops) put(`stop ${s.how}`, s.at);
+  return h("div", { class: "course" }, track, h("ol", {}, stops.map((s) => h("li", { class: s.how },
+    h("span", { class: "soft" }, s.label), h("span", {}, s.how === "now" ? shortTime(s.at) : [time(new Date(s.at).toISOString()), h("span", { class: "soft" }, ago(s.at))])))));
+}
+
+export async function subscription(g, c, s) {
+  const path = `${channelPath(g, c)}/subscriptions/${seg(s)}`, name = `${g}/${c}`;
+  const [notes, record] = await Promise.all([get(`${path}/notes?limit=20`), call("GET", path)]);
+  const x = record.body, ended = Boolean(x.ended);
+  const f = ended ? {} : await get(`${path}/follow-up`); // nothing follows once it has ended
+  const manage = can.manage(g), mine = manage || can.subscribe(`${name}/${s}`);
+  const waiting = x.pending_messages > 0;
+  const troubled = x.health !== "current";
+  const how = f.usual_interval_hours;
+
+  let state;
+  if (ended) state = [`This subscription ended `, time(x.ended), "."];
+  else if (x.health === "current") state = [h("span", { class: "well-text" }, "It is being collected."), waiting ? ` ${count(x.pending_messages, "file is", "files are")} waiting, ${size(x.pending_bytes)} in all.` : " Nothing is waiting."];
+  else {
+    state = [x.health === "late" ? h("span", { class: "late-text" }, "Files have waited too long.") : h("span", { class: "lost-text" }, `It has lost ${count(x.missed_messages, "file")} that nobody collected.`),
+      waiting ? ` ${count(x.pending_messages, "is", "are")} waiting, ${size(x.pending_bytes)} in all.` : " Nothing is waiting now."];
+  }
+
+  const draft = !ended && h("div", { class: "draft", tabindex: "0", role: "group", "aria-label": "Draft message" }, f.draft);
+  return {
+    title: `${s} on ${name}`,
+    content: [
+      h("p", { class: "trail" }, "Subscription to ", channelLink(name)),
+      h("h1", {}, s), x.title && h("p", {}, x.title),
+      h("p", {}, state, x.silenced_until && [" Alerts are silenced until ", time(x.silenced_until), "."]),
+      !ended && course([
+        [x.last_acknowledged, "well", "Last collected"], [x.last_missed, "lost", "Last lost files"],
+        [x.oldest_pending, "late", "Oldest waiting since"], [new Date().toISOString(), "now", "Now"],
+        [f.first_loss, "lost", new Date(f.first_loss) > new Date() ? "Safe until" : "No longer safe since"]]),
+      facts([["What it is for", x.purpose], ["What depends on it", x.depends], ["Team", contact(x)], ["The channel is for", f.channel_purpose],
+        ["Last asked for files", [time(x.last_seen), x.last_seen ? ` (${ago(x.last_seen)})` : ""]],
+        ["Usually collects", how && `every ${span(how * 3600000)}`],
+        x.queue && ["Queue", `Its subscribers share the work. ${count(x.claimed_messages, "file is", "files are")} being worked on.`],
+        ["Accounts", x.accounts.join(", ")], ["Next review", x.review_by && date(x.review_by)], ["Created", [time(x.created), ` by ${x.created_by}`]]]),
+
+      !ended && [h("h2", {}, "Ask about it"),
+        h("p", {}, troubled ? "This has what they need to know. Copy it, and send it however you usually reach them." : "It seems to be working. This is for when you want to ask anyway."),
+        draft,
+        h("button", { type: "button", onclick: () => copy(f.draft, draft) }, "Copy message"),
+
+        h("h2", {}, "Record the answer"),
+        !mine && h("p", {}, `Only a channel manager of ${g}, or an administrator, can do most of this. You can add a note.`),
+        manage && h("details", {}, h("summary", {}, "It is broken, and will be fixed"),
+          form(async (v) => {
+            await call("POST", `${path}/silence`, { until: v.until ? new Date(`${v.until}T09:00:00`).toISOString() : "", note: v.note });
+            await go();
+            say("Alerts are silenced.");
+          }, "Silence alerts", [
+            field("until", "Ask again on", { type: "date", value: localDate(new Date(Date.now() + 7 * day)), hint: "Until then there are no alerts about it. Files are still deleted when their time is up." }),
+            field("note", "What is wrong, and who is dealing with it", { rows: 3 })])),
+        x.silenced_until && manage && h("details", {}, h("summary", {}, "It works again"),
+          form(async (v) => {
+            await call("POST", `${path}/silence`, { until: null, note: v.note });
+            await go();
+            say("Alerts are on again.");
+          }, "Turn alerts on", field("note", "What happened", { rows: 2 }))),
+        mine && h("details", {}, h("summary", {}, "It is not needed any more"),
+          form(async (v) => {
+            await call("POST", `${path}/end`, { reason: v.reason });
+            await go();
+            say("The subscription has ended.");
+          }, "End subscription", [
+            h("p", {}, waiting ? `${count(x.pending_messages, "file is", "files are")} waiting, and will not be kept for it.` : "Nothing is waiting.", " This cannot be undone, and the name cannot be used again."),
+            field("reason", "Why, and who said so", { rows: 3 })], { grave: true })),
+        manage && h("details", {}, h("summary", {}, "We are asking the wrong people"),
+          form(async (v) => {
+            await call("PATCH", path, { team: v.team, contact: v.contact }, record.etag);
+            await go();
+            say("The contact was changed. The old one is in the notes.");
+          }, "Change contact", [field("team", "Team", { value: x.team }), field("contact", "Contact", { value: x.contact, hint: "A person, as a convenience. Teams last longer." })])),
+        mine && x.review_by && h("details", {}, h("summary", {}, "It is still needed"),
+          form(async (v) => {
+            await call("POST", `${path}/reconfirm`, v.note ? { note: v.note } : {});
+            await go();
+            say("Confirmed.");
+          }, "Confirm that it is needed", field("note", "Anything to add", { rows: 2 }))),
+      ],
+      notesOf(path, notes),
+    ],
+  };
+}
+
+function localDate(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+// copy works without HTTPS too, where browsers have no clipboard to offer.
+async function copy(text, element) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const range = document.createRange(), selection = getSelection();
+    range.selectNodeContents(element);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    if (!document.execCommand("copy")) return say("Press Ctrl and C to copy what is selected.");
+  }
+  say("Copied.");
+}
+
+export async function publisher(g, c, p) {
+  const path = `${channelPath(g, c)}/publishers/${seg(p)}`, name = `${g}/${c}`;
+  const [x, notes] = await Promise.all([get(path), get(`${path}/notes?limit=20`)]);
+  return {
+    title: `${p} on ${name}`,
+    content: [
+      h("p", { class: "trail" }, "Publisher to ", channelLink(name)),
+      h("h1", {}, p), x.title && h("p", {}, x.title),
+      h("p", {}, x.ended ? ["It ended ", time(x.ended), "."] : x.overdue ? h("span", { class: "late-text" }, "Nothing has arrived for longer than expected.")
+        : x.expected_gap_hours ? h("span", { class: "well-text" }, "It is on time.") : "Nobody has said how often to expect files, so silence goes unnoticed."),
+      facts([["What it sends", x.purpose], ["Team", contact(x)], ["Last published", [time(x.last_published), x.last_published ? ` (${ago(x.last_published)})` : ""]],
+        ["Longest gap expected", x.expected_gap_hours && span(x.expected_gap_hours * 3600000)], ["Accounts", x.accounts.join(", ")], ["Created", [time(x.created), ` by ${x.created_by}`]]]),
+      notesOf(path, notes),
+    ],
+  };
+}
+
+// You
+
+export async function account() {
+  const me = who();
+  const subs = await all("/v1/~/subscriptions");
+  const roles = me.roles.filter((r) => r.role !== "administrator").map((r) => h("li", {}, `${r.role.replaceAll("_", " ")} on ${r.on}`));
+  return {
+    title: me.account,
+    content: [
+      h("h1", {}, me.account),
+      h("p", {}, me.administrator ? "You are an administrator, so you can do anything." : roles.length === 0 ? "You have no roles. You can see every channel, and add notes." : "These are your roles:"),
+      roles.length > 0 && h("ul", {}, roles),
+      subs.length > 0 && [h("h2", {}, "Your subscriptions"), h("div", { class: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["Subscription", "Collecting", "Last collected"].map((t) => h("th", { scope: "col" }, t)))),
+        h("tbody", {}, subs.map((s) => h("tr", {}, h("td", { class: "name" }, h("a", { href: `#/${s.channel}/subscriptions/${s.name}` }, `${s.name} on ${s.channel}`)), h("td", {}, health(s)), h("td", {}, time(s.last_acknowledged)))))))],
+      me.method === "session" ? [
+        h("h2", {}, "Your password"),
+        h("details", {}, h("summary", {}, "Change your password"), passwordForm("Current password", async () => {
+          await go();
+          say("Your password was changed. You were signed out everywhere else.");
+        })),
+        h("button", { type: "button", class: "quiet", onclick: signOut }, "Sign out"),
+      ] : h("p", { class: "soft" }, `Your browser identifies you with a ${me.method === "certificate" ? "certificate" : "secret"}, so there is nothing to sign out of.`),
+    ],
+  };
+}

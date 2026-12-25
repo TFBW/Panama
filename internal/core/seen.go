@@ -36,6 +36,13 @@ func (s *Storage) sawAccount(a model.AccountRef, credential string) {
 	see(&s.seen.Credentials, credential, now)
 }
 
+// sawPerson notes that somebody used a session.
+func (s *Storage) sawPerson(a model.AccountRef) {
+	s.seen.mu.Lock()
+	defer s.seen.mu.Unlock()
+	see(&s.seen.Accounts, a, s.Now())
+}
+
 // saw notes that a subscriber asked for something. What came of that does not
 // matter, unless it was not a subscriber.
 func (s *Storage) saw(ref model.SubscriptionRef, err error) {

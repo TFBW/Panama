@@ -24,7 +24,8 @@ type Config struct {
 	Transfer   Port `yaml:"transfer"`
 	Management struct {
 		Port      `yaml:",inline"`
-		PlainHTTP bool `yaml:"plain_http"`
+		PlainHTTP bool   `yaml:"plain_http"`
+		UI        string `yaml:"ui"`
 	} `yaml:"management"`
 	Metrics struct {
 		Listen string `yaml:"listen"`
@@ -93,9 +94,13 @@ transfer:
 #
 # certificate and key are as above. client_certificates is off unless you change
 # it, because browsers would interrupt people to ask for one.
+#
+# ui is for managing it with a browser: "on", "off", or a directory with files to
+# use in place of the ones that are built in.
 management:
   listen: 127.0.0.1:8481
   plain_http: false
+  ui: "on"
 
 # Where Prometheus and the like can read /metrics. It asks nobody who they are, and
 # tells them the names of everything here, so think before letting other machines
@@ -170,7 +175,7 @@ const maxStagingDays = 3650
 func Default() Config {
 	var c Config
 	c.Transfer.Listen = "127.0.0.1:8480"
-	c.Management.Listen = "127.0.0.1:8481"
+	c.Management.Listen, c.Management.UI = "127.0.0.1:8481", "on"
 	c.StagingDays = 7
 	c.Metrics.Listen = "127.0.0.1:8482"
 	c.ReviewMonths = 12

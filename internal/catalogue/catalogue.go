@@ -694,6 +694,30 @@ type Catalogue interface {
 	// also returns the ID of the credential.
 	Authenticate(ctx context.Context, a model.AccountRef, hash [32]byte) (Account, string, error)
 
+	// SetPassword replaces an account's password, if it has one, and ends all of
+	// its sessions but the one with the hash given. It fails with
+	// model.ErrNotPerson if the account is not a person's.
+	SetPassword(ctx context.Context, a model.AccountRef, p Password, keep [32]byte) error
+
+	// GetPassword fails with model.ErrBadSecret if there is no such account, or
+	// it has no password, or is disabled.
+	GetPassword(context.Context, model.AccountRef) (Password, error)
+
+	// StartSession signs somebody in, unless the hash of their password is no
+	// longer the one given. In that case it fails with model.ErrBadSecret.
+	StartSession(ctx context.Context, s Session, password string) error
+
+	// UseSession returns the account that a session belongs to, and whether its
+	// password is a temporary one. It fails with model.ErrNoSession if the
+	// session has ended, or the account can no longer sign in.
+	UseSession(ctx context.Context, hash [32]byte, now time.Time, limits SessionLimits) (Account, bool, error)
+
+	// EndSession signs somebody out. It does nothing if that was done already.
+	EndSession(ctx context.Context, hash [32]byte) error
+
+	// PruneSessions forgets the sessions that are over.
+	PruneSessions(ctx context.Context, now time.Time, limits SessionLimits) error
+
 	// AuthenticateCertificate returns the account that a certificate belongs
 	// to, and records when it expires. One that is registered itself belongs to
 	// that account, whatever its subject.

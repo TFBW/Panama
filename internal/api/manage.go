@@ -34,6 +34,7 @@ const (
 var (
 	errNoVersion   = errors.New("send the ETag of the record you are changing, in an If-Match header, so that nobody else's change is overwritten")
 	errCrossOrigin = errors.New("requests from other web sites are not accepted")
+	errMustChange  = errors.New("first choose a password of your own, because this one is temporary")
 )
 
 // kind is a kind of record. R is the record, and I is the part of it that
@@ -878,6 +879,10 @@ func (s *Server) credentials(add registrar, path string, limit limiter, whose fu
 }
 
 func (s *Server) whoAmI(w http.ResponseWriter, r *http.Request, by caller) error {
+	return s.showCaller(w, r, by, http.StatusOK)
+}
+
+func (s *Server) showCaller(w http.ResponseWriter, r *http.Request, by caller, status int) error {
 	roles, err := s.Storage.Catalogue.Roles(r.Context(), by.AccountRef)
 	if err != nil {
 		return err
@@ -891,11 +896,12 @@ func (s *Server) whoAmI(w http.ResponseWriter, r *http.Request, by caller) error
 		Kind          catalogue.Kind `json:"kind"`
 		Method        string         `json:"method"`
 		Administrator bool           `json:"administrator"`
+		MustChange    bool           `json:"password_change_required"`
 		Roles         []role         `json:"roles"`
-	}{by.String(), by.Kind, by.method, by.Administrator, []role{}}
+	}{by.String(), by.Kind, by.method, by.Administrator, by.mustChange, []role{}}
 	for _, r := range roles {
 		out.Roles = append(out.Roles, role(r))
 	}
-	s.json(w, http.StatusOK, out)
+	s.json(w, status, out)
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -117,7 +118,7 @@ func initialise(ctx context.Context, args []string) (err error) {
 	if err := writeSecret(out, admin, secret); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "Created a server in %s, with the administrator %s.\nIts settings are in %s. Start it with: panama serve --data %s\n", *data, admin, conf, *data)
+	fmt.Fprintf(os.Stderr, "Created a server in %s, with the administrator %s.\nIts settings are in %s. Start it with: panama serve --data %s\nTo sign in with a browser, get a password with: panama password --data %s %s\n", *data, admin, conf, *data, *data, admin)
 	return nil
 }
 
@@ -229,4 +230,54 @@ func applyFile(ctx context.Context, args []string) error {
 	}
 	fmt.Printf("%d created, %d changed, %d unchanged, %d not in the file%s\n", r.Created, r.Changed, r.Unchanged, r.Unlisted, note)
 	return nil
+}
+
+// password gives a person a temporary password, through a server or directly.
+func password(ctx context.Context, args []string) (err error) {
+	f := flag.NewFlagSet("password", flag.ExitOnError)
+	data, output, connect := dataFlag(f), outputFlag(f), remote(f)
+	others, err := parse(f, args, 1)
+	if err != nil {
+		return err
+	}
+	account, err := model.ParseAccountRef(others[0])
+	if err != nil {
+		return err
+	}
+	var reply struct {
+		Password string    `json:"password"`
+		Expires  time.Time `json:"expires"`
+	}
+	write := func(w io.Writer) error {
+		if *data != "" {
+			cat, err := openCatalogue(ctx, *data)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = cat.Close() }()
+			reply.Password, reply.Expires, err = (&core.Storage{Catalogue: cat, Now: time.Now, Settings: core.DefaultSettings}).ResetPassword(ctx, account, local)
+			if err != nil {
+				return err
+			}
+		} else {
+			c, err := connect()
+			if err != nil {
+				return err
+			}
+			if _, err := c.Do(ctx, "POST", "/v1/"+account.Group+"/-/accounts/"+account.Account+"/password", "", nil, &reply); err != nil {
+				return err
+			}
+		}
+		_, err := fmt.Fprintln(w, reply.Password)
+		return err
+	}
+	if *output == "" {
+		err = write(os.Stdout)
+	} else {
+		err = create(*output, write)
+	}
+	if err == nil {
+		fmt.Fprintf(os.Stderr, "This is a temporary password for %s. Whoever uses it must choose another at once. It expires on %s.\n", account, reply.Expires.Local().Format("2 January 2006 at 15:04"))
+	}
+	return err
 }

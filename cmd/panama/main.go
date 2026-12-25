@@ -25,6 +25,7 @@ On the server:
   panama init   --data DIR --admin GROUP/ACCOUNT [--output FILE]
   panama serve  --data DIR [--config FILE]
   panama secret --data DIR GROUP/ACCOUNT [--output FILE]
+  panama password --data DIR GROUP/ACCOUNT [--output FILE]
   panama dump   --data DIR --output FILE
   panama restore --data DIR FILE
 
@@ -32,6 +33,7 @@ From anywhere that can reach the management port:
 
   panama apply  [--server URL] --as FILE [--dry-run] CONTENTS.yaml
   panama secret [--server URL] --as FILE GROUP/ACCOUNT [--output FILE]
+  panama password [--server URL] --as FILE GROUP/ACCOUNT [--output FILE]
   panama export [--server URL] --as FILE GROUP/CHANNEL --output FILE
   panama import [--server URL] --as FILE FILE [--dry-run]
   panama fill   [--server URL] --as FILE GROUP/CHANNEL --from URL --from-as FILE
@@ -42,6 +44,7 @@ From anywhere that can reach the management port:
 subscriptions, to match a file.
 "secret" gives an account a new secret. The first form is for when nobody can
 sign in.
+"password" gives a person a temporary password, for signing in with a browser.
 "dump" copies everything but the files that people send, while the server runs,
 and "restore" makes a new server of that. "export" and "import" do the same for
 one channel, and "fill" copies the files that somebody is still waiting for from
@@ -56,7 +59,7 @@ Use "panama COMMAND --help" for all the options of a command.
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	commands := map[string]func(context.Context, []string) error{"init": initialise, "serve": serve, "apply": applyFile, "secret": secret,
+	commands := map[string]func(context.Context, []string) error{"init": initialise, "serve": serve, "apply": applyFile, "secret": secret, "password": password,
 		"dump": dumpAll, "restore": restoreAll, "export": exportChannel, "import": importChannel, "fill": fill}
 	var command func(context.Context, []string) error
 	if len(os.Args) > 1 {

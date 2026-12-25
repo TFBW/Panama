@@ -116,6 +116,7 @@ func Run(t *testing.T, open func(t *testing.T) catalogue.Catalogue) {
 		{"ReclaimingShared", reclaimingShared},
 		{"Deadlines", deadlines},
 		{"RetentionOfWork", retentionOfWork},
+		{"Sessions", sessions},
 		{"Naming", naming},
 		{"UniqueNames", uniqueNames},
 		{"LargestFile", largestFile},

@@ -88,6 +88,12 @@ type Settings struct {
 
 	// MinFree is the fraction of the disk to leave free.
 	MinFree float64
+
+	// PasswordRounds is how much work it takes to check a password.
+	PasswordRounds int
+
+	// Sessions are how long people stay signed in.
+	Sessions catalogue.SessionLimits
 }
 
 // DefaultSettings are those of the specification.
@@ -100,6 +106,9 @@ var DefaultSettings = Settings{
 	ClockJump:    24 * time.Hour,
 	ClockWait:    72 * time.Hour,
 	MinFree:      0.10,
+
+	PasswordRounds: 600_000,
+	Sessions:       catalogue.SessionLimits{Idle: 8 * time.Hour, Total: 24 * time.Hour},
 }
 
 // Upload receives content for an account's staging area, starting at offset,
@@ -258,6 +267,9 @@ func (s *Storage) Tidy(ctx context.Context) (t Tidied, err error) {
 		} else if n < batch {
 			break
 		}
+	}
+	if err := s.Catalogue.PruneSessions(ctx, s.Now(), s.Settings.Sessions); err != nil {
+		return t, err
 	}
 	var keys []content.Key
 	flush := func() error {

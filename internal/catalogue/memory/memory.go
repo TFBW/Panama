@@ -115,6 +115,8 @@ type Catalogue struct {
 	groups        map[string]*catalogue.Group
 	accounts      map[model.AccountRef]*catalogue.Account
 	credentials   []catalogue.Credential
+	passwords     map[model.AccountRef]catalogue.Password
+	sessions      map[[32]byte]*session
 	news          map[string]time.Time // when each certificate's expiry was recorded
 	channels      map[model.ChannelRef]*catalogue.Channel
 	publishers    map[model.PublisherRef]*catalogue.Publisher
@@ -140,6 +142,8 @@ func New() *Catalogue {
 		groups:        map[string]*catalogue.Group{},
 		accounts:      map[model.AccountRef]*catalogue.Account{},
 		news:          map[string]time.Time{},
+		passwords:     map[model.AccountRef]catalogue.Password{},
+		sessions:      map[[32]byte]*session{},
 		channels:      map[model.ChannelRef]*catalogue.Channel{},
 		publishers:    map[model.PublisherRef]*catalogue.Publisher{},
 		subscriptions: map[model.SubscriptionRef]*subscription{},

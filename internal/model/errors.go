@@ -61,6 +61,15 @@ var (
 	// its own. It does not say which.
 	ErrBadSecret = errors.New("unknown account or wrong secret")
 
+	// ErrNoSession means that a session has ended, or never was.
+	ErrNoSession = errors.New("you are not signed in, or no longer")
+
+	// ErrExpiredPassword means that a temporary password is too old to use.
+	ErrExpiredPassword = errors.New("this temporary password has expired; ask an administrator for another")
+
+	// ErrNotPerson means that an account cannot have a password.
+	ErrNotPerson = errors.New("only an account whose kind is person can have a password")
+
 	// ErrClosed means a channel or a subscription has come to an end, so files can
 	// no longer pass through it.
 	ErrClosed = errors.New("no longer in use")

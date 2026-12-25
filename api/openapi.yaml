@@ -1,8 +1,8 @@
-# Panama API description, draft 18. See docs/SPEC.md for behaviour.
+# Panama API description, draft 19. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.18
+  version: 1.0.0-draft.19
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -19,6 +19,8 @@ info:
     **Formats:** transfer and utility operations answer in plain text unless asked for JSON with `Accept`. Management operations use JSON. File content is always a download.
 
     **Ports:** the management port offers everything. The transfer port offers only the staging, collection, work and utility operations, `/v1/~`, `/v1/~/subscriptions` and `/v1/~/credentials`.
+
+    **Sessions** (`POST /v1/~/session`) are for people with browsers, on the management port. A request with one must come from the pages of this server, or it gets `403`. So does everything but choosing a password, for whoever has a temporary one.
 
     **Requests made by other web sites**, as a browser reports them, get `403` from anything that would change something.
 
@@ -204,6 +206,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /v1/~/staging/{fingerprint}/publish:
@@ -574,6 +578,8 @@ paths:
                   $ref: '#/components/schemas/WorkItem'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /v1/~/work/{item}:
     parameters:
     - $ref: '#/components/parameters/path_item'
@@ -598,6 +604,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -786,6 +794,8 @@ paths:
                 $ref: '#/components/schemas/Policy'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /v1/-/util/policy/{key}:
     parameters:
     - $ref: '#/components/parameters/path_key'
@@ -809,6 +819,8 @@ paths:
               schema: {}
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /v1/-/util/filename:
@@ -847,6 +859,8 @@ paths:
                     $ref: '#/components/schemas/Name'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '422':
           $ref: '#/components/responses/Unprocessable'
   /v1/-/util/preview:
@@ -916,6 +930,8 @@ paths:
                 $ref: '#/components/schemas/Me'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /v1/~/session:
     post:
       operationId: signIn
@@ -923,9 +939,11 @@ paths:
       tags:
       - Yourself
       x-panama-stage: 3
-      x-panama-planned: true
       x-panama-role: none
-      description: Management port only.
+      description: 'For people with browsers, on the management port only. The reply sets a cookie that proves who
+        you are from then on. After several wrong passwords, further tries must wait: `Retry-After` says for how
+        long. If the password is a temporary one, `password_change_required` is true, and everything but choosing
+        another is refused with `403`.'
       security: []
       requestBody:
         required: true
@@ -954,8 +972,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Me'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
         '429':
           $ref: '#/components/responses/TooMany'
     delete:
@@ -964,21 +990,25 @@ paths:
       tags:
       - Yourself
       x-panama-stage: 3
-      x-panama-planned: true
       x-panama-role: any person
       responses:
         '204':
           description: Signed out
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /v1/~/password:
     put:
       operationId: changePassword
-      summary: Change your password
+      summary: Choose your password
       tags:
       - Yourself
       x-panama-stage: 3
-      x-panama-planned: true
       x-panama-role: any person
       requestBody:
         required: true
@@ -987,7 +1017,6 @@ paths:
             schema:
               type: object
               required:
-              - current
               - new
               properties:
                 current:
@@ -999,12 +1028,23 @@ paths:
       responses:
         '204':
           description: Changed; your other sessions are ended
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooMany'
+      description: Only an account of a person can have one. Your other sessions end. With a session, `current`
+        is required; a secret or a certificate has already proved who you are. The password must have at least 12
+        characters.
   /v1/~/subscriptions:
     get:
       operationId: listMySubscriptions
@@ -1040,6 +1080,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /v1/~/credentials:
     get:
       operationId: listMyCredentials
@@ -1153,6 +1195,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
     post:
@@ -1217,6 +1261,8 @@ paths:
                 $ref: '#/components/schemas/Channel'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
     patch:
@@ -1299,6 +1345,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
     post:
@@ -1358,6 +1406,8 @@ paths:
                 $ref: '#/components/schemas/Impact'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /v1/{group}/{channel}/messages:
@@ -1398,6 +1448,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /v1/{group}/{channel}/messages/{message}:
@@ -1421,6 +1473,8 @@ paths:
                 $ref: '#/components/schemas/Message'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /v1/{group}/{channel}/messages/{message}/withdraw:
@@ -1498,6 +1552,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
     post:
@@ -1566,6 +1622,8 @@ paths:
                 $ref: '#/components/schemas/Publisher'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
     patch:
@@ -1651,6 +1709,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
     post:
@@ -1765,6 +1825,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
     post:
@@ -1834,6 +1896,8 @@ paths:
                 $ref: '#/components/schemas/Subscription'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
     patch:
@@ -1919,6 +1983,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
     post:
@@ -1979,6 +2045,8 @@ paths:
                 $ref: '#/components/schemas/FollowUp'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -2147,6 +2215,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
     post:
@@ -2210,6 +2280,8 @@ paths:
                 $ref: '#/components/schemas/Group'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
     patch:
@@ -2405,6 +2477,43 @@ paths:
           $ref: '#/components/responses/Unprocessable'
         '428':
           $ref: '#/components/responses/PreconditionRequired'
+  /v1/{group}/-/accounts/{account}/password:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_account'
+    post:
+      operationId: resetPassword
+      summary: Give a person a temporary password
+      tags:
+      - Groups and accounts
+      x-panama-stage: 3
+      x-panama-role: administrator
+      description: It replaces any that they had, and ends their sessions. Whoever signs in with it must choose
+        another.
+      responses:
+        '201':
+          description: Shown only once
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - password
+                - expires
+                properties:
+                  password:
+                    type: string
+                  expires:
+                    type: string
+                    format: date-time
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /v1/{group}/-/accounts/{account}/credentials:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -2725,6 +2834,46 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
       description: The events that somebody is answerable for
+  /v1/-/attention:
+    get:
+      operationId: listAttention
+      summary: List what somebody should look into
+      tags:
+      - Server
+      x-panama-stage: 3
+      x-panama-role: any account
+      description: The most urgent first, and whatever is silenced last. Certificates are listed only for those
+        who manage the group, and the state of the server only for administrators.
+      parameters:
+      - name: group
+        in: query
+        description: Only what is in this group
+        schema:
+          $ref: '#/components/schemas/Name'
+      responses:
+        '200':
+          description: Everything there is
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - time
+                - items
+                properties:
+                  time:
+                    type: string
+                    format: date-time
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Attention'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /v1/{group}/{channel}/dump:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -2966,6 +3115,8 @@ paths:
                 type: string
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /v1/-/settings:
@@ -3081,7 +3232,8 @@ components:
       type: apiKey
       in: cookie
       name: panama_session
-      description: People only, on the management port.
+      description: People only, on the management port. Over HTTPS, the cookie is called `__Host-panama_session`.
+        A request to change something must come from the pages of this server.
   parameters:
     path_group:
       name: group
@@ -4339,6 +4491,7 @@ components:
       - method
       - administrator
       - roles
+      - password_change_required
       properties:
         account:
           type: string
@@ -4357,6 +4510,9 @@ components:
           - session
         administrator:
           type: boolean
+        password_change_required:
+          type: boolean
+          description: The password is temporary, and must be changed before anything else
         roles:
           type: array
           items:
@@ -4545,6 +4701,9 @@ components:
               description: Empty for the default
             plain_http:
               type: boolean
+            ui:
+              type: string
+              description: '`on`, `off`, or a directory on the server'
         metrics:
           type: object
           properties:
@@ -4735,6 +4894,64 @@ components:
         bytes_missing:
           type: integer
           format: int64
+    Attention:
+      type: object
+      required:
+      - kind
+      - since
+      - deadline
+      - silenced_until
+      properties:
+        kind:
+          type: string
+          enum:
+          - clock_jumped
+          - files_damaged
+          - missing_data
+          - late
+          - overdue
+          - certificate_expiring
+          - no_readers
+          - review_due
+          description: '`missing_data` and `late`: a subscription has lost files, or is about to be in trouble.
+            `overdue`: a publisher is silent. `no_readers`: a channel that is published to has no subscriptions.'
+        group:
+          type: string
+        channel:
+          type: string
+        publisher:
+          type: string
+        subscription:
+          type: string
+        account:
+          type: string
+          description: '`{group}/{account}`'
+        title:
+          type: string
+        team:
+          type: string
+        contact:
+          type: string
+        since:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When it began. For a publisher, when it last published
+        deadline:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When files can be lost, or the certificate expires
+        files:
+          type: integer
+          description: How many are waiting, or damaged
+        silenced_until:
+          type:
+          - string
+          - 'null'
+          format: date-time
   headers:
     Notice:
       description: Sent once for each channel that is `deprecated`, `closed` or `archived`. In ASCII; the channel's

@@ -47,6 +47,11 @@ type Server struct {
 	// Stopping is closed when the server is about to stop, so that nobody is
 	// left waiting for new files.
 	Stopping <-chan struct{}
+
+	// UI is what the management port serves outside /v1/. It may be nil.
+	UI http.Handler
+
+	tries throttle
 }
 
 // Port says which operations to offer.
@@ -69,7 +74,14 @@ const (
 // caller is the account that is making a request.
 type caller struct {
 	catalogue.Account
-	method string // how it was identified
+	method     string // how it was identified
+	mustChange bool   // it has a temporary password, and can do nothing else
+}
+
+// door is what a port lets through.
+type door struct {
+	port         Port
+	certificates Certificates
 }
 
 // Handler returns the HTTP handler for a port. Section 9.3 of the
@@ -77,10 +89,11 @@ type caller struct {
 func (s *Server) Handler(port Port, certificates Certificates) http.Handler {
 	// No name begins with "~" or "-", so the paths under these four never
 	// collide. ServeMux does not know that, and refuses to hold them all.
+	d := door{port, certificates}
 	self, server, group, channel := http.NewServeMux(), http.NewServeMux(), http.NewServeMux(), http.NewServeMux()
 	on := func(mux *http.ServeMux) registrar {
 		return func(pattern string, h accountHandler) {
-			mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, certificates, h) })
+			mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, d, h) })
 		}
 	}
 	handle := func(mux *http.ServeMux, pattern string, h func(http.ResponseWriter, *http.Request, model.AccountRef) error) {
@@ -120,6 +133,19 @@ func (s *Server) Handler(port Port, certificates Certificates) http.Handler {
 	on(server)("GET /v1/-/settings", administrator(s.settings))
 
 	if port == Management {
+		self.HandleFunc("POST /v1/~/session", func(w http.ResponseWriter, r *http.Request) {
+			err := error(errOnlyCertificates)
+			if certificates != OnlyCertificates {
+				err = s.signIn(w, r)
+			}
+			if err != nil {
+				s.fail(w, r, err)
+			}
+		})
+		on(self)("DELETE /v1/~/session", s.signOut)
+		on(self)("PUT /v1/~/password", s.changePassword)
+		on(group)("POST /v1/{group}/-/accounts/{account}/password", administrator(s.resetPassword))
+		on(server)("GET /v1/-/attention", s.attention)
 		register(s, s.groups(), on(server), "/v1/-/groups", on(group), "/v1/{group}/-")
 		register(s, s.accounts(), on(group), "/v1/{group}/-/accounts", on(group), "/v1/{group}/-/accounts/{account}")
 		register(s, s.channels(), on(group), "/v1/{group}/-/channels", on(channel), "/v1/{group}/{channel}")
@@ -176,8 +202,13 @@ func (s *Server) Handler(port Port, certificates Certificates) http.Handler {
 		first, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/"), "/")
 		second, _, _ := strings.Cut(rest, "/")
 		switch {
+		case !strings.HasPrefix(r.URL.Path, "/v1/") && port == Management && s.UI != nil:
+			r.Pattern = "ui"
+			s.UI.ServeHTTP(w, r)
 		case !strings.HasPrefix(r.URL.Path, "/v1/"):
 			s.fail(w, r, fmt.Errorf("%w: no such address", model.ErrNotFound))
+		case port == Transfer && first == "~" && (rest == "session" || rest == "password"):
+			s.fail(w, r, fmt.Errorf("%w here: use the management port", model.ErrNotFound))
 		case first == "~":
 			self.ServeHTTP(w, r)
 		case port == Transfer && (first == "-" && second != "util" || second == "-"):
@@ -192,14 +223,17 @@ func (s *Server) Handler(port Port, certificates Certificates) http.Handler {
 	}))
 }
 
-func (s *Server) serve(w http.ResponseWriter, r *http.Request, certificates Certificates, h accountHandler) {
+func (s *Server) serve(w http.ResponseWriter, r *http.Request, d door, h accountHandler) {
 	// If a request is refused, the server still reads what is left of a small
 	// body before replying, and must not wait for it for ever. Without a body
 	// there must be no deadline, or a long download would be cut short.
 	if r.ContentLength != 0 && s.IdleTimeout > 0 {
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(s.IdleTimeout))
 	}
-	by, err := s.identify(r, certificates)
+	by, err := s.identify(r, d)
+	if err == nil && by.mustChange && r.URL.Path != "/v1/~" && r.URL.Path != "/v1/~/session" && r.URL.Path != "/v1/~/password" {
+		err = errMustChange
+	}
 	if err == nil {
 		if l, ok := w.(*loggedWriter); ok {
 			l.account, l.method = by.String(), by.method
@@ -216,18 +250,26 @@ type errIdentity struct{ code, message string }
 
 func (e *errIdentity) Error() string { return e.message }
 
+var errOnlyCertificates = &errIdentity{"certificate_required", "this port accepts only client certificates as proof of who you are"}
+
 // identify works out which account is making a request. A secret comes with the
 // request, and a certificate only with the connection, so if there are both it
-// is the secret that counts.
-func (s *Server) identify(r *http.Request, certificates Certificates) (by caller, err error) {
+// is the secret that counts. So does a session, on the port that takes them.
+func (s *Server) identify(r *http.Request, d door) (by caller, err error) {
+	certificates := d.certificates
 	user, secret, basic := r.BasicAuth()
 	presented := certificates != NoCertificates && r.TLS != nil && len(r.TLS.PeerCertificates) > 0
 	switch {
 	case certificates == OnlyCertificates && (basic || !presented):
-		return by, &errIdentity{"certificate_required", "this port accepts only client certificates as proof of who you are"}
+		return by, errOnlyCertificates
 	case basic:
 		by.method = "basic"
 		by.Account, err = s.checkSecret(r, user, secret)
+	case d.port == Management && certificates != OnlyCertificates && sessionID(r) != "":
+		if !fromUI(r) {
+			return by, errCrossOrigin
+		}
+		by, err = s.checkSession(r)
 	case presented:
 		by.method = "certificate"
 		by.Account, err = s.checkCertificate(r)
@@ -263,8 +305,8 @@ func (s *Server) checkCertificate(r *http.Request) (catalogue.Account, error) {
 
 func (s *Server) checkSecret(r *http.Request, user, secret string) (catalogue.Account, error) {
 	var none catalogue.Account
-	if r.TLS == nil && !s.trusts(r.RemoteAddr) {
-		return none, &errIdentity{"insecure_connection", "secrets are not accepted over plain HTTP from your network; use HTTPS, and replace this secret, because it may have been seen"}
+	if err := s.private(r); err != nil {
+		return none, err
 	}
 	bad := &errIdentity{"identity_invalid", model.ErrBadSecret.Error()}
 	ref, err := model.ParseAccountRef(user)
@@ -276,6 +318,14 @@ func (s *Server) checkSecret(r *http.Request, user, secret string) (catalogue.Ac
 		return none, bad
 	}
 	return a, err
+}
+
+// private refuses a secret or password that others on the network may have seen.
+func (s *Server) private(r *http.Request) error {
+	if r.TLS == nil && !s.trusts(r.RemoteAddr) {
+		return &errIdentity{"insecure_connection", "secrets are not accepted over plain HTTP from your network; use HTTPS, and replace this secret, because it may have been seen"}
+	}
+	return nil
 }
 
 func (s *Server) trusts(remote string) bool {
@@ -313,7 +363,11 @@ func explain(err error) (int, problem) {
 	var offset *content.OffsetError
 	var field *model.FieldError
 	var certificate *certs.Refusal
+	var many *errTooMany
 	switch {
+	case errors.As(err, &many):
+		p.Code = "too_many"
+		return http.StatusTooManyRequests, p
 	case errors.As(err, &identity):
 		p.Code = identity.code
 		return http.StatusUnauthorized, p
@@ -339,6 +393,8 @@ func explain(err error) (int, problem) {
 		{errLengthRequired, http.StatusLengthRequired, "length_required"},
 		{errNoVersion, http.StatusPreconditionRequired, "version_required"},
 		{errCrossOrigin, http.StatusForbidden, "cross_origin"},
+		{errMustChange, http.StatusForbidden, "password_change_required"},
+		{model.ErrNotPerson, http.StatusConflict, "not_a_person"},
 		{model.ErrStale, http.StatusPreconditionFailed, "stale"},
 		{model.ErrExists, http.StatusConflict, "exists"},
 		{model.ErrLastAdministrator, http.StatusConflict, "last_administrator"},
@@ -393,7 +449,14 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if status == http.StatusUnauthorized {
 		s.events().AuthFailures.Add(1, p.Code)
 	}
-	if status == http.StatusUnauthorized && p.Code != "certificate_required" {
+	var many *errTooMany
+	if errors.As(err, &many) {
+		w.Header().Set("Retry-After", retryAfter(many.wait))
+	}
+	// Given this, a browser would ask for a password in a window of its own. Our
+	// pages have a better one.
+	page := r.Header.Get("X-Requested-With") != ""
+	if status == http.StatusUnauthorized && p.Code != "certificate_required" && !page {
 		w.Header().Set("WWW-Authenticate", `Basic realm="Panama"`)
 	}
 	s.reply(w, r, status, p.Message+"\n", p)

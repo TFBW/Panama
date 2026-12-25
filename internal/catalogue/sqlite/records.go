@@ -187,6 +187,9 @@ func (c *Catalogue) UpdateAccount(ctx context.Context, a catalogue.Account, by c
 			id, a.Version, a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.Disabled); err != nil {
 			return err
 		}
+		if err := signOut(ctx, tx, id, a); err != nil {
+			return err
+		}
 		if err := notLast(ctx, tx); err != nil {
 			return err
 		}

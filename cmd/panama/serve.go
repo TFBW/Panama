@@ -20,6 +20,7 @@ import (
 	"github.com/TFBW/Panama/internal/core"
 	"github.com/TFBW/Panama/internal/metrics"
 	"github.com/TFBW/Panama/internal/model"
+	"github.com/TFBW/Panama/internal/ui"
 )
 
 const (
@@ -73,7 +74,18 @@ func serve(ctx context.Context, args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	handlers := &api.Server{Configuration: shown, Storage: storage, Log: log, Trusted: conf.Trusted(), Authorities: files.Authorities(), Events: events, IdleTimeout: idleTimeout, Stopping: ctx.Done()}
+	var pages http.Handler
+	switch dir := conf.Management.UI; dir {
+	case "off":
+	case "on":
+		pages, err = ui.Handler("")
+	default:
+		pages, err = ui.Handler(dir)
+	}
+	if err != nil {
+		return err
+	}
+	handlers := &api.Server{UI: pages, Configuration: shown, Storage: storage, Log: log, Trusted: conf.Trusted(), Authorities: files.Authorities(), Events: events, IdleTimeout: idleTimeout, Stopping: ctx.Done()}
 	var servers []*http.Server
 	var listeners []net.Listener
 	for _, p := range []struct {
