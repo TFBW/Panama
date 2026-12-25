@@ -22,26 +22,57 @@ export class Problem extends Error {
   }
 }
 
-// call uses the API. It returns the reply, and its ETag.
+const unreachable = () => new Problem(0, { message: "The server cannot be reached.", code: "unreachable" });
+
+// read makes sense of the text of a reply, which is JSON unless something in
+// between wrote it.
+function read(text) {
+  try {
+    return text === "" ? null : JSON.parse(text);
+  } catch {
+    return { message: text.trim() };
+  }
+}
+
+// call uses the API. It returns the reply, and its ETag. A body that is text is
+// sent as it is, and anything else as JSON.
 export async function call(method, path, body, etag) {
   const headers = { Accept: "application/json", "X-Requested-With": "panama" };
-  if (body !== undefined) headers["Content-Type"] = method === "PATCH" ? "application/merge-patch+json" : "application/json";
+  const plain = typeof body === "string";
+  if (body !== undefined) headers["Content-Type"] = plain ? "text/plain; charset=utf-8" : method === "PATCH" ? "application/merge-patch+json" : "application/json";
   if (etag) headers["If-Match"] = etag;
   let r;
   try {
-    r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: "same-origin", redirect: "error" });
+    r = await fetch(path, { method, headers, body: body === undefined || plain ? body : JSON.stringify(body), credentials: "same-origin", redirect: "error" });
   } catch {
-    throw new Problem(0, { message: "The server cannot be reached.", code: "unreachable" });
+    throw unreachable();
   }
-  const text = await r.text();
-  let out = null;
-  try {
-    out = text === "" ? null : JSON.parse(text);
-  } catch {
-    out = { message: text.trim() };
-  }
+  const out = read(await r.text().catch(() => { throw unreachable(); }));
   if (!r.ok) throw new Problem(r.status, out ?? {}, Number(r.headers.get("Retry-After")));
   return { body: out, etag: r.headers.get("ETag") };
+}
+
+// send sends a file, or part of one, and says how much has gone. Only this older
+// way of making requests can do that.
+export function send(method, path, content, headers, progress, signal) {
+  return new Promise((done, fail) => {
+    const r = new XMLHttpRequest();
+    r.open(method, path);
+    for (const [k, v] of Object.entries({ Accept: "application/json", "X-Requested-With": "panama", ...headers })) r.setRequestHeader(k, v);
+    if (progress) r.upload.addEventListener("progress", (event) => progress(event.loaded));
+    r.addEventListener("load", () => {
+      const out = read(r.responseText);
+      if (r.status >= 200 && r.status < 300) done(out);
+      else fail(new Problem(r.status, out ?? {}));
+    });
+    r.addEventListener("error", () => fail(unreachable()));
+    r.addEventListener("abort", () => fail(new DOMException("stopped", "AbortError")));
+    const stop = () => r.abort();
+    signal.addEventListener("abort", stop);
+    r.addEventListener("loadend", () => signal.removeEventListener("abort", stop));
+    if (signal.aborted) return fail(new DOMException("stopped", "AbortError"));
+    r.send(content);
+  });
 }
 
 export const get = async (path) => (await call("GET", path)).body;

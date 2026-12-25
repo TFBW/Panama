@@ -168,6 +168,39 @@ def test(server, driver, name):
     page.sees("it/alice gave isp/site a secret.")
     assert "undefined" not in page.text() and "[object" not in page.text(), page.text()
     ok(f"making and changing things, in {name}")
+
+    # Files, both ways.
+    contents = server.folder / "contents.yaml"
+    contents.write_text("""
+groups: {it: {accounts: {alice: {kind: person, staging_quota_bytes: 200000000}}}, isp: {channels: {files: {
+  purpose: Trying, team: Me, publishers: {me: {purpose: Trying, team: Me, accounts: [it/alice]}},
+  subscriptions: {me: {purpose: Trying, team: Me, accounts: [it/alice]}}}}}}""")
+    server.manage("apply", "contents.yaml")
+    odd = server.folder / "Odd name (1).bin"
+    odd.write_bytes(os.urandom(9_000_001))
+    large = server.folder / "large.bin"
+    large.touch()
+    os.truncate(large, 200_000_001)
+    page.go("#/isp/files")
+    page.heading("isp/files")
+    chooser = lambda: page.until("place for files", lambda: driver.find_element(By.CSS_SELECTOR, "input[type=file]"))
+    chooser().send_keys(str(odd))
+    page.sees("It has arrived. Nobody else can see it until you publish it.")
+    page.press("Publish")
+    page.sees("Published as Odd_name_1.bin.")
+    chooser().send_keys(str(large))
+    page.sees("Staging area is full")  # and not that the connection was lost
+    page.press("Remove")
+    page.go("#/isp/files/subscriptions/me")
+    page.heading("me")
+    page.sees("Odd_name_1.bin")
+    chooser().send_keys(str(large))
+    page.sees("is not the same as any file that is waiting")
+    chooser().send_keys(str(odd))
+    page.sees("1 file is whole, and marked as collected.")
+    page.sees("Nothing is waiting.")
+    assert server.api("v1/isp/files/subscriptions/me")["pending_messages"] == 0
+    ok(f"publishing and collecting, in {name}")
     if len(sys.argv) > 2:
         driver.save_screenshot(sys.argv[2])
     page.go("#/~")

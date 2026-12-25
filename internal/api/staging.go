@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/TFBW/Panama/internal/catalogue"
+	"github.com/TFBW/Panama/internal/core"
 	"github.com/TFBW/Panama/internal/model"
 )
 
@@ -73,7 +74,17 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, by model.Account
 		return err
 	}
 	if staged {
-		s.reply(w, r, http.StatusOK, "already held\n", stagedNow(fp, name))
+		s.reply(w, r, http.StatusOK, "already held\n", stagedNow(fp, name, fp.Length, core.Staged))
+		return nil
+	}
+	if asking, err := isAsking(r, fp); err != nil {
+		return err
+	} else if asking {
+		held, err := s.Storage.Held(r.Context(), by, fp)
+		if err != nil {
+			return err
+		}
+		s.reply(w, r, http.StatusOK, fmt.Sprintln(held), stagedNow(fp, name, held, core.Partial))
 		return nil
 	}
 	offset, err := s.offset(r, by, fp)
@@ -83,17 +94,31 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, by model.Account
 	if _, err := s.Storage.Upload(r.Context(), by, fp, name, offset, &body{r, http.NewResponseController(w), s.IdleTimeout}); err != nil {
 		return err
 	}
-	s.reply(w, r, http.StatusCreated, "staged\n", stagedNow(fp, name))
+	s.reply(w, r, http.StatusCreated, "staged\n", stagedNow(fp, name, fp.Length, core.Staged))
 	return nil
 }
 
-func stagedNow(fp model.Fingerprint, name string) any {
+// isAsking reports whether a request only asks if a file may be sent, and from
+// where. That is for clients that cannot wait for permission: some browsers, when
+// refused while they are still sending, say only that the connection was lost.
+func isAsking(r *http.Request, fp model.Fingerprint) (bool, error) {
+	total, ok := strings.CutPrefix(r.Header.Get("Content-Range"), "bytes */")
+	if !ok {
+		return false, nil
+	}
+	if total != strconv.FormatInt(fp.Length, 10) || r.ContentLength != 0 {
+		return false, &badRequest{"Content-Range", fmt.Sprintf("to ask whether a file may be sent, send Content-Range: bytes */%d, and no content", fp.Length)}
+	}
+	return true, nil
+}
+
+func stagedNow(fp model.Fingerprint, name string, held int64, state core.State) any {
 	return struct {
 		Fingerprint string `json:"fingerprint"`
 		Name        string `json:"name,omitempty"`
 		Held        int64  `json:"held"`
 		State       string `json:"state"`
-	}{fp.String(), name, fp.Length, "staged"}
+	}{fp.String(), name, held, string(state)}
 }
 
 var contentRange = regexp.MustCompile(`^bytes (\d{1,18})-(\d{1,18})/(\d{1,18})$`)

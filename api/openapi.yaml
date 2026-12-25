@@ -1,8 +1,8 @@
-# Panama API description, draft 20. See docs/SPEC.md for behaviour.
+# Panama API description, draft 21. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.20
+  version: 1.0.0-draft.21
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -135,6 +135,8 @@ paths:
         To resume, send the remaining bytes with `Content-Range`; `curl -C {offset} -T {file}` does this.
 
         The server decides whether to accept or decline before reading any content, so a client that sends `Expect: 100-continue` wastes nothing.
+
+        A client that cannot do that, such as a browser, should ask first, by sending no content and `Content-Range: bytes */{length}`. The answer is `200` with the state `staged` if there is nothing left to do; `200` with the state `partial` if the file may be sent, starting from `held`; or whatever refusal there would be. If `held` is the whole length, a request with neither content nor `Content-Range` finishes the upload.
       parameters:
       - name: name
         in: query
@@ -144,10 +146,10 @@ paths:
           $ref: '#/components/schemas/Name'
       - name: Content-Range
         in: header
-        description: '`bytes {first}-{last}/{length}`, when resuming'
+        description: '`bytes {first}-{last}/{length}`, when resuming, or `bytes */{length}`, when asking'
         schema:
           type: string
-          pattern: ^bytes \d+-\d+/\d+$
+          pattern: ^bytes (\d+-\d+|\*)/\d+$
       requestBody:
         required: true
         content:
@@ -157,7 +159,8 @@ paths:
               format: binary
       responses:
         '200':
-          description: Already held. No content was needed, and any sent was ignored.
+          description: Already held, so no content was needed, and any sent was ignored. Or the answer to whether it may be
+            sent, which as text is the number of bytes held if it may.
           content:
             text/plain:
               schema:
@@ -3551,8 +3554,6 @@ components:
       - fingerprint
       - held
       - state
-      - updated
-      - expires
       properties:
         fingerprint:
           $ref: '#/components/schemas/Fingerprint'
@@ -3570,9 +3571,11 @@ components:
         updated:
           type: string
           format: date-time
+          description: Only in a listing
         expires:
           type: string
           format: date-time
+          description: Only in a listing
     Published:
       type: object
       required:

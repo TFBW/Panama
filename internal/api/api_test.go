@@ -217,6 +217,40 @@ func TestResume(t *testing.T) {
 	f.want("resume", f.do(site, "PUT", p, data[600_000:], from(600_000)), 201, "staged\n")
 }
 
+// Browsers cannot wait for permission to send a file, so they ask for it first.
+func TestAskBeforeSending(t *testing.T) {
+	f := newFixture(t)
+	data := contenttest.Data(1000)
+	fp := contenttest.Fingerprint(data).String()
+	p := "/v1/~/staging/" + fp
+	ask := func(by string, more ...func(*http.Request)) response {
+		return f.do(by, "PUT", p+"?name=x", nil, append(more, header("Content-Range", "bytes */1000"))...)
+	}
+	asJSON := header("Accept", "application/json")
+	f.want("nothing yet", ask(site), 200, "0\n")
+	f.want("nothing was kept", f.do(site, "GET", "/v1/~/staging", nil), 200, nothing)
+	f.want("refused", ask("billing/reader"), 403, "publisher")
+	f.storage.Settings.MaxFile = 999
+	f.want("too large", ask(site), 413, "999 bytes")
+	f.storage.Settings.MaxFile, f.storage.Settings.MinFree = 0, 1
+	f.want("no space", ask(site), 507, "space")
+	f.storage.Settings.MinFree = 0
+	f.want("wrong length", f.do(site, "PUT", p, nil, header("Content-Range", "bytes */999")), 400, "Content-Range")
+	f.want("asking and sending", f.do(site, "PUT", p, data, header("Content-Range", "bytes */1000")), 400, "Content-Range")
+
+	if _, err := f.storage.Upload(context.Background(), account(site), contenttest.Fingerprint(data), "x", 0, io.MultiReader(bytes.NewReader(data[:600]), errReader{})); err == nil {
+		t.Fatal("a broken upload succeeded")
+	}
+	f.want("some", ask(site), 200, "600\n")
+	f.want("some, as JSON", ask(site, asJSON), 200, `{"fingerprint":"`+fp+`","name":"x","held":600,"state":"partial"}`)
+	f.want("the rest", f.do(site, "PUT", p, data[600:], header("Content-Range", "bytes 600-999/1000"), asJSON), 201, `"held":1000,"state":"staged"}`)
+	f.want("all", ask(site, asJSON), 200, `"held":1000,"state":"staged"}`)
+
+	empty := contenttest.Fingerprint(nil).String()
+	f.want("an empty file", f.do(site, "PUT", "/v1/~/staging/"+empty, nil, header("Content-Range", "bytes */0")), 200, "0\n")
+	f.want("and sending it", f.do(site, "PUT", "/v1/~/staging/"+empty, nil), 201, "staged\n")
+}
+
 // The last byte can arrive just as the server stops, before it has checked the
 // file. The client is then told that everything is held, and sends nothing.
 func TestResumeWithNothingLeft(t *testing.T) {

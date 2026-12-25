@@ -26,7 +26,7 @@ var types = map[string]string{
 
 // policy lets a page load nothing from anywhere else, run nothing that is written
 // in the page itself, and be shown inside no other page.
-const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 
 // Handler serves the files in a directory, or if it is empty, those built in.
 func Handler(dir string) (http.Handler, error) {

@@ -6,6 +6,7 @@ Chromium. CHROME says where that is, if Playwright has none of its own.
 
     python3 test/browser.py
 """
+import hashlib
 import os
 import re
 import subprocess
@@ -14,7 +15,7 @@ import time
 
 from playwright.sync_api import expect, sync_playwright
 
-from uiserver import NASTY, Server, ok
+from uiserver import NASTY, Server, Wire, ok
 
 
 def new_page(browser, problems, **options):
@@ -24,7 +25,7 @@ def new_page(browser, problems, **options):
     page.on("pageerror", lambda e: problems.append(str(e)))
     # A refusal is not a fault of the page, though Chrome logs it as one.
     page.on("console", lambda m: problems.append(m.text) if m.type in ("error", "warning") and "Failed to load resource" not in m.text else None)
-    page.on("dialog", lambda d: (problems.append(f"it ran a script: {d.message}"), d.dismiss()))
+    page.on("dialog", lambda d: None if d.type == "beforeunload" else (problems.append(f"it ran a script: {d.message}"), d.dismiss()))
     return page
 
 
@@ -324,6 +325,322 @@ def managing(server, browser, page, problems):
     ok("certificates and the history")
 
 
+MORE = """
+groups:
+  isp:
+    accounts:
+      hand: {kind: person}
+      other: {kind: person}
+    channels:
+      logs:
+        publishers:
+          byhand: {purpose: Odd ones, team: Hands, accounts: [isp/hand]}
+        subscriptions:
+          mine: {purpose: Looking, team: Hands, accounts: [isp/hand]}
+          idle: {purpose: Nothing yet, team: Hands, accounts: [isp/other]}
+          jobs: {purpose: Rendering, team: Hands, accounts: [isp/hand, isp/other], queue: true}
+      reports:
+        purpose: Reports
+        team: Hands
+        naming: {pattern: "[a-z_]+[.]csv", template: "x-{name}"}
+        max_file_bytes: 40000000
+        publishers:
+          first: {purpose: Reports, team: Hands, accounts: [isp/hand]}
+          second: {purpose: Reports, team: Hands, accounts: [isp/hand]}
+"""
+
+
+def transferring(server, browser, problems):
+    folder = server.folder / "files"
+    folder.mkdir()
+    (folder / "more.yaml").write_text(MORE)
+    server.manage("apply", "files/more.yaml")
+
+    def file(name, data):
+        (folder / name).write_bytes(data)
+        return folder / name
+
+    def person(name, url=server.url):
+        page = new_page(browser, problems)
+        page.goto(url)
+        temporary = server.manage("password", f"isp/{name}").strip()
+        server.secrets.append(temporary)
+        sign_in(page, f"isp/{name}", temporary)
+        choose(page, temporary, f"{name} chose this one")
+        expect(page.get_by_role("heading", level=1)).to_contain_text("attention")
+        return page
+
+    wire = Wire(server.management)
+    page, base = person("hand", f"http://127.0.0.1:{wire.port}/"), f"http://127.0.0.1:{wire.port}/#"
+    said, uploads = page.locator("#said"), page.locator(".uploads > li")
+    sent = []  # what every request to send a file said about it
+    page.on("request", lambda r: sent.append(r.headers.get("content-range")) if r.method == "PUT" else None)
+
+    # The browser's own fingerprints, against somebody else's.
+    page.evaluate("async () => { window.files = await import('/files.js'); }")
+    whole = os.urandom((8 << 20) + 200)
+    for size in (0, 1, 55, 56, 63, 64, 65, 119, 120, 128, (4 << 20) - 1, 4 << 20, (4 << 20) + 1, len(whole)):
+        page.evaluate("() => document.getElementById('try')?.remove()")
+        page.evaluate("() => document.body.append(Object.assign(document.createElement('input'), { type: 'file', id: 'try' }))")
+        page.locator("#try").set_input_files(file("try", whole[:size]))
+        got = page.evaluate("() => files.fingerprint(document.getElementById('try').files[0])")
+        assert got == f"sha256-{hashlib.sha256(whole[:size]).hexdigest()}-{size}", (size, got)
+    big = file("big", b"")  # more bits than fit in 32
+    os.truncate(big, 520 << 20)
+    page.locator("#try").set_input_files(big)
+    got = page.evaluate("() => files.fingerprint(document.getElementById('try').files[0])")
+    with open(big, "rb") as f:
+        assert got == f"sha256-{hashlib.file_digest(f, 'sha256').hexdigest()}-{520 << 20}", got
+    page.reload()
+    ok("fingerprints of files of every awkward size")
+
+    # Publishing, with a name that the channel does not like at first.
+    page.goto(base + "/isp/reports")
+    chooser = page.get_by_label("Files to publish")
+    expect(page.get_by_label("Description")).to_be_hidden()
+    chooser.set_input_files([file("Q3 report (final).csv", b"a,b\n"), file("empty.csv", b""), big])
+    expect(page.get_by_text("big is larger than 40 MB")).to_be_visible()
+    expect(uploads).to_have_count(2)
+    expect(uploads.nth(0).get_by_label("Name in the channel")).to_have_value("Q3_report_final.csv")
+    expect(uploads.nth(0)).to_contain_text("takes only names that match")
+    expect(uploads.nth(1)).to_contain_text("The channel will call it x-empty.csv.")
+    expect(uploads.nth(1)).to_contain_text("Nobody else can see it until you publish it.")
+    page.get_by_label("Publish as").select_option("second")
+    page.get_by_label("Description").fill(f"Très bien {NASTY}")
+    page.get_by_role("button", name="Publish 2 files").click()
+    expect(uploads.nth(1)).to_contain_text("Published as x-empty.csv.")
+    expect(uploads.nth(0).get_by_role("alert")).to_contain_text("takes only names that match")
+    uploads.nth(0).get_by_label("Name in the channel").fill("final.csv")
+    expect(uploads.nth(0)).to_contain_text("The channel will call it x-final.csv.")
+    page.get_by_role("button", name="Publish", exact=True).click()
+    expect(said).to_have_text("Q3 report (final).csv was published.")
+    row = page.locator("tr", has_text="x-final.csv")
+    expect(row).to_contain_text("Très bien <img")
+    expect(row).to_contain_text("second")
+    expect(page.get_by_label("Description")).to_be_hidden()
+    row.get_by_role("link").click()
+    heading(page, "x-final.csv")
+    expect(page.get_by_text("Nobody. The channel had no subscriptions")).to_be_visible()
+    ok("publishing with a browser")
+
+    # A connection that breaks halfway, while somebody looks at another page.
+    data = os.urandom(30_000_000)
+    page.goto(base + "/isp/reports")
+    sent.clear()
+    wire.cut = 20_000_000  # which is more than can be on the way, and not yet written
+    chooser.set_input_files(file("large.csv", data))
+    page.get_by_role("button", name="Publish", exact=True).click()
+    expect(uploads).to_contain_text("The connection was lost. It will carry on by itself.")
+    page.evaluate("() => { location.hash = '#/~/files'; }")
+    expect(page.get_by_text("This page keeps trying.")).to_be_visible()
+    wire.down = False
+    expect(page.locator("#said")).to_have_text("large.csv was published.", timeout=30_000)
+    ranges = [r for r in sent if r and "*" not in r]
+    assert len(ranges) == 1 and re.fullmatch(r"bytes \d+-29999999/30000000", ranges[0]) and int(ranges[0][6:].split("-")[0]) > 1_000_000, sent
+    newest = server.api("v1/isp/reports/messages?limit=1")["items"][0]
+    assert newest["name"] == "x-large.csv" and newest["fingerprint"] == f"sha256-{hashlib.sha256(data).hexdigest()}-30000000", newest
+    ok("an upload that carries on after the connection was lost")
+
+    # Leaving halfway, coming back, and choosing the same file again.
+    data = os.urandom(30_000_000)
+    heading(page, "Your files")
+    into = page.get_by_label("Put files in your staging area")
+    wire.cut = 20_000_000
+    into.set_input_files(file("again.csv", data))
+    expect(uploads).to_contain_text("The connection was lost.")
+    asked = []
+
+    def leave(dialog):
+        asked.append(dialog.type)
+        wire.down = False  # and not before, or the upload might finish first
+        dialog.accept()
+
+    page.once("dialog", leave)
+    page.reload()
+    assert asked == ["beforeunload"], "leaving during an upload should ask first"
+    expect(uploads).to_contain_text(re.compile(r"Only \d+% of it has arrived"))
+    sent.clear()
+    wire.cut = 2_000_000
+    into.set_input_files(folder / "again.csv")
+    into.set_input_files(folder / "again.csv")  # which changes nothing
+    expect(uploads.filter(has_text="The connection was lost.")).to_have_count(1)
+    expect(uploads).to_have_count(1)  # it took the place of what was there
+    wire.down = False
+    expect(uploads.filter(has_text="It has arrived, and nobody else can see it.")).to_have_count(1, timeout=20_000)
+    expect(uploads).to_have_count(1)
+    assert [r for r in sent if r and "*" not in r], f"it began again: {sent}"
+
+    # Publishing it to several channels at once, or to none.
+    box = expand(page, "Publish it")
+    box.get_by_role("button", name="Publish").click()
+    expect(box.get_by_text("Choose at least one channel.")).to_be_visible()
+    box.get_by_label("isp/logs", exact=True).check()
+    box.get_by_label("isp/reports as first").check()
+    box.get_by_label("Name").fill("Wrong.CSV")
+    box.get_by_role("button", name="Publish").click()
+    expect(box.get_by_text("takes only names that match")).to_be_visible()
+    assert "Wrong" not in str(server.api("v1/isp/logs/messages")), "it was published to one channel and not to the other"
+    box.get_by_label("Name").fill("again.csv")
+    box.get_by_role("button", name="Publish").click()
+    expect(said).to_have_text("Published to isp/logs as again.csv, and to isp/reports as x-again.csv.")
+    expect(page.get_by_text("It is empty.")).to_be_visible()
+
+    # What the server has already is not sent again.
+    sent.clear()
+    into.set_input_files(folder / "again.csv")
+    expect(uploads).to_contain_text("It has arrived")
+    assert sent == ["bytes */30000000"], sent
+    page.get_by_role("button", name="Discard").click()
+    page.get_by_role("button", name="Discard it").click()
+    expect(page.get_by_text("It is empty.")).to_be_visible()
+    ok("leaving an upload and coming back, several channels at once, and what is there already")
+
+    # Refusals, and other things that cannot go on.
+    quota = lambda n: (file("quota.yaml", f"groups: {{isp: {{accounts: {{hand: {{kind: person, staging_quota_bytes: {n}}}}}}}}}".encode()), server.manage("apply", "files/quota.yaml"))
+    quota(1000)
+    into.set_input_files(file("over.csv", b"x" * 1001))
+    expect(uploads.get_by_role("alert")).to_contain_text("Staging area is full")
+    quota("null")
+    uploads.get_by_role("button", name="Try again").click()
+    expect(uploads).to_contain_text("It has arrived")
+    page.goto(base + "/isp/logs")
+    chooser.set_input_files(file("changing.csv", b"one"))
+    expect(uploads).to_contain_text("It has arrived")
+    uploads.get_by_role("button", name="Remove").click()
+    expect(uploads).to_have_count(0)
+    expect(chooser).to_be_focused()
+    wire.fail()
+    chooser.set_input_files(file("changing.csv", os.urandom(3_000_000)))
+    expect(uploads).to_contain_text("The connection was lost.")
+    file("changing.csv", b"two")
+    wire.down = False
+    expect(uploads.get_by_role("alert")).to_contain_text("This file can no longer be read.", timeout=20_000)
+    uploads.get_by_role("button", name="Remove").click()
+
+    wire.cut = 20_000_000  # and now when some of it has gone
+    chooser.set_input_files(file("changing.csv", os.urandom(30_000_000)))
+    expect(uploads).to_contain_text("The connection was lost.")
+    file("changing.csv", b"three")
+    wire.down = False
+    expect(uploads.get_by_role("alert")).to_contain_text("This file can no longer be read.", timeout=20_000)
+    uploads.get_by_role("button", name="Remove").click()
+
+    # What checks a file has to be fetched too.
+    wire.fail()
+    chooser.set_input_files(file("early.csv", b"early"))
+    expect(uploads).to_contain_text("The connection was lost.")
+    wire.down = False
+    expect(uploads).to_contain_text("It has arrived", timeout=20_000)
+    uploads.get_by_role("button", name="Remove").click()
+
+    # Dropping files, in the right place and in the wrong one.
+    drop = """([at, folder]) => {
+      const data = new DataTransfer();
+      data.items.add(new File(["dropped"], "dropped.txt"));
+      if (folder) DataTransferItem.prototype.webkitGetAsEntry = () => ({ isDirectory: true });
+      return !document.querySelector(at).dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
+    }"""
+    assert page.evaluate(drop, ["h1", False]), "a file dropped in the wrong place would replace the page"
+    expect(uploads).to_have_count(0)
+    page.evaluate(drop, [".drop", False])
+    expect(uploads).to_contain_text("It has arrived")
+    uploads.get_by_role("button", name="Remove").click()
+    page.evaluate(drop, [".drop", True])
+    expect(page.get_by_text("dropped.txt is a folder.")).to_be_visible()
+    expect(uploads).to_have_count(0)
+    ok("refusals, files that change, and files that are dropped")
+
+    # Collecting: only what was saved whole counts.
+    page.goto(base + "/isp/logs/subscriptions/mine")
+    row = page.locator("tr", has_text="again.csv")
+    with page.expect_download() as download:
+        row.get_by_role("link", name="Download").click()
+    assert download.value.suggested_filename == "again.csv"
+    download.value.save_as(folder / "saved (1).csv")
+    assert (folder / "saved (1).csv").read_bytes() == data, "what was downloaded is not what was sent"
+    file("short.csv", data[:-1])
+    file("damaged.csv", data[:-1] + bytes([data[-1] ^ 1]))
+    have = page.get_by_label("Say that you have them")
+    have.set_input_files([folder / "short.csv", folder / "damaged.csv"])
+    expect(page.locator(".results li.lost-text")).to_have_count(2)
+    waiting = lambda: server.api("v1/isp/logs/subscriptions/mine")["pending_messages"]
+    before = waiting()
+    have.set_input_files([folder / "saved (1).csv"])
+    expect(said).to_have_text("1 file is whole, and marked as collected.")
+    expect(row).to_have_count(0)
+    assert waiting() == before - 1
+    page.goto(base + "/isp/logs")
+    page.locator("tr", has_text="again.csv").get_by_role("link").click()
+    heading(page, "again.csv")
+    expect(page.locator("tr", has_text="mine")).to_contain_text("Collected")
+    expect(page.get_by_role("link", name="Download it for mine")).to_be_visible()
+    expect(page.get_by_role("link", name="Download it for jobs")).to_have_count(0)  # it has to be taken first
+    expect(page.get_by_text("as an administrator")).to_have_count(0)
+    ok("collecting with a browser, and noticing what did not arrive whole")
+
+    # Work: taking it, losing it to somebody else, and finishing it.
+    page.goto(base + "/isp/logs/subscriptions/jobs")
+    page.get_by_role("button", name="Take the next file").click()
+    expect(said).to_have_text("You have taken again.csv.")
+    other = person("other")
+    other.goto(server.url + "#/isp/logs/subscriptions/jobs")
+    other.get_by_role("button", name="Take the next file").click()
+    expect(other.locator("#said")).to_have_text("Nothing is waiting in the queue.")
+    expect(other.locator("tr", has_text="again.csv")).to_contain_text("isp/hand")
+    expect(other.get_by_role("link", name="Download")).to_have_count(0)
+    other.get_by_role("button", name="Put it back").click()
+    expect(other.get_by_text("Take it from isp/hand, and put it back")).to_be_visible()
+    other.get_by_role("button", name="Put it back").click()
+    expect(other.locator("#said")).to_have_text("again.csv is back in the queue.")
+    page.get_by_role("button", name="Done").click()
+    page.get_by_role("button", name="It is done").click()
+    expect(page.locator(".sure [role=alert]")).to_be_visible()  # it is not theirs any more
+    other.get_by_role("button", name="Take the next file").click()
+    expect(other.locator("tr", has_text="again.csv")).to_contain_text("Taken 2 times")
+    other.get_by_role("link", name="Files").click()
+    with other.expect_download() as download:
+        other.get_by_role("link", name="Download").click()
+    assert open(download.value.path(), "rb").read() == data
+    other.get_by_role("button", name="Done").click()
+    other.get_by_role("button", name="It is done").click()
+    expect(other.locator("#said")).to_have_text("again.csv is done.")
+    assert server.api("v1/isp/logs/subscriptions/jobs")["pending_messages"] == 0
+
+    # Withdrawing.
+    page.goto(base + "/isp/logs")
+    page.locator("tr", has_text="again.csv").get_by_role("link").click()
+    heading(page, "again.csv")
+    other.goto(server.url + page.url.split("/", 3)[3])
+    heading(other, "again.csv")
+    expect(other.get_by_text("It should not have been published")).to_have_count(0)
+    box = expand(page, "It should not have been published")
+    box.get_by_role("button", name="Withdraw it").click()
+    expect(page.locator("[aria-invalid]")).to_have_count(1)
+    fill(box, Why="It has last month's figures")
+    box.get_by_role("button", name="Withdraw it").click()
+    expect(page.get_by_text("by isp/hand. It has last month's figures.")).to_be_visible()
+    expect(page.get_by_role("link", name="Download it")).to_have_count(0)
+    expect(page.locator("tr", has_text="idle")).to_contain_text("No longer owed")
+    ok("work, and withdrawing a file")
+
+    # Nobody's uploads go on for whoever is next.
+    page.goto(base + "/isp/logs")
+    wire.cut = 20_000_000
+    chooser.set_input_files(file("left.csv", os.urandom(30_000_000)))
+    expect(uploads).to_contain_text("The connection was lost.")
+    expect(page.locator("#sending")).to_have_text(re.compile(r"\d+%"))
+    wire.down = False
+    page.get_by_role("navigation").get_by_role("link", name="isp/hand").click()
+    page.get_by_role("button", name="Sign out").click()
+    heading(page, "Sign in to Panama")
+    sent.clear()
+    page.wait_for_timeout(3000)
+    assert sent == [], f"it went on: {sent}"
+    page.context.close()
+    other.context.close()
+    ok("uploads end with whoever started them")
+
+
 def test(server, browser):
     problems = []
     page = new_page(browser, problems)
@@ -450,6 +767,8 @@ def test(server, browser):
     ok("those with other roles")
 
     managing(server, browser, page, problems)
+
+    transferring(server, browser, problems)
 
     # Changing a password, and what becomes of other sessions.
     elsewhere = new_page(browser, problems)

@@ -7,6 +7,7 @@ import pathlib
 import re
 import socket
 import subprocess
+import threading
 import time
 import urllib.request
 
@@ -91,6 +92,52 @@ class Server:
         self.process.terminate()
         assert self.process.wait(20) == 0, "the server did not stop cleanly"
         self.log.close()
+
+
+class Wire:
+    """Passes connections on to a server, and can break them."""
+
+    def __init__(self, port):
+        self.to, self.cut, self.down, self.open = port, None, False, set()
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        with contextlib.suppress(OSError):
+            while True:
+                here = self.listener.accept()[0]
+                if self.down:
+                    here.close()
+                    continue
+                there = socket.create_connection(("127.0.0.1", self.to))
+                self.open |= {here, there}
+                for a, b, up in (here, there, True), (there, here, False):
+                    threading.Thread(target=self.carry, args=(a, b, up), daemon=True).start()
+
+    def carry(self, a, b, up):
+        """Sends on what arrives. If cut is a number, that many more bytes going up break everything."""
+        with contextlib.suppress(OSError):
+            while data := a.recv(65536):
+                if up and self.cut is not None:
+                    self.cut -= len(data)
+                    if self.cut < 0:
+                        self.cut = None
+                        self.fail()
+                        break
+                b.sendall(data)
+        self.close({a, b})
+
+    def fail(self):
+        """Breaks every connection, and takes no more until down is False."""
+        self.down = True
+        self.close(set(self.open))
+
+    def close(self, some):
+        self.open -= some
+        for s in some:
+            with contextlib.suppress(OSError):
+                s.shutdown(socket.SHUT_RDWR)
 
 
 def ok(what):

@@ -3,6 +3,7 @@
 import { h, get, call, Problem, form, field, say, sentence } from "./lib.js";
 import { attention, channels, channel, subscription, publisher, account } from "./pages.js";
 import { group, groupAccount, audit, server } from "./manage.js";
+import { files, message, hasFiles, belong, forget, tell } from "./files.js";
 
 const main = document.getElementById("main");
 let me = null;
@@ -16,11 +17,13 @@ const routes = [
   [/^-\/audit$/, () => audit(), "history"],
   [/^-\/settings$/, server, "server"],
   [/^~$/, account, "account"],
+  [/^~\/files$/, files, "files"],
   [/^([^/]+)\/-$/, group, "channels"],
   [/^([^/]+)\/-\/audit$/, audit, "channels"],
   [/^([^/]+)\/-\/accounts\/([^/]+)$/, groupAccount, "channels"],
   [/^([^/]+)\/([^/]+)$/, channel, "channels"],
   [/^([^/]+)\/([^/]+)\/subscriptions\/([^/]+)$/, subscription, "channels"],
+  [/^([^/]+)\/([^/]+)\/messages\/([^/]+)$/, message, "channels"],
   [/^([^/]+)\/([^/]+)\/publishers\/([^/]+)$/, publisher, "channels"],
 ];
 
@@ -36,9 +39,11 @@ function top(where) {
     insecure(),
     h("nav", { "aria-label": "Main" }, h("span", { class: "name" }, "Panama"),
       me && !me.password_change_required && [link("#/", "Attention", "attention"), link("#/-/channels", "Channels", "channels"),
+        ...(hasFiles() ? [h("a", { href: "#/~/files", "aria-current": where === "files" ? "page" : undefined }, "Files", h("span", { id: "sending" }))] : []),
         ...(me.administrator ? [link("#/-/audit", "History", "history"), link("#/-/settings", "Server", "server")] : []),
         h("span", { class: "me" }), link("#/~", me.account, "account")]),
   ].filter(Boolean));
+  tell();
 }
 
 function show(title, ...content) {
@@ -97,6 +102,7 @@ export async function signOut() {
   } catch (err) {
     if (err.status !== 401) throw err;
   }
+  belong(null);
   history.replaceState(null, "", "#/"); // whoever is next need not start here
   signIn("You have signed out.");
 }
@@ -105,6 +111,7 @@ export async function signOut() {
 // what is done.
 export const can = {
   manage: (group) => me.administrator || me.roles.some((r) => r.role === "channel_manager" && r.on === group),
+  publish: (channel) => me.roles.some((r) => r.role === "publisher" && r.on === channel),
   subscribe: (name) => me.roles.some((r) => r.role === "subscriber" && r.on === name),
 };
 export const who = () => me;
@@ -123,6 +130,7 @@ export async function go() {
     const is = await get("/v1/~"); // every time, because roles come and go
     if (now !== turn) return;
     me = is;
+    belong(me.account);
   } catch (err) {
     if (now !== turn) return;
     if (err.status === 401) return signIn((me || err.code === "session_ended") && "You were signed out, because you were away for a while.");
@@ -160,7 +168,9 @@ function failed(err) {
   show("Something went wrong", h("div", { class: "failed", role: "alert" },
     h("h1", {}, err.status === 404 ? "That is not here" : "This page could not be shown"),
     h("p", {}, sentence(err.message)),
+    err.status === 0 && h("p", {}, "This page keeps trying."),
     h("button", { type: "button", onclick: go }, "Try again")));
+  if (err.status === 0) refresh = setTimeout(go, 5000);
 }
 
 document.querySelector(".skip").addEventListener("click", (event) => {
@@ -171,6 +181,7 @@ window.addEventListener("hashchange", async () => {
   const text = next;
   next = "";
   say(""); // that was about another page
+  forget();
   await go();
   if (text) say(text);
   window.scrollTo(0, 0);

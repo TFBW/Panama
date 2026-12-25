@@ -109,6 +109,7 @@ S3-compatible storage differs in ways the interface must allow for:
 - It is built into the binary by default. It can be disabled, or replaced by another set of files.
 - It is plain JavaScript modules, with no framework, build step or anything downloaded. What runs is what is in `internal/ui/assets`, and can be read there.
 - Text from records only ever goes into a page as text. A strict content security policy is a second line of defence.
+- Only `hash.js` runs apart from the pages, in a worker, so that checking a large file does not hold them up.
 - `test/browser.py` tests it with a real server and Chrome. `test/webdriver.py` is a shorter test for whichever browser is installed: Firefox, WebKit or Safari.
 - The API is described in an OpenAPI document, `api/openapi.yaml`, **written before the code** and checked against the code: every reply that a test receives must agree with it.
 - `panama apply` uses the same API. Two different clients from the start keep the API honest.

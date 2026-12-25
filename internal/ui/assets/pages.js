@@ -4,6 +4,7 @@ import { h, get, all, call, form, field, time, date, shortTime, ago, span, count
 import { can, who, go, passwordForm, signOut } from "./app.js";
 import { change, create, accountsOf, groupFields, channelFields, stageFields, publisherFields, subscriptionFields } from "./records.js";
 import { credentials, parts } from "./manage.js";
+import { publishing, publishersOf, limitOf, collecting, queue, lengthOf } from "./files.js";
 
 const seg = encodeURIComponent;
 const channelPath = (g, c) => `/v1/${seg(g)}/${seg(c)}`;
@@ -124,6 +125,8 @@ export async function channel(g, c) {
   const [impact, record, notes, messages, known] = await Promise.all([get(`${path}/impact`), call("GET", path), get(`${path}/notes?limit=20`), get(`${path}/messages?limit=10`), manage && accountsOf(g)]);
   const ch = record.body, name = `${g}/${c}`, open = ch.access === "open", over = ch.stage === "closed" || ch.stage === "archived";
   const readers = impact.subscriptions.length;
+  const mine = !over && can.publish(name) ? await publishersOf(name) : [];
+  const latest = latestFiles(name, path, messages);
   const subscriptionPage = (s) => `#/${name}/subscriptions/${s.name}`, publisherPage = (p) => `#/${name}/publishers/${p.name}`;
   return {
     title: name,
@@ -155,13 +158,40 @@ export async function channel(g, c) {
       !over && manage && create("Add a subscription", `${path}/subscriptions`, subscriptionFields(true, g, known), "Create subscription", subscriptionPage),
       !over && !manage && open && create("Subscribe to this channel", `${path}/subscriptions`, subscriptionFields(true, g, null, true), "Subscribe", subscriptionPage, { accounts: [who().account] }),
 
-      h("h2", {}, "Latest files"),
-      messages.items.length === 0 ? h("p", {}, "Nothing has been published yet.") : tabled(["File", "Published", "By", "Where it is up to"], messages.items.map((m) => h("tr", {},
-        h("td", { class: "name" }, m.name, m.description && h("div", { class: "soft" }, m.description)),
-        h("td", {}, time(m.published)), h("td", {}, m.publisher), h("td", {}, progress(m))))),
+      mine.length > 0 && [h("h2", {}, "Publish something"), publishing(name, mine, await limitOf(ch), () => latest.reload())],
+      latest,
       notesOf(path, notes),
     ],
   };
+}
+
+// latestFiles lists what was published. Its reload gets the list again, without
+// disturbing the rest of the page.
+function latestFiles(name, path, first) {
+  const box = h("div", {});
+  const row = (m) => h("tr", {},
+    h("td", { class: "name" }, h("a", { href: `#/${name}/messages/${m.message}` }, m.name), m.description && h("div", { class: "soft" }, m.description)),
+    h("td", {}, time(m.published)), h("td", {}, m.publisher), h("td", { class: "number" }, m.fingerprint && size(lengthOf(m.fingerprint))), h("td", {}, progress(m)));
+  const fill = ({ items, next }) => {
+    const table = items.length === 0 ? h("p", {}, "Nothing has been published yet.") : tabled(["File", "Published", "By", "#Size", "Where it is up to"], items.map(row));
+    const wrong = h("p", { class: "wrong", role: "alert" });
+    const more = next && h("button", { type: "button", class: "quiet", onclick: async () => {
+      wrong.textContent = "";
+      try {
+        const page = await get(`${path}/messages?limit=50&after=${seg(next)}`);
+        table.querySelector("tbody").append(...page.items.map(row));
+        if (!(next = page.next)) more.remove();
+      } catch (err) {
+        wrong.textContent = err.message;
+      }
+    } }, "Show older files");
+    box.replaceChildren(h("h2", {}, "Latest files"), table, ...(more ? [more, wrong] : []));
+  };
+  fill(first);
+  box.reload = async () => {
+    if (box.isConnected) fill(await get(`${path}/messages?limit=10`));
+  };
+  return box;
 }
 
 // progress says what became of a file.
@@ -229,6 +259,7 @@ export async function subscription(g, c, s) {
   const [notes, record, known] = await Promise.all([get(`${path}/notes?limit=20`), call("GET", path), manage && accountsOf(g)]);
   const x = record.body, ended = Boolean(x.ended);
   const f = ended ? {} : await get(`${path}/follow-up`); // nothing follows once it has ended
+  const collect = !ended && (x.queue ? mine && await queue(path, `${name}/${s}`, can.subscribe(`${name}/${s}`)) : can.subscribe(`${name}/${s}`) && await collecting(path));
   const waiting = x.pending_messages > 0;
   const troubled = x.health !== "current";
   const how = f.usual_interval_hours;
@@ -258,6 +289,8 @@ export async function subscription(g, c, s) {
         x.queue && ["Queue", `Its subscribers share the work. ${count(x.claimed_messages, "file is", "files are")} being worked on.`],
         ["Accounts", x.accounts.join(", ")], ["Next review", x.review_by && date(x.review_by)], ["Created", [time(x.created), ` by ${x.created_by}`]]]),
       manage && !ended && change("Change this subscription", path, record, subscriptionFields(false, g, known), "Save changes", "The subscription was changed. How it was before is in the notes."),
+
+      collect,
 
       !ended && [h("h2", {}, "Ask about it"),
         h("p", {}, troubled ? "This has what they need to know. Copy it, and send it however you usually reach them." : "It seems to be working. This is for when you want to ask anyway."),

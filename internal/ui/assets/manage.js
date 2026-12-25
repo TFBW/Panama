@@ -242,6 +242,8 @@ function about(e) {
   return names.length === 2 ? link(s) : s;
 }
 
+const fileLink = (e) => h("a", { href: `#/${e.subject}/messages/${e.data.message}` }, e.data.name);
+
 // Each says what somebody did, after their name.
 const deeds = {
   "administrator.added": (x) => ["made ", x, " an administrator"],
@@ -253,10 +255,10 @@ const deeds = {
   "password.reset": (x) => ["gave ", x, " a temporary password"],
   "password.changed": () => ["chose a new password"],
   "session.started": (x, d) => ["signed in", d.from && ` from ${d.from}`],
-  "message.withdrawn": (x, d) => [`withdrew ${d.name} from `, x],
+  "message.withdrawn": (x, d, e) => ["withdrew ", fileLink(e), " from ", x],
   "message.requeued": (x) => ["put a file back in the queue of ", x],
-  "message.read": (x, d) => [`read ${d.name} on `, x],
-  "message.supplied": (x, d) => [`supplied ${d.name} again on `, x],
+  "message.read": (x, d, e) => ["downloaded ", fileLink(e), " from ", x, " as an administrator"],
+  "message.supplied": (x, d, e) => ["supplied ", fileLink(e), " again on ", x],
   "publisher.ended": (x) => ["ended publisher ", x],
   "subscription.ended": (x) => ["ended subscription ", x],
   "subscription.silenced": (x, d) => (d.until ? ["silenced alerts about ", x, " until ", time(d.until)] : ["turned alerts about ", x, " on again"]),
@@ -267,7 +269,7 @@ const deeds = {
 
 function deed(e) {
   const d = e.data ?? {}, x = about(e), [kind, what] = e.type.split(".");
-  const said = deeds[e.type]?.(x, d) ?? [`${what} ${kind} `, x]; // such as "changed channel isp/logs"
+  const said = deeds[e.type]?.(x, d, e) ?? [`${what} ${kind} `, x]; // such as "changed channel isp/logs"
   // Why it was done, or what it was before.
   const more = d.reason || d.note || d.title || d.changes?.join("; ") || (d.accounts?.length && `Accounts: ${d.accounts.join(", ")}`);
   return h("li", {}, time(e.time), " ", h("span", { class: "who" }, e.account), " ", said, ".", more && h("p", { class: "soft" }, more));

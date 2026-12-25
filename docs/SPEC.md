@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 27, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 28, 2026-12-26. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -214,6 +214,7 @@ Scenario D makes these essential. **[Agreed: remote collection is included]**
 - The client asks how much has arrived, then continues with a `PUT` carrying `Content-Range`. `curl -C {offset} -T {file}` does this without help.
 - The hash check covers the whole file, so a damaged partial can never be committed.
 - A new attempt takes over from an older one for the same content.
+- A client can ask before it sends anything, with an empty `PUT` that has `Content-Range: bytes */{length}`. It gets either the refusal that the upload would get, or how much is held. `curl` does not need this, because it waits for permission. Browsers do: tested, WebKit reports only a lost connection if it is refused while it is still sending, and so would try again for ever.
 
 This is simpler for `curl` than the draft IETF resumable upload standard, which could be added later beside it.
 
@@ -393,6 +394,7 @@ Every message ever published to a channel is listed, with what became of it at e
 | Operation | Request | Success |
 |---|---|---|
 | Upload progress | `GET /v1/~/staging/{fingerprint}` | `200`, bytes held; equal to the length if nothing need be sent |
+| Ask whether a file may be sent | `PUT /v1/~/staging/{fingerprint}` with `Content-Range: bytes */{length}` and no content | `200`, bytes held, or `already held` |
 | Upload to staging | `PUT /v1/~/staging/{fingerprint}?name={filename}` | `201`, or `200` if already held |
 | Publish | `POST /v1/~/staging/{fingerprint}/publish?channel={group}/{channel}` | `201`, channel, message ID and final name for each |
 | List staging | `GET /v1/~/staging` | `200`, own uploads |
@@ -637,10 +639,13 @@ Two consequences for users:
 - **An event feed** lists everything that happens, readable from any earlier point, so other programs can send notifications or raise tickets.
 - **The browser UI** is where most administration happens in scenario B. **[Agreed]** It is at `/` on the management port. All its assets are built into the server, so it works on an air-gapped network. `management: ui:` in the settings turns it off, or replaces it with a directory of files.
 - **It opens with what needs attention,** in sentences, the most urgent first, from `GET /v1/-/attention`. Addresses in it have the layout of the API, such as `/#/isp-ops/frobnicator-logs/subscriptions/billing`, so that an alert can link to the page about it.
-- **It can create and change every kind of record,** and offers people only what they may do. Withdrawing a file comes with the rest of what it does with files, in part 3. Moving channels between servers is left to the command line. An edit sends only the fields that somebody changed, so that the record of who changed what stays true. Whatever cannot be undone asks first, and says who or what it affects.
+- **It can create and change every kind of record,** and offers people only what they may do. Moving channels between servers is left to the command line. An edit sends only the fields that somebody changed, so that the record of who changed what stays true. Whatever cannot be undone asks first, and says who or what it affects.
 - **Secrets and temporary passwords are shown once.** A secret can be saved as a file for `curl`.
 - **An account's page shows everything it has a part in,** in any group, because that is what would suffer if it were disabled.
-- In part 3, it also handles files. To upload, it must hash the file first; browsers' built-in hashing needs HTTPS and the whole file in memory, so the UI carries its own.
+- **It also handles files.** To upload, it must hash the file first; browsers' built-in hashing needs HTTPS and the whole file in memory, so the UI carries its own.
+- **A file is sent as soon as it is chosen, and published only when somebody says so.** Uploads go on while they look at other pages, and by themselves after a lost connection. After closing the browser, choosing the same file again goes on from where it was. They end when that person signs out.
+- **To mark a file as collected, somebody gives the browser the file that they saved.** It is not sent anywhere: the browser works out its fingerprint. A page cannot see what became of a download, so a button that said "I have it" would record a guess, and that is what 6.1 rules out. Files are matched by content, because browsers change names.
+- **Work can be taken, finished and put back by hand,** and whoever collects from a queue sees who has what.
 - **A file:** `panama apply {file}` creates or updates groups, channels, publishers, subscriptions and accounts. It is a client of the API, so it works from anywhere that can reach the management port. It changes only the fields that the file mentions, so applying the same file twice changes nothing. Whatever is missing from the file is reported and never removed. `--dry-run` says what would happen. `examples/frobnicator.yaml` shows the format.
 
 **Everything that happens is an event,** recorded in the same transaction as the change itself, so neither exists without the other. There is one log, read in two ways:
@@ -796,7 +801,7 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
 3. **Browser UI,** in three parts. *After these, scenarios B and D are served.*
    1. Signing in, what needs attention, looking at channels and their record, and the follow-up page. *Done.*
    2. Changing records: groups, accounts, channels, publishers, subscriptions, roles and credentials; and the audit log. *Done.*
-   3. Files: uploading, publishing and downloading.
+   3. Files: uploading, publishing, downloading, withdrawing, and work from queues. *Done.*
 4. **Stated identity,** for networks that are themselves the security. *Scenario C.*
 5. **Public access:** public channels, private groups and abuse limits. *Scenario A, last because it carries the most risk.*
 
