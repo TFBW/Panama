@@ -1,8 +1,8 @@
-# Panama API description, draft 19. See docs/SPEC.md for behaviour.
+# Panama API description, draft 20. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.19
+  version: 1.0.0-draft.20
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -2514,6 +2514,33 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+  /v1/{group}/-/accounts/{account}/roles:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_account'
+    get:
+      operationId: listAccountRoles
+      summary: List everything that an account has a part in
+      tags:
+      - Groups and accounts
+      x-panama-stage: 3
+      x-panama-role: channel manager
+      description: This is what would suffer if the account were disabled. It goes beyond the group.
+      responses:
+        '200':
+          description: Roles
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/HeldRole'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /v1/{group}/-/accounts/{account}/credentials:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -4483,6 +4510,22 @@ components:
           format: date-time
         granted_by:
           type: string
+    HeldRole:
+      type: object
+      required:
+      - role
+      - 'on'
+      properties:
+        role:
+          type: string
+          enum:
+          - channel_manager
+          - publisher
+          - subscriber
+          - viewer
+        'on':
+          type: string
+          description: Group, channel or subscription
     Me:
       type: object
       required:
@@ -4516,21 +4559,7 @@ components:
         roles:
           type: array
           items:
-            type: object
-            required:
-            - role
-            - 'on'
-            properties:
-              role:
-                type: string
-                enum:
-                - channel_manager
-                - publisher
-                - subscriber
-                - viewer
-              'on':
-                type: string
-                description: Group, channel or subscription
+            $ref: '#/components/schemas/HeldRole'
     Note:
       type: object
       required:

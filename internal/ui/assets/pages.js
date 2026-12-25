@@ -1,7 +1,9 @@
 // The pages. Each is a function that gets what it needs, and returns a title and
 // content.
-import { h, get, all, call, form, field, time, date, shortTime, ago, span, count, size, say } from "./lib.js";
+import { h, get, all, call, form, field, time, date, shortTime, ago, span, count, size, say, copy, facts, tabled } from "./lib.js";
 import { can, who, go, passwordForm, signOut } from "./app.js";
+import { change, create, accountsOf, groupFields, channelFields, stageFields, publisherFields, subscriptionFields } from "./records.js";
+import { credentials, parts } from "./manage.js";
 
 const seg = encodeURIComponent;
 const channelPath = (g, c) => `/v1/${seg(g)}/${seg(c)}`;
@@ -20,7 +22,8 @@ function ask(x) {
 
 const concern = {
   clock_jumped: (x) => ["lost", [h("span", { class: "subject" }, "The server's clock jumped"), `, ${ago(x.since)}.`,
-    " Files are not deleted on account of it until an administrator accepts the clock, or 72 hours have passed. If the clock is right, accept it with ", h("code", {}, "POST /v1/-/clock/accept"), "."]],
+    " Files are not deleted on account of it until an administrator accepts the clock, or 72 hours have passed.",
+    who().administrator && [" ", h("a", { href: "#/-/settings" }, "Check the clock"), "."]]],
   files_damaged: (x) => ["lost", [h("span", { class: "subject" }, `${count(x.files, "stored file is", "stored files are")} damaged or missing.`),
     " Suspect the disk. The server's log says which they are. Uploading them again repairs them."]],
   missing_data: (x) => ["lost", [subject(x), " has lost files that it never collected, most recently ", ago(x.since), ".",
@@ -70,27 +73,26 @@ const stages = {
 export async function channels() {
   const groups = await all("/v1/-/groups");
   const lists = await Promise.all(groups.map((g) => all(`/v1/${seg(g.name)}/-/channels`)));
-  const some = groups.map((g, i) => [g, lists[i]]).filter(([, cs]) => cs.length > 0);
   return {
     title: "Channels",
     content: [
       h("h1", {}, "Channels"),
-      some.length === 0 && h("p", {}, "There are none yet. An administrator can create some with ", h("code", {}, "panama apply"), "."),
-      some.map(([g, cs]) => [
-        h("h2", {}, g.title ? `${g.title} (${g.name})` : g.name),
-        h("div", { class: "scroll" }, h("table", {},
-          h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Channel"), h("th", { scope: "col" }, "What it is for"), h("th", { scope: "col" }, "Team"), h("th", { scope: "col", class: "number" }, "Subscriptions"))),
-          h("tbody", {}, cs.map((c) => h("tr", {},
-            h("td", { class: "name" }, h("a", { href: `#/${g.name}/${c.name}` }, c.name), c.stage !== "active" && h("div", { class: "late-text" }, c.stage)),
-            h("td", {}, c.purpose), h("td", {}, c.team),
-            h("td", { class: "number" }, c.readers === 0 ? h("span", { class: "late-text" }, "none") : c.readers)))))),
+      groups.map((g, i) => [
+        h("h2", {}, h("a", { href: `#/${g.name}/-` }, g.title ? `${g.title} (${g.name})` : g.name)),
+        channelTable(g.name, lists[i]),
       ]),
+      who().administrator && [h("h2", {}, "Another group"), h("p", {}, "A group is an organisation, or a part of one. It has channels and accounts of its own."),
+        create("Add a group", "/v1/-/groups", groupFields(true), "Create group", (g) => `#/${g.name}/-`)],
     ],
   };
 }
 
-function facts(rows) {
-  return h("dl", { class: "facts" }, rows.filter(Boolean).filter(([, v]) => v || v === 0).map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
+export function channelTable(group, items) {
+  if (items.length === 0) return h("p", {}, "It has no channels yet.");
+  return tabled(["Channel", "What it is for", "Team", "#Subscriptions"], items.map((c) => h("tr", {},
+    h("td", { class: "name" }, h("a", { href: `#/${group}/${c.name}` }, c.name), c.stage !== "active" && h("div", { class: "late-text" }, c.stage)),
+    h("td", {}, c.purpose), h("td", {}, c.team),
+    h("td", { class: "number" }, c.readers === 0 ? h("span", { class: "late-text" }, "none") : c.readers))));
 }
 
 const contact = (x) => list(x.team, x.contact);
@@ -118,40 +120,45 @@ export function health(x) {
 }
 
 export async function channel(g, c) {
-  const path = channelPath(g, c);
-  const [impact, notes, messages] = await Promise.all([get(`${path}/impact`), get(`${path}/notes?limit=20`), get(`${path}/messages?limit=10`)]);
-  const ch = impact.channel, name = `${g}/${c}`;
+  const path = channelPath(g, c), manage = can.manage(g);
+  const [impact, record, notes, messages, known] = await Promise.all([get(`${path}/impact`), call("GET", path), get(`${path}/notes?limit=20`), get(`${path}/messages?limit=10`), manage && accountsOf(g)]);
+  const ch = record.body, name = `${g}/${c}`, open = ch.access === "open", over = ch.stage === "closed" || ch.stage === "archived";
+  const readers = impact.subscriptions.length;
+  const subscriptionPage = (s) => `#/${name}/subscriptions/${s.name}`, publisherPage = (p) => `#/${name}/publishers/${p.name}`;
   return {
     title: name,
     content: [
-      h("p", { class: "trail" }, h("a", { href: "#/-/channels" }, "Channels")),
+      h("p", { class: "trail" }, "Channel in ", h("a", { href: `#/${g}/-` }, g)),
       h("h1", {}, name), ch.title && h("p", {}, ch.title),
       ch.stage !== "active" && h("p", {}, h("span", { class: "late-text" }, `This channel is ${ch.stage}. `), stages[ch.stage], " ", ch.notice),
       facts([["What it is for", ch.purpose], ["What is in the files", ch.content], ["Team", contact(ch)], ["Keeping files", retention(ch.retention)],
         ["Names", naming(ch.naming)], ["Largest file", ch.max_file_bytes && size(ch.max_file_bytes)],
-        ["Who may subscribe", ch.access === "open" && "Any account can subscribe itself."], ["Created", [time(ch.created), ` by ${ch.created_by}`]]]),
+        ["Who can subscribe", open && "Anybody who has an account here."], ["Created", [time(ch.created), ` by ${ch.created_by}`]]]),
+      manage && [
+        change("Change this channel", path, record, channelFields(), "Save changes", "The channel was changed. How it was before is in the notes."),
+        change("Close it down, or open it again", path, record, stageFields, "Change stage", "The stage was changed.",
+          { warning: readers === 0 ? "Nobody subscribes to it." : `${count(readers, "subscription depends", "subscriptions depend")} on it. Below is whom to ask first.` }),
+      ],
 
       h("h2", {}, "Who publishes to it"),
-      impact.publishers.length === 0 ? h("p", {}, "Nobody can. It has no publishers.") : h("div", { class: "scroll" }, h("table", {},
-        h("thead", {}, h("tr", {}, ["Publisher", "What it sends", "Team", "Last published"].map((t) => h("th", { scope: "col" }, t)))),
-        h("tbody", {}, impact.publishers.map((p) => h("tr", {},
-          h("td", { class: "name" }, h("a", { href: `#/${name}/publishers/${p.name}` }, p.name)), h("td", {}, p.purpose), h("td", {}, contact(p)),
-          h("td", {}, time(p.last_published), p.overdue && h("div", { class: "late-text" }, "Overdue"))))))),
+      impact.publishers.length === 0 ? h("p", {}, "Nobody can. It has no publishers.") : tabled(["Publisher", "What it sends", "Team", "Last published"], impact.publishers.map((p) => h("tr", {},
+        h("td", { class: "name" }, h("a", { href: publisherPage(p) }, p.name)), h("td", {}, p.purpose), h("td", {}, contact(p)),
+        h("td", {}, time(p.last_published), p.overdue && h("div", { class: "late-text" }, "Overdue"))))),
+      manage && !over && create("Add a publisher", `${path}/publishers`, publisherFields(true, g, known), "Create publisher", publisherPage),
 
       h("h2", {}, "Who would miss it"),
-      impact.subscriptions.length === 0 ? h("p", {}, "Nobody. It has no subscriptions.") : h("div", { class: "scroll" }, h("table", {},
-        h("thead", {}, h("tr", {}, ["Subscription", "What it is for", "Team", "Collecting", "Last collected"].map((t) => h("th", { scope: "col" }, t)), h("th", { scope: "col", class: "number" }, "Waiting"))),
-        h("tbody", {}, impact.subscriptions.map((s) => h("tr", {},
-          h("td", { class: "name" }, h("a", { href: `#/${name}/subscriptions/${s.name}` }, s.name)),
-          h("td", {}, s.purpose, s.depends && h("div", { class: "soft" }, `Depends on it: ${s.depends}`)), h("td", {}, contact(s)),
-          h("td", {}, health(s), s.silenced_until && h("div", { class: "soft" }, "silenced")), h("td", {}, time(s.last_acknowledged)),
-          h("td", { class: "number" }, s.pending_messages.toLocaleString("en-AU"))))))),
+      readers === 0 ? h("p", {}, "Nobody. It has no subscriptions.") : tabled(["Subscription", "What it is for", "Team", "Collecting", "Last collected", "#Waiting"], impact.subscriptions.map((s) => h("tr", {},
+        h("td", { class: "name" }, h("a", { href: subscriptionPage(s) }, s.name)),
+        h("td", {}, s.purpose, s.depends && h("div", { class: "soft" }, `Depends on it: ${s.depends}`)), h("td", {}, contact(s)),
+        h("td", {}, health(s), s.silenced_until && h("div", { class: "soft" }, "silenced")), h("td", {}, time(s.last_acknowledged)),
+        h("td", { class: "number" }, s.pending_messages.toLocaleString("en-AU"))))),
+      !over && manage && create("Add a subscription", `${path}/subscriptions`, subscriptionFields(true, g, known), "Create subscription", subscriptionPage),
+      !over && !manage && open && create("Subscribe to this channel", `${path}/subscriptions`, subscriptionFields(true, g, null, true), "Subscribe", subscriptionPage, { accounts: [who().account] }),
 
       h("h2", {}, "Latest files"),
-      messages.items.length === 0 ? h("p", {}, "Nothing has been published yet.") : h("div", { class: "scroll" }, h("table", {},
-        h("thead", {}, h("tr", {}, ["File", "Published", "By", "Where it is up to"].map((t) => h("th", { scope: "col" }, t)))),
-        h("tbody", {}, messages.items.map((m) => h("tr", {}, h("td", { class: "name" }, m.name, m.description && h("div", { class: "soft" }, m.description)),
-          h("td", {}, time(m.published)), h("td", {}, m.publisher), h("td", {}, progress(m))))))),
+      messages.items.length === 0 ? h("p", {}, "Nothing has been published yet.") : tabled(["File", "Published", "By", "Where it is up to"], messages.items.map((m) => h("tr", {},
+        h("td", { class: "name" }, m.name, m.description && h("div", { class: "soft" }, m.description)),
+        h("td", {}, time(m.published)), h("td", {}, m.publisher), h("td", {}, progress(m))))),
       notesOf(path, notes),
     ],
   };
@@ -218,10 +225,10 @@ function course(stops) {
 
 export async function subscription(g, c, s) {
   const path = `${channelPath(g, c)}/subscriptions/${seg(s)}`, name = `${g}/${c}`;
-  const [notes, record] = await Promise.all([get(`${path}/notes?limit=20`), call("GET", path)]);
+  const manage = can.manage(g), mine = manage || can.subscribe(`${name}/${s}`);
+  const [notes, record, known] = await Promise.all([get(`${path}/notes?limit=20`), call("GET", path), manage && accountsOf(g)]);
   const x = record.body, ended = Boolean(x.ended);
   const f = ended ? {} : await get(`${path}/follow-up`); // nothing follows once it has ended
-  const manage = can.manage(g), mine = manage || can.subscribe(`${name}/${s}`);
   const waiting = x.pending_messages > 0;
   const troubled = x.health !== "current";
   const how = f.usual_interval_hours;
@@ -250,6 +257,7 @@ export async function subscription(g, c, s) {
         ["Usually collects", how && `every ${span(how * 3600000)}`],
         x.queue && ["Queue", `Its subscribers share the work. ${count(x.claimed_messages, "file is", "files are")} being worked on.`],
         ["Accounts", x.accounts.join(", ")], ["Next review", x.review_by && date(x.review_by)], ["Created", [time(x.created), ` by ${x.created_by}`]]]),
+      manage && !ended && change("Change this subscription", path, record, subscriptionFields(false, g, known), "Save changes", "The subscription was changed. How it was before is in the notes."),
 
       !ended && [h("h2", {}, "Ask about it"),
         h("p", {}, troubled ? "This has what they need to know. Copy it, and send it however you usually reach them." : "It seems to be working. This is for when you want to ask anyway."),
@@ -302,23 +310,11 @@ function localDate(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-// copy works without HTTPS too, where browsers have no clipboard to offer.
-async function copy(text, element) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    const range = document.createRange(), selection = getSelection();
-    range.selectNodeContents(element);
-    selection.removeAllRanges();
-    selection.addRange(range);
-    if (!document.execCommand("copy")) return say("Press Ctrl and C to copy what is selected.");
-  }
-  say("Copied.");
-}
-
 export async function publisher(g, c, p) {
   const path = `${channelPath(g, c)}/publishers/${seg(p)}`, name = `${g}/${c}`;
-  const [x, notes] = await Promise.all([get(path), get(`${path}/notes?limit=20`)]);
+  const manage = can.manage(g);
+  const [record, notes, known] = await Promise.all([call("GET", path), get(`${path}/notes?limit=20`), manage && accountsOf(g)]);
+  const x = record.body;
   return {
     title: `${p} on ${name}`,
     content: [
@@ -328,6 +324,17 @@ export async function publisher(g, c, p) {
         : x.expected_gap_hours ? h("span", { class: "well-text" }, "It is on time.") : "Nobody has said how often to expect files, so silence goes unnoticed."),
       facts([["What it sends", x.purpose], ["Team", contact(x)], ["Last published", [time(x.last_published), x.last_published ? ` (${ago(x.last_published)})` : ""]],
         ["Longest gap expected", x.expected_gap_hours && span(x.expected_gap_hours * 3600000)], ["Accounts", x.accounts.join(", ")], ["Created", [time(x.created), ` by ${x.created_by}`]]]),
+      manage && !x.ended && [
+        change("Change this publisher", path, record, publisherFields(false, g, known), "Save changes", "The publisher was changed. How it was before is in the notes."),
+        h("details", {}, h("summary", {}, "It will publish nothing more"),
+          form(async (v) => {
+            await call("POST", `${path}/end`, { reason: v.reason });
+            await go();
+            say("The publisher has ended.");
+          }, "End publisher", [
+            h("p", {}, "Files that it has published stay. This cannot be undone, and the name cannot be used again."),
+            field("reason", "Why, and who said so", { rows: 3 })], { grave: true })),
+      ],
       notesOf(path, notes),
     ],
   };
@@ -338,16 +345,16 @@ export async function publisher(g, c, p) {
 export async function account() {
   const me = who();
   const subs = await all("/v1/~/subscriptions");
-  const roles = me.roles.filter((r) => r.role !== "administrator").map((r) => h("li", {}, `${r.role.replaceAll("_", " ")} on ${r.on}`));
   return {
     title: me.account,
     content: [
       h("h1", {}, me.account),
-      h("p", {}, me.administrator ? "You are an administrator, so you can do anything." : roles.length === 0 ? "You have no roles. You can see every channel, and add notes." : "These are your roles:"),
-      roles.length > 0 && h("ul", {}, roles),
+      h("p", {}, me.administrator ? "You are an administrator, so you can do anything." : me.roles.length === 0 ? "You have no part in anything yet. You can see every channel, and add notes." : "You have a part in these. You can see every other channel too, and add notes."),
+      parts(me.roles),
       subs.length > 0 && [h("h2", {}, "Your subscriptions"), h("div", { class: "scroll" }, h("table", {},
         h("thead", {}, h("tr", {}, ["Subscription", "Collecting", "Last collected"].map((t) => h("th", { scope: "col" }, t)))),
         h("tbody", {}, subs.map((s) => h("tr", {}, h("td", { class: "name" }, h("a", { href: `#/${s.channel}/subscriptions/${s.name}` }, `${s.name} on ${s.channel}`)), h("td", {}, health(s)), h("td", {}, time(s.last_acknowledged)))))))],
+      await credentials("/v1/~/credentials", me.account, false),
       me.method === "session" ? [
         h("h2", {}, "Your password"),
         h("details", {}, h("summary", {}, "Change your password"), passwordForm("Current password", async () => {

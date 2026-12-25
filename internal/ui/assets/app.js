@@ -2,6 +2,7 @@
 // the API that every other program uses.
 import { h, get, call, Problem, form, field, say, sentence } from "./lib.js";
 import { attention, channels, channel, subscription, publisher, account } from "./pages.js";
+import { group, groupAccount, audit, server } from "./manage.js";
 
 const main = document.getElementById("main");
 let me = null;
@@ -12,7 +13,12 @@ let refresh;
 const routes = [
   [/^$/, attention, "attention"],
   [/^-\/channels$/, channels, "channels"],
+  [/^-\/audit$/, () => audit(), "history"],
+  [/^-\/settings$/, server, "server"],
   [/^~$/, account, "account"],
+  [/^([^/]+)\/-$/, group, "channels"],
+  [/^([^/]+)\/-\/audit$/, audit, "channels"],
+  [/^([^/]+)\/-\/accounts\/([^/]+)$/, groupAccount, "channels"],
   [/^([^/]+)\/([^/]+)$/, channel, "channels"],
   [/^([^/]+)\/([^/]+)\/subscriptions\/([^/]+)$/, subscription, "channels"],
   [/^([^/]+)\/([^/]+)\/publishers\/([^/]+)$/, publisher, "channels"],
@@ -30,13 +36,16 @@ function top(where) {
     insecure(),
     h("nav", { "aria-label": "Main" }, h("span", { class: "name" }, "Panama"),
       me && !me.password_change_required && [link("#/", "Attention", "attention"), link("#/-/channels", "Channels", "channels"),
+        ...(me.administrator ? [link("#/-/audit", "History", "history"), link("#/-/settings", "Server", "server")] : []),
         h("span", { class: "me" }), link("#/~", me.account, "account")]),
   ].filter(Boolean));
 }
 
 function show(title, ...content) {
   document.title = title === "Panama" ? title : `${title} - Panama`;
-  main.replaceChildren(...content.flat(3).filter(Boolean));
+  const inside = main.contains(document.activeElement);
+  main.replaceChildren(...content.flat(Infinity).filter(Boolean));
+  if (inside) main.focus({ preventScroll: true }); // because what had the focus is gone
 }
 
 function signIn(why) {
@@ -100,16 +109,24 @@ export const can = {
 };
 export const who = () => me;
 
+// goTo opens another page, and says something there.
+let next = "";
+export function goTo(address, text) {
+  next = text;
+  location.hash = address;
+}
+
 export async function go() {
   const now = ++turn;
   clearTimeout(refresh);
-  if (!me) {
-    try {
-      me = await get("/v1/~");
-    } catch (err) {
-      if (err.status === 401) return signIn(err.code === "session_ended" && "You were signed out, because you were away for a while.");
-      return failed(err);
-    }
+  try {
+    const is = await get("/v1/~"); // every time, because roles come and go
+    if (now !== turn) return;
+    me = is;
+  } catch (err) {
+    if (now !== turn) return;
+    if (err.status === 401) return signIn((me || err.code === "session_ended") && "You were signed out, because you were away for a while.");
+    return failed(err);
   }
   if (me.password_change_required) return choosePassword();
   const path = location.hash.replace(/^#\/?/, "");
@@ -151,8 +168,11 @@ document.querySelector(".skip").addEventListener("click", (event) => {
   main.focus();
 });
 window.addEventListener("hashchange", async () => {
+  const text = next;
+  next = "";
   say(""); // that was about another page
   await go();
+  if (text) say(text);
   window.scrollTo(0, 0);
   main.focus({ preventScroll: true }); // so that a screen reader starts there
 });

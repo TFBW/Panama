@@ -76,6 +76,8 @@ Metrics for Prometheus are at `http://127.0.0.1:8482/metrics`, and
     ./panama password --data /tmp/panama it/me      # a temporary password
 
 Then open http://127.0.0.1:8481/ and sign in as `it/me`. The first page says what needs attention.
+Channels, accounts and everything else that has a record can be created and changed there too.
+Sending and collecting files there is still to come.
 
 ### Who did what
 

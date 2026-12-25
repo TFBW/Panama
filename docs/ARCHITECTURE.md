@@ -109,7 +109,7 @@ S3-compatible storage differs in ways the interface must allow for:
 - It is built into the binary by default. It can be disabled, or replaced by another set of files.
 - It is plain JavaScript modules, with no framework, build step or anything downloaded. What runs is what is in `internal/ui/assets`, and can be read there.
 - Text from records only ever goes into a page as text. A strict content security policy is a second line of defence.
-- `test/browser.py` tests it with a real server and a real browser.
+- `test/browser.py` tests it with a real server and Chrome. `test/webdriver.py` is a shorter test for whichever browser is installed: Firefox, WebKit or Safari.
 - The API is described in an OpenAPI document, `api/openapi.yaml`, **written before the code** and checked against the code: every reply that a test receives must agree with it.
 - `panama apply` uses the same API. Two different clients from the start keep the API honest.
 
@@ -118,7 +118,7 @@ Consequences for the API:
 - **Judgements are made by the server.** Health, impact and the follow-up draft come from the API, so every UI gives the same answer.
 - **Simultaneous edits are detected.** An update based on an out-of-date copy is refused, not silently applied over someone else's.
 - **Errors name the field at fault,** so a form can show them in place.
-- **Lists can be filtered and paged.**
+- **Lists come in pages.**
 
 Two exceptions are unavoidable:
 

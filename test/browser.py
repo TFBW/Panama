@@ -6,98 +6,15 @@ Chromium. CHROME says where that is, if Playwright has none of its own.
 
     python3 test/browser.py
 """
-import contextlib
-import json
 import os
-import pathlib
 import re
-import socket
 import subprocess
 import tempfile
 import time
-import urllib.request
 
 from playwright.sync_api import expect, sync_playwright
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-NASTY = "<img src=x onerror=alert(1)><script>alert(2)</script>"
-CONTENTS = """
-groups:
-  isp:
-    title: ISP Operations
-    accounts:
-      site: {kind: system}
-      bob: {kind: person}
-      carol: {kind: person}
-    channels:
-      logs:
-        title: "%(nasty)s"
-        purpose: "Daily logs %(nasty)s"
-        team: ISP Operations
-        retention: {min_days: 30, alert_after_days: 0.00001}
-        publishers:
-          sites: {purpose: Logs, team: ISP Operations, accounts: [isp/site], expected_gap_hours: 1000}
-          silent: {purpose: Logs, team: Facilities, accounts: [isp/site], expected_gap_hours: 0.0001}
-        subscriptions:
-          billing: {purpose: Invoices, team: Billing, contact: "Dana %(nasty)s", depends: The invoice run, accounts: [isp/carol]}
-          capacity: {purpose: Forecasts, team: Planning, accounts: [isp/carol], review_by: 2026-01-01}
-      quiet: {purpose: Nothing much, team: ISP Operations, stage: deprecated, notice: Use isp/logs}
-""" % {"nasty": NASTY}
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-class Server:
-    def __init__(self, folder):
-        self.folder = pathlib.Path(folder)
-        self.transfer, self.management = free_port(), free_port()
-        self.url = f"http://127.0.0.1:{self.management}/"
-        subprocess.run(["go", "build", "-o", self.folder / "panama", "./cmd/panama"], cwd=ROOT, check=True)
-        self.run("init", "--data", "data", "--admin", "it/alice", "--output", "alice.curlrc")
-        (self.folder / "data/panama.yaml").write_text(
-            f'transfer: {{listen: "127.0.0.1:{self.transfer}"}}\nmanagement: {{listen: "127.0.0.1:{self.management}"}}\nmetrics: {{listen: ""}}\nfree_space_floor_percent: 0\n')
-        self.log = open(self.folder / "log", "w")
-        self.process = subprocess.Popen([self.folder / "panama", "serve", "--data", "data"], cwd=folder, stderr=self.log, stdout=self.log)
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        for _ in range(100):
-            with contextlib.suppress(OSError):
-                self.opener.open(self.url)
-                break
-            time.sleep(0.1)
-        (self.folder / "contents.yaml").write_text(CONTENTS)
-        self.manage("apply", "contents.yaml")
-        self.manage("secret", "isp/site", "--output", "site.curlrc")
-
-    def run(self, *args):
-        return subprocess.run([self.folder / "panama", *args], cwd=self.folder, check=True, capture_output=True, text=True).stdout
-
-    def manage(self, command, *args):
-        env = ["--server", self.url.rstrip("/"), "--as", "alice.curlrc"]
-        return self.run(command, *env, *args)
-
-    def send(self, name):
-        (self.folder / name).write_text(name)
-        env = dict(os.environ, PANAMA_URL=f"http://127.0.0.1:{self.transfer}", PANAMA_CURL=str(self.folder / "site.curlrc"), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
-        subprocess.run([ROOT / "client/panama.sh", "send", name, "isp/logs:sites"], cwd=self.folder, env=env, check=True, capture_output=True)
-
-    def api(self, path):
-        user = re.search(r'user = "(.*)"', (self.folder / "alice.curlrc").read_text())[1]
-        import base64
-        r = urllib.request.Request(self.url + path, headers={"Authorization": "Basic " + base64.b64encode(user.encode()).decode()})
-        return json.load(self.opener.open(r))
-
-    def stop(self):
-        self.process.terminate()
-        assert self.process.wait(20) == 0, "the server did not stop cleanly"
-        self.log.close()
-
-
-def ok(what):
-    print("ok:", what, flush=True)
+from uiserver import NASTY, Server, ok
 
 
 def new_page(browser, problems, **options):
@@ -134,6 +51,277 @@ def answer(page, title, button, **fields):
     for label, value in fields.items():
         box.get_by_label(label.replace("_", " ")).fill(value)
     box.get_by_role("button", name=button).click()
+
+
+def expand(page, title):
+    """Opens something that can be opened, and returns it."""
+    box = page.locator("details", has=page.locator("summary", has_text=re.compile(f"^{re.escape(title)}$"))).last
+    if box.get_attribute("open") is None:
+        box.locator("summary").first.click()
+    return box
+
+
+def fill(box, **fields):
+    for label, value in fields.items():
+        label = label.replace("_", " ")
+        input = box.get_by_label(label, exact=True)
+        if input.count() == 0:
+            input = box.get_by_label(re.compile(f"^{label}"))
+        if input.evaluate("e => e.tagName") == "SELECT":
+            input.select_option(value)
+        else:
+            input.fill(value)
+
+
+def managing(server, browser, page, problems):
+    said = page.locator("#said")
+    base = server.url + "#"
+
+    # Everything that one flow needs, from nothing, and then a file through it.
+    page.goto(base + "/-/channels")
+    box = expand(page, "Add a group")
+    box.get_by_role("button", name="Create group").click()
+    expect(box.get_by_label("Name", exact=True)).to_have_attribute("aria-invalid", "true")
+    fill(box, Name="lab", Title="The laboratory")
+    box.get_by_role("button", name="Create group").click()
+    expect(said).to_have_text("lab was created.")
+    heading(page, "lab")
+    for name, kind in ("scope", "system"), ("reader", "system"), ("eve", "person"):
+        box = expand(page, "Add an account")
+        fill(box, Name=name, What_it_is=kind)
+        box.get_by_role("button", name="Create account").click()
+        heading(page, f"lab/{name}")
+        expect(page.get_by_text("Nothing. No channel would notice if it went away.")).to_be_visible()
+        page.get_by_role("link", name="lab", exact=True).click()
+        heading(page, "lab")
+
+    box = expand(page, "Add a channel")
+    fill(box, Name="images", Team="Microscopy")
+    fill(expand(page, "How long files are kept"), Keep_every_file="soon")
+    expand(page, "How long files are kept").locator("summary").click()  # out of sight
+    create = box.get_by_role("button", name="Create channel")
+    create.click()
+    expect(box.get_by_text("This must be a number, without any units.")).to_be_visible()
+    fill(box, Keep_every_file="20", Delete_files_after="10")
+    create.click()
+    expect(box.get_by_text("This is required.")).to_be_visible()
+    fill(box, What_it_is_for="Pictures of samples")
+    create.click()
+    expect(box.get_by_text("at least \u201cKeep every file for at least, in days\u201d, which is 20")).to_be_visible()
+    fill(box, Delete_files_after="")
+    fill(expand(page, "What files can be called, and how large they can be"), Names_must_match=r"[a-z]+\.png", Largest_file="0.5")
+    create.click()
+    heading(page, "lab/images")
+    made = server.api("v1/lab/images")
+    assert made["retention"] == {"min_days": 20, "max_days": None, "alert_after_days": None}, made
+    assert made["max_file_bytes"] == 500_000 and made["naming"]["pattern"] == r"[a-z]+\.png" and made["access"] == "managed", made
+
+    box = expand(page, "Add a publisher")
+    fill(box, Name="microscope", What_it_sends="Pictures", Team="Microscopy", Longest_time="1.5")
+    box.get_by_label("Accounts of lab").select_option("lab/scope")
+    box.get_by_role("button", name="Add to the list").click()
+    box.get_by_role("button", name="Add to the list").click()
+    expect(box.get_by_label("Accounts that can publish")).to_have_value("lab/scope")
+    box.get_by_role("button", name="Create publisher").click()
+    heading(page, "microscope")
+    page.get_by_role("link", name="lab/images").click()
+    box = expand(page, "Add a subscription")
+    fill(box, Name="analysis", What_it_is_for="Counting cells", Team="Biology", Accounts_that_can_collect="lab/reader, lab/nobody")
+    box.get_by_role("button", name="Create subscription").click()
+    expect(box.get_by_text(re.compile("lab/nobody"))).to_be_visible()
+    fill(box, Accounts_that_can_collect="lab/reader")
+    box.get_by_role("button", name="Create subscription").click()
+    heading(page, "analysis")
+    assert server.api("v1/lab/images/subscriptions/analysis")["review_by"], "a new subscription should have a review date"
+
+    secrets = []
+    for name in "scope", "reader":
+        page.goto(base + f"/lab/-/accounts/{name}")
+        heading(page, f"lab/{name}")
+        box = expand(page, "Make a secret")
+        fill(box, Title="The test")
+        box.get_by_role("button", name="Make secret").click()
+        shown = page.locator(".once .code")
+        secrets.append(shown.inner_text())
+        with page.expect_download() as download:
+            page.get_by_role("button", name="Save as a file for curl").click()
+        assert download.value.suggested_filename == f"lab-{name}.curlrc"
+        download.value.save_as(server.folder / f"{name}.curlrc")
+        page.get_by_role("button", name="I have it").click()
+        expect(shown).to_have_count(0)
+        assert secrets[-1] not in page.content(), "a secret stays on the page"
+        expect(page.locator("tr", has_text="The test")).to_have_count(1)
+    server.client("scope", "send", "cells.png", "lab/images:microscope")
+    page.goto(base + "/lab/images")
+    expect(page.locator("tr", has_text="cells.png")).to_contain_text("Collected by 0 of 1")
+    assert "cells.png" in server.client("reader", "list", "lab/images/analysis")
+    page.goto(base + "/lab/-/accounts/reader")
+    expect(page.locator("main li")).to_have_text("Collects from lab/images as analysis")
+    ok("setting up a flow from nothing, and sending a file through it")
+
+    # Changing records: only what was changed, and nothing by accident.
+    page.goto(base + "/lab/images")
+    box = expand(page, "Change this channel")
+    save = box.get_by_role("button", name="Save changes")
+    save.click()
+    expect(box.get_by_role("alert").last).to_have_text("Nothing here has changed.")
+    expand(page, "What files can be called, and how large they can be")
+    fill(box, What_is_in_the_files=f"PNG\n{NASTY}", Largest_file="")
+    save.click()
+    expect(said).to_contain_text("The channel was changed.")
+    expect(page.locator("main")).to_be_focused()  # as the button that was is gone
+    note = page.locator(".notes li").first
+    expect(note).to_contain_text("Changed by it/alice: content was empty; largest file in bytes was \"500000\".")
+    box = expand(page, "Close it down, or open it again")
+    expect(box).to_contain_text("1 subscription depends on it.")
+    fill(box, Stage="closed", What_to_tell="Use lab/new")
+    box.get_by_role("button", name="Change stage").click()
+    expect(page.get_by_text("This channel is closed.")).to_be_visible()
+    expect(page.get_by_text("Add a publisher")).to_have_count(0)
+    page.goto(base + "/lab/images/subscriptions/analysis")
+    box = expand(page, "Change this subscription")
+    review = box.get_by_label("Ask whether it is still needed on")
+    before = review.input_value()
+    review.focus()
+    page.keyboard.press("Backspace")  # now it is half a date
+    box.get_by_role("button", name="Save changes").click()
+    expect(box.get_by_text("This is not complete.")).to_be_visible()
+    assert server.api("v1/lab/images/subscriptions/analysis")["review_by"] == before
+    review.fill("")
+    box.get_by_role("button", name="Save changes").click()
+    expect(said).to_contain_text("The subscription was changed.")
+    assert server.api("v1/lab/images/subscriptions/analysis")["review_by"] is None
+    page.goto(base + "/lab/images/publishers/microscope")
+    fill(expand(page, "Change this publisher"), Longest_time="")
+    page.get_by_role("button", name="Save changes").click()
+    expect(said).to_contain_text("The publisher was changed.")
+    fill(expand(page, "It will publish nothing more"), Why="Broken for good")
+    page.get_by_role("button", name="End publisher").click()
+    expect(page.get_by_text("It ended")).to_be_visible()
+    expect(page.get_by_text("Change this publisher")).to_have_count(0)
+    ok("changing records, and only what was meant")
+
+    # People: passwords, roles, and accounts that must stop.
+    page.goto(base + "/lab/-/accounts/eve")
+    box = expand(page, "Give a temporary password")
+    box.get_by_role("button", name="Make a temporary password").click()
+    temporary = page.locator(".once .code").inner_text()
+    secrets.append(temporary)
+    eve = new_page(browser, problems)
+    eve.goto(server.url)
+    sign_in(eve, "lab/eve", temporary)
+    choose(eve, temporary, "eve chose this one")
+    expect(eve.get_by_role("heading", level=1)).to_contain_text("attention")
+    expect(eve.get_by_role("link", name="History")).to_have_count(0)
+    eve.goto(base + "/lab/-")
+    heading(eve, "lab")
+    expect(eve.get_by_text("Add a channel", exact=True)).to_have_count(0)
+    expect(eve.get_by_text("Only a channel manager of this group")).to_be_visible()
+
+    page.get_by_role("link", name="lab", exact=True).click()
+    fill(expand(page, "Let somebody manage them"), Account="lab/eva")
+    page.get_by_role("button", name="Make channel manager").click()
+    expect(page.locator("[aria-invalid]")).to_have_count(1)
+    fill(page.locator("details", has_text="Let somebody manage them"), Account="lab/eve")
+    page.get_by_role("button", name="Make channel manager").click()
+    expect(said).to_have_text("lab/eve now manages channels here.")
+    eve.get_by_role("link", name="Channels").click()
+    eve.goto(base + "/lab/-")
+    box = expand(eve, "Add a channel")
+    fill(box, Name="new", What_it_is_for="More pictures", Team="Microscopy", Who_can_subscribe="open")
+    box.get_by_role("button", name="Create channel").click()
+    heading(eve, "lab/new")
+    eve.goto(base + "/lab/-")
+    expect(eve.get_by_text("Add an account", exact=True)).to_have_count(0)
+    eve.get_by_role("link", name="scope").click()
+    heading(eve, "lab/scope")
+    expect(eve.get_by_text("Secrets and certificates")).to_have_count(0)
+    eve.goto(base + "/lab/-/audit")
+    expect(eve.locator(".notes li").first).to_contain_text("lab/eve created channel lab/new.")
+    expect(eve.locator(".notes li", has_text="ended publisher lab/images:microscope")).to_contain_text("Broken for good")
+    eve.goto(base + "/-/audit")
+    heading(eve, "This page could not be shown")
+
+    box = expand(page, "Add an account")
+    fill(box, Name="once")
+    sent = []
+    page.on("request", lambda r: sent.append(r.url) if r.method == "POST" else None)
+    box.get_by_role("button", name="Create account").dblclick()
+    heading(page, "lab/once")
+    assert len(sent) == 1, f"pressing twice sent it {len(sent)} times"
+    page.go_back()
+    heading(page, "lab")
+    page.get_by_role("button", name="Take this away").click()
+    expect(page.get_by_role("button", name="Leave it")).to_be_focused()
+    page.get_by_role("button", name="Leave it").click()
+    page.get_by_role("button", name="Take this away").click()
+    page.get_by_role("button", name="Take it away").click()
+    expect(said).to_have_text("lab/eve no longer manages channels here.")
+    eve.goto(base + "/lab/new")
+    heading(eve, "lab/new")
+    expect(eve.get_by_text("Change this channel")).to_have_count(0)
+    box = expand(eve, "Subscribe to this channel")
+    fill(box, Name="eve", What_it_is_for="Looking", Team="Me")
+    box.get_by_role("button", name="Subscribe").click()
+    heading(eve, "eve")
+    assert server.api("v1/lab/new/subscriptions/eve")["accounts"] == ["lab/eve"]
+    eve.get_by_role("link", name="lab/eve").click()
+    fill(expand(eve, "Make a secret"), Title="My laptop")
+    eve.get_by_role("button", name="Make secret").click()
+    secrets.append(eve.locator(".once .code").inner_text())
+    eve.get_by_role("button", name="I have it").click()
+    eve.get_by_role("button", name="Revoke").click()
+    eve.get_by_role("button", name="Revoke it").click()
+    expect(eve.get_by_text("You have none.")).to_be_visible()
+
+    page.goto(base + "/lab/-/accounts/eve")
+    expand(page, "Make it an administrator").get_by_role("button").click()
+    page.get_by_role("button", name="Make it an administrator").click()
+    expect(said).to_have_text("lab/eve is an administrator.")
+    page.goto(base + "/-/settings")
+    expect(page.locator("main li")).to_have_text(["it/alice", "lab/eve"])
+    expect(page.locator("dl")).to_contain_text(f"127.0.0.1:{server.management}")
+    page.get_by_role("link", name="lab/eve").click()
+    expand(page, "Take away that it is an administrator").get_by_role("button").click()
+    page.get_by_role("button", name="Take it away").click()
+    expect(said).to_have_text("lab/eve is no longer an administrator.")
+    box = expand(page, "Disable this account")
+    expect(box).to_contain_text("It has a part in 1 thing")
+    box.get_by_role("button", name="Disable it").click()
+    box.get_by_role("button", name="Disable it").click()
+    expect(page.get_by_text("so it can do nothing")).to_be_visible()
+    eve.get_by_role("link", name="Channels").click()
+    heading(eve, "Sign in to Panama")
+    eve.context.close()
+    page.goto(base + "/it/-/accounts/alice")
+    box = expand(page, "Disable this account")
+    expect(box).to_contain_text("This is you.")
+    box.get_by_role("button", name="Disable it").click()
+    box.get_by_role("button", name="Disable it").click()
+    expect(box.get_by_role("alert")).to_contain_text("last administrator")
+    ok("passwords, roles, and accounts that must stop")
+
+    # A certificate, and the history of all this.
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "c.key", "-out", "c.pem", "-days", "10", "-subj", "/CN=scope"], cwd=server.folder, check=True, capture_output=True)
+    page.goto(base + "/lab/-/accounts/scope")
+    box = expand(page, "Register a certificate")
+    fill(box, Title="Its own", The_certificate_itself="nonsense")
+    box.get_by_role("button", name="Register certificate").click()
+    expect(page.locator("[aria-invalid]")).to_have_count(1)
+    fill(box, The_certificate_itself=(server.folder / "c.pem").read_text())
+    box.get_by_role("button", name="Register certificate").click()
+    expect(page.locator("tr", has_text="Its own")).to_contain_text("Expires")
+    page.get_by_role("link", name="History").click()
+    heading(page, "History")
+    expect(page.locator(".notes li").first).to_contain_text("it/alice gave lab/scope a certificate.")
+    page.get_by_role("button", name="Show older").click()
+    expect(page.locator(".notes li").last).to_contain_text("created group it")
+    text = page.locator("main").inner_text()
+    assert "undefined" not in text and "[object" not in text, text
+    for secret in secrets:
+        assert secret not in text, "a secret is in the history"
+    server.secrets += secrets
+    ok("certificates and the history")
 
 
 def test(server, browser):
@@ -188,7 +376,7 @@ def test(server, browser):
     expect(page.locator("tr", has_text="billing")).to_contain_text("Late")
     answer(page, "Add a note", "Add note", Note=f"First\nsecond {NASTY}")
     expect(said).to_have_text("The note was added.")
-    expect(page.locator(".notes li").first).to_contain_text(f"it/alice")
+    expect(page.locator(".notes li").first).to_contain_text("it/alice")
     page.get_by_role("link", name="silent").click()
     heading(page, "silent")
     expect(page.get_by_text("Nothing has arrived for longer than expected.")).to_be_visible()
@@ -261,12 +449,14 @@ def test(server, browser):
         theirs.context.close()
     ok("those with other roles")
 
+    managing(server, browser, page, problems)
+
     # Changing a password, and what becomes of other sessions.
     elsewhere = new_page(browser, problems)
     elsewhere.goto(server.url)
     sign_in(elsewhere, "it/alice", good)
     expect(elsewhere.get_by_role("heading", level=1)).to_contain_text("attention")
-    page.get_by_role("link", name="it/alice").click()
+    page.get_by_role("navigation").get_by_role("link", name="it/alice").click()
     heading(page, "it/alice")
     page.get_by_text("Change your password").click()
     choose(page, good, "another good password")
@@ -303,7 +493,7 @@ def test(server, browser):
     page.keyboard.press("Enter")
     expect(page.locator("main")).to_be_focused()
     assert page.url.endswith("#/isp/logs"), page.url
-    for path in "#/", "#/-/channels", "#/isp/logs", "#/isp/logs/subscriptions/capacity", "#/~":
+    for path in "#/", "#/-/channels", "#/isp/logs", "#/isp/logs/subscriptions/capacity", "#/~", "#/lab/-", "#/lab/-/accounts/scope", "#/-/audit", "#/-/settings":
         page.set_viewport_size({"width": 360, "height": 740})
         page.goto(server.url + path)
         page.wait_for_function("document.querySelector('h1')")
@@ -317,7 +507,7 @@ def test(server, browser):
 
     assert not problems, problems
     log = (server.folder / "log").read_text()
-    for secret in (good, "another good password", temporary, cookies[0]["value"]):
+    for secret in (*server.secrets, good, "another good password", temporary, cookies[0]["value"]):
         assert secret not in log, "a secret was logged"
     assert "level=ERROR" not in log, log
 

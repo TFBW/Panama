@@ -102,19 +102,37 @@ textarea { min-height: 5rem; resize: vertical; }
 button { font: inherit; font-weight: 600; cursor: pointer; border-radius: 3px; padding: .5rem 1rem; border: 1px solid var(--water); background: var(--water); color: var(--on-water); margin-top: 1rem; }
 button.quiet { background: transparent; color: var(--water); }
 button.grave { background: var(--lost); border-color: var(--lost); color: var(--ground); }
-button:disabled { opacity: .55; cursor: progress; }
+button[aria-disabled] { opacity: .55; cursor: progress; }
 button + button { margin-left: .75rem; }
 
-details { border-top: 1px solid var(--line); max-width: 60rem; }
+details { border-top: 1px solid var(--line); }
+.scroll + details { border-top: 0; margin-top: -.5rem; }
 details:last-of-type { border-bottom: 1px solid var(--line); }
 summary { cursor: pointer; padding: .75rem 0; font-weight: 600; }
 summary .soft { font-weight: 400; }
 details > form, details > p { margin: 0 0 1.25rem 1.1rem; }
 
+details .more { border: 0; margin: 1rem 0 0; }
+details .more summary { padding: .25rem 0; }
+details .more .field:last-child { margin-bottom: 1.5rem; }
+.beside { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
+.beside .field { flex: 1 1 12rem; }
+.beside label { font-weight: 400; margin-top: .5rem; }
+.beside button { margin: 0; }
+.sure, .making { margin: 0 0 1.25rem; display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem .75rem; }
+.sure button, .making > button { margin: 0; }
+details > .sure, details > .making { margin-left: 1.1rem; }
+td .sure { margin: 0; }
+td .sure button { padding: .15rem .6rem; }
+.once { background: var(--panel); padding: .75rem 1.25rem 1.25rem; max-width: 60rem; margin: 1rem 0; }
+.once .code { font-size: 1.1rem; overflow-wrap: anywhere; user-select: all; }
+textarea.code { font-size: .85rem; }
+.who { font-weight: 600; }
+
 .failed { background: var(--lost-wash); border-left: 6px solid var(--lost); padding: .75rem 1rem; }
 .sign-in { max-width: 24rem; margin: 3rem auto; }
 
-#said { position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%); background: var(--ink); color: var(--ground); padding: .6rem 1.1rem; border-radius: 3px; max-width: 90vw; }
+#said { position: fixed; pointer-events: none; left: 50%; bottom: 1.5rem; transform: translateX(-50%); background: var(--ink); color: var(--ground); padding: .6rem 1.1rem; border-radius: 3px; max-width: 90vw; }
 #said:empty { display: none; }
 
 @media (max-width: 40rem) {

@@ -109,6 +109,18 @@ func TestGrantingRoles(t *testing.T) {
 	f.want("a former administrator", f.do(admin, "GET", "/v1/-/administrators", nil), 403, "")
 }
 
+func TestRolesOfAnAccount(t *testing.T) {
+	f, _ := withManager(t)
+	about := `"purpose":"P","team":"T"`
+	const roles = "/v1/isp/-/accounts/site/roles"
+	f.want("elsewhere", f.post(admin, "/v1/billing/usage/subscriptions", `{"name":"s",`+about+`,"accounts":["isp/site"]}`), 201, "")
+	f.want("a manager", f.do(manager, "GET", roles, nil), 200, `[{"role":"publisher","on":"billing/usage"},{"role":"publisher","on":"isp/logs"},{"role":"subscriber","on":"billing/usage/s"}]`)
+	f.want("itself", f.do(site, "GET", roles, nil), 403, "")
+	f.want("another group", f.do(manager, "GET", "/v1/billing/-/accounts/reader/roles", nil), 403, "")
+	f.want("nobody", f.do(admin, "GET", "/v1/isp/-/accounts/x/roles", nil), 404, "")
+	f.want("nothing", f.do(admin, "GET", "/v1/it/-/accounts/admin/roles", nil), 200, "[]")
+}
+
 type eventPage struct {
 	Items []struct {
 		ID, Type, Subject, Account string

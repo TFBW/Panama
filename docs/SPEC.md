@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 26, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 27, 2026-12-25. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -637,6 +637,9 @@ Two consequences for users:
 - **An event feed** lists everything that happens, readable from any earlier point, so other programs can send notifications or raise tickets.
 - **The browser UI** is where most administration happens in scenario B. **[Agreed]** It is at `/` on the management port. All its assets are built into the server, so it works on an air-gapped network. `management: ui:` in the settings turns it off, or replaces it with a directory of files.
 - **It opens with what needs attention,** in sentences, the most urgent first, from `GET /v1/-/attention`. Addresses in it have the layout of the API, such as `/#/isp-ops/frobnicator-logs/subscriptions/billing`, so that an alert can link to the page about it.
+- **It can create and change every kind of record,** and offers people only what they may do. Withdrawing a file comes with the rest of what it does with files, in part 3. Moving channels between servers is left to the command line. An edit sends only the fields that somebody changed, so that the record of who changed what stays true. Whatever cannot be undone asks first, and says who or what it affects.
+- **Secrets and temporary passwords are shown once.** A secret can be saved as a file for `curl`.
+- **An account's page shows everything it has a part in,** in any group, because that is what would suffer if it were disabled.
 - In part 3, it also handles files. To upload, it must hash the file first; browsers' built-in hashing needs HTTPS and the whole file in memory, so the UI carries its own.
 - **A file:** `panama apply {file}` creates or updates groups, channels, publishers, subscriptions and accounts. It is a client of the API, so it works from anywhere that can reach the management port. It changes only the fields that the file mentions, so applying the same file twice changes nothing. Whatever is missing from the file is reported and never removed. `--dry-run` says what would happen. `examples/frobnicator.yaml` shows the format.
 
@@ -792,7 +795,7 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
    4. Naming policies, limits on size, channels that are open to subscribers, and seeing the settings. *Done.*
 3. **Browser UI,** in three parts. *After these, scenarios B and D are served.*
    1. Signing in, what needs attention, looking at channels and their record, and the follow-up page. *Done.*
-   2. Changing records: groups, accounts, channels, publishers, subscriptions, roles and credentials; and the audit log.
+   2. Changing records: groups, accounts, channels, publishers, subscriptions, roles and credentials; and the audit log. *Done.*
    3. Files: uploading, publishing and downloading.
 4. **Stated identity,** for networks that are themselves the security. *Scenario C.*
 5. **Public access:** public channels, private groups and abuse limits. *Scenario A, last because it carries the most risk.*
@@ -830,7 +833,7 @@ Which licence? The 2024 introduction said open source. This needs an answer befo
 
 ## Appendix A: what has been tested
 
-Tested on 2026-12-23 and 24 against throwaway Go servers, using curl 8.5.0, OpenSSL 3.0.13, `dash` and `bash`. **Nothing has been tested on old systems yet,** which is where it matters most. Stated identity and public channels have not been tested at all. The browser UI has been tested in Chrome only.
+Tested on 2026-12-23 and 24 against throwaway Go servers, using curl 8.5.0, OpenSSL 3.0.13, `dash` and `bash`. **Nothing has been tested on old systems yet,** which is where it matters most. Stated identity and public channels have not been tested at all. The browser UI has been tested in Chrome, and more briefly in WebKit 2.52, the engine that Safari uses, on Linux. It has not been tested in Firefox, nor in Safari itself.
 
 | Test | Result |
 |---|---|

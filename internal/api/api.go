@@ -151,6 +151,7 @@ func (s *Server) Handler(port Port, certificates Certificates) http.Handler {
 		register(s, s.channels(), on(group), "/v1/{group}/-/channels", on(channel), "/v1/{group}/{channel}")
 		register(s, s.publishers(), on(channel), "/v1/{group}/{channel}/publishers", on(channel), "/v1/{group}/{channel}/publishers/{publisher}")
 		register(s, s.subscriptions(), on(channel), "/v1/{group}/{channel}/subscriptions", on(channel), subscription)
+		on(group)("GET /v1/{group}/-/accounts/{account}/roles", s.manager(s.accountRoles))
 		s.credentials(on(group), "/v1/{group}/-/accounts/{account}/credentials", administrator, accountInPath)
 		for _, path := range []string{"/v1/{group}/{channel}", "/v1/{group}/{channel}/publishers/{publisher}", subscription} {
 			on(channel)("GET "+path+"/notes", s.listNotes)

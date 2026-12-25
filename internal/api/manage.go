@@ -883,13 +883,9 @@ func (s *Server) whoAmI(w http.ResponseWriter, r *http.Request, by caller) error
 }
 
 func (s *Server) showCaller(w http.ResponseWriter, r *http.Request, by caller, status int) error {
-	roles, err := s.Storage.Catalogue.Roles(r.Context(), by.AccountRef)
+	roles, err := s.rolesOf(r.Context(), by.AccountRef)
 	if err != nil {
 		return err
-	}
-	type role struct {
-		Role string `json:"role"`
-		On   string `json:"on"`
 	}
 	out := struct {
 		Account       string         `json:"account"`
@@ -897,11 +893,33 @@ func (s *Server) showCaller(w http.ResponseWriter, r *http.Request, by caller, s
 		Method        string         `json:"method"`
 		Administrator bool           `json:"administrator"`
 		MustChange    bool           `json:"password_change_required"`
-		Roles         []role         `json:"roles"`
-	}{by.String(), by.Kind, by.method, by.Administrator, by.mustChange, []role{}}
-	for _, r := range roles {
-		out.Roles = append(out.Roles, role(r))
-	}
+		Roles         []roleJSON     `json:"roles"`
+	}{by.String(), by.Kind, by.method, by.Administrator, by.mustChange, roles}
 	s.json(w, status, out)
+	return nil
+}
+
+type roleJSON struct {
+	Role string `json:"role"`
+	On   string `json:"on"`
+}
+
+func (s *Server) rolesOf(ctx context.Context, a model.AccountRef) ([]roleJSON, error) {
+	roles, err := s.Storage.Catalogue.Roles(ctx, a)
+	out := []roleJSON{}
+	for _, r := range roles {
+		out = append(out, roleJSON(r))
+	}
+	return out, err
+}
+
+// accountRoles shows everything that an account has a part in, which is what
+// would suffer if it were disabled.
+func (s *Server) accountRoles(w http.ResponseWriter, r *http.Request, by caller) error {
+	roles, err := s.rolesOf(r.Context(), accountInPath(r, by))
+	if err != nil {
+		return err
+	}
+	s.json(w, http.StatusOK, roles)
 	return nil
 }

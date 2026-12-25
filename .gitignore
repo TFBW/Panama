@@ -8,3 +8,4 @@
 # Private keys and what goes with them
 *.key
 /ca/
+__pycache__/
