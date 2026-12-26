@@ -166,7 +166,7 @@ func (a Account) Change(old Account, by Created) *Change {
 	d.add("team", old.Team, a.Team)
 	d.add("contact", old.Contact, a.Contact)
 	d.add("staging quota", bytes(old.StagingQuota), bytes(a.StagingQuota))
-	d.add("stated identity", strconv.FormatBool(old.StatedIdentity), strconv.FormatBool(a.StatedIdentity))
+	d.add("believed from", strings.Join(old.BelievedFrom, ", "), strings.Join(a.BelievedFrom, ", "))
 	d.add("disabled", strconv.FormatBool(old.Disabled), strconv.FormatBool(a.Disabled))
 	return d.by("account", a.Group, a.String(), by)
 }

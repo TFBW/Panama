@@ -65,7 +65,9 @@ export const accountFields = (create) => [
   create && name("Whoever or whatever this is, such as site1."),
   pick("kind", "What it is", [["system", "A system, such as a program or a machine"], ["person", "A person, who can also sign in here with a password"]]),
   title, team, contact,
-  pick("stated_identity", "How it shows who it is", [["false", "With a secret or a certificate"], ["true", "It need only say so, on networks where the server believes that"]], { hint: "Only for systems, on a network that is itself the security. Anybody there can pass for this account." }),
+  { title: "Go without a secret", fields: [
+    { name: "believed_from", make: (value) => field("believed_from", "Where it is believed without proof", { ...plain, rows: 3, value: value?.join("\n"), hint: "One place on each line, such as 10.1.2.3, 10.1.4.0/24, 10.1.2.17-10.1.2.56, 2001:db8:5::/64, or 10.1.2.3 via 10.0.0.1 for what a proxy passes on. Whatever has such an address can pass for this account. Only for systems. Leave it empty if it has a secret or a certificate." }), read: (s) => s.split("\n").map((l) => l.trim()).filter(Boolean) },
+  ] },
   number("staging_quota_bytes", "Most that it can have in staging, in MB", { unit: 1e6, hint: "Leave it empty for the server's usual limit." }),
 ];
 

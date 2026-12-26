@@ -50,8 +50,8 @@ type DumpedAccount struct {
 	Disabled     bool    `json:"disabled,omitempty"`
 	Created      Created `json:"created"`
 
-	// StatedIdentity does the work of a credential, so it goes only with those.
-	StatedIdentity bool `json:"stated_identity,omitempty"`
+	// BelievedFrom does the work of a credential, so it goes only with those.
+	BelievedFrom []string `json:"believed_from,omitempty"`
 }
 
 type DumpedCredential struct {
@@ -206,7 +206,7 @@ func (d ChannelDump) Records(as model.ChannelRef) (out Records, err error) {
 			return out, bad("has account %s twice, or without its group", a.Account)
 		}
 		accounts[a.Account] = ref
-		r := Account{AccountRef: ref, Title: a.Title, Kind: a.Kind, Team: a.Team, Contact: a.Contact, StagingQuota: a.StagingQuota, Disabled: a.Disabled, StatedIdentity: a.StatedIdentity, Created: a.Created}
+		r := Account{AccountRef: ref, Title: a.Title, Kind: a.Kind, Team: a.Team, Contact: a.Contact, StagingQuota: a.StagingQuota, Disabled: a.Disabled, BelievedFrom: a.BelievedFrom, Created: a.Created}
 		if err := r.Check(); err != nil {
 			return out, err
 		}

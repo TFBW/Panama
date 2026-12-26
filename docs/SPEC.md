@@ -532,7 +532,7 @@ Automation and people need different handling. **[Agreed]** Automation works sta
 |---|---|---|---|
 | **Basic** | Automation | `curl` | HTTPS, or plain HTTP from listed networks |
 | **Certificate** | Automation | `curl`, and a certificate | HTTPS |
-| **Stated** | Automation | `curl` | Only from listed networks |
+| **Stated** | Automation | `curl` | Only from places that the account's record lists |
 | **Session** | People | A browser | The management port |
 
 **Basic**
@@ -545,20 +545,34 @@ Automation and people need different handling. **[Agreed]** Automation works sta
 
 **Stated**
 
-`Panama-Account: {group}/{account}`. The server believes it. This is for scenario C, where the network itself is the security. Anybody on such a network can pass for any account that this is open to, so two things have to allow it: **[Tentative]**
+`Panama-Account: {group}/{account}`, with no proof. The server compares where the request came from with the account's own record, `believed_from`. **[Agreed]** It is for scenario C, where the network itself is the security.
 
-- **The network is listed** in the server's settings. None is by default, not even 127.0.0.1. This is a separate list from the networks that are trusted with secrets.
-- **The account's record allows it** (`stated_identity`). Otherwise, listing a network would open every account, including those that somebody took the trouble to give a secret.
+| Entry | Believed |
+|---|---|
+| `10.1.2.3`, `2001:db8::1` | One address |
+| `10.1.0.0/16`, `2001:db8:5::/64` | A network |
+| `10.1.2.17-10.1.2.56` | A range |
+| `10.1.2.3 via 10.0.0.1` | What a proxy passes on for that address. Either part can be any of the above |
 
-What it cannot do:
+- **An empty list means that proof is needed.** It is empty unless an administrator fills it in, and the history shows who did. Nothing is assumed, not even 127.0.0.1.
+- **It shows that the caller has an address, not who it is.** Anybody on that machine can pass for the account, as can anybody who shares its address through NAT, or can take over the address on its network.
+- IPv4 and IPv6 are equal, and neither is needed. A machine that has both needs both listed, or is refused whenever it uses the other.
+- The list says nothing about secrets and certificates, which are accepted from elsewhere too.
+- `GET /v1/-/util/source` says where a request came from, in the same form.
+
+**Through a proxy,** only the last address in `X-Forwarded-For` counts, because that is the one that the proxy added. Whatever is before it was written by the client. Tested: Apache and Squid add it by default, and HAProxy and nginx only if told to. If told nothing, those two pass on whatever the client wrote, and Panama cannot tell. So listing a proxy means knowing that it adds the address. `docs/PROXIES.md` has settings that work, and a way to check.
+
+- An address alone does not match a request that came through a proxy. Otherwise, listing the machine that a proxy runs on would let in everybody who uses the proxy.
+- Only one proxy is possible. **[Tentative]**
+
+What it cannot do, wherever it comes from: **[Tentative]**
 
 - **Pass for an administrator or a person.** An administrator could make secrets for anybody, and a person's name in the notes should mean that person.
-- **Make or revoke secrets.** A moment on the right network would then be enough to get in from anywhere, for good.
-- **Come from a browser.** A web page from anywhere can point its own name at Panama, and then use whatever Panama believes of the machine that shows the page. The server recognises browsers by `Accept-Language`, `Origin` or `Sec-Fetch-Site`. Tested in Chrome and WebKit: a script can empty the first of these, but cannot remove it, and `curl` never sends it.
-- **Come through a proxy that says it is one,** by `Forwarded`, `X-Forwarded-For`, `X-Real-IP` or `Via`, because the address is then the proxy's. Some proxies do not say so, so never list a network that has one leading here.
-- Disagree with proof. If a request has both, they must be for the same account.
+- **Make or revoke secrets.** A moment at the right address would then be enough to get in from anywhere, for good.
+- **Come from a browser.** A web page from anywhere can point its own name at Panama, and so act from the address of the machine that shows it. The server recognises browsers by `Accept-Language`, `Origin` or `Sec-Fetch-Site`. Tested in Chrome and WebKit: a script can empty the first of these, but cannot remove it, and `curl` never sends it.
+- **Disagree with proof.** If a request has both, they must be for the same account.
 
-An account keeps this permission when its channel moves to another server only if its credentials move too.
+A refusal says where the request came from, and not whether there is such an account or why it was refused, because anybody can try names. The server's log has the reason. An account keeps its list when its channel moves to another server only if its credentials move too.
 
 **Session**
 
@@ -815,7 +829,7 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
    1. Signing in, what needs attention, looking at channels and their record, and the follow-up page. *Done.*
    2. Changing records: groups, accounts, channels, publishers, subscriptions, roles and credentials; and the audit log. *Done.*
    3. Files: uploading, publishing, downloading, withdrawing, and work from queues. *Done.*
-4. **Stated identity,** for networks that are themselves the security. *Scenario C. Done.*
+4. **Stated identity,** believed from the addresses that an account's record lists. *Scenario C. Done.*
 5. **Public access:** public channels, private groups and abuse limits. *Scenario A, last because it carries the most risk.*
 
 ## 12. Tentative decisions
@@ -834,7 +848,8 @@ Adopted for now. **[Agreed]** The last column is what would show that a decision
 | 8 | Uploads to staging and publishing are separate requests | Staging fills with files that scripts never published |
 | 9 | No signed requests; the design is kept in `docs/SIGNING.md` | Clients must cross an untrusted network but cannot use HTTPS |
 | 10 | Claimed work is never queued again automatically | Those who run workers keep having to write the same recovery script |
-| 11 | Going without proof takes both a listed network and the account's permission, and is never for administrators | Whoever runs an isolated network has to keep a secret for one machine only to manage Panama, and it gets in the way |
+| 11 | Being believed without proof is never for administrators | Whoever runs an isolated network has to keep a secret for one machine only to manage Panama, and it gets in the way |
+| 12 | Panama can be told of one proxy on the way, and no more | Somebody has two, and cannot make the first pass on what it was told |
 
 ### 12.1 Expensive to change later
 

@@ -776,6 +776,44 @@ paths:
                     type: integer
         '429':
           $ref: '#/components/responses/TooMany'
+  /v1/-/util/source:
+    get:
+      operationId: getSource
+      summary: See where your requests come from, as the server sees it
+      tags:
+      - Utilities
+      x-panama-stage: 4
+      x-panama-role: none
+      description: Needs no identity. The text has the form that an account's `believed_from` takes. To see whether a proxy
+        can be relied on, send a request through it with a made-up `X-Forwarded-For`, which must not appear in the reply.
+      security: []
+      responses:
+        '200':
+          description: The address, and that of the proxy if there was one
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: 10.1.2.17 via 10.0.0.1
+            application/json:
+              schema:
+                type: object
+                required:
+                - address
+                - proxy
+                properties:
+                  address:
+                    type:
+                    - string
+                    - 'null'
+                    description: Null if the proxy did not say
+                  proxy:
+                    type:
+                    - string
+                    - 'null'
+                    description: Null if there was none
+        '429':
+          $ref: '#/components/responses/TooMany'
   /v1/-/util/policy:
     get:
       operationId: getPolicy
@@ -3257,9 +3295,9 @@ components:
       type: apiKey
       in: header
       name: Panama-Account
-      description: The name of the account, `{group}/{account}`, without any proof. It is believed only from the networks
-        in `stated_identity_networks`, for accounts with `stated_identity`, and never for administrators, from browsers,
-        or through a proxy that says it is one. It cannot be used to make or revoke credentials.
+      description: The name of the account, `{group}/{account}`, without any proof. It is believed only from the places in
+        the account's `believed_from`, and never for administrators or from browsers. It cannot be used to make or
+        revoke credentials.
     session:
       type: apiKey
       in: cookie
@@ -4295,11 +4333,17 @@ components:
           type:
           - integer
           - 'null'
-        stated_identity:
-          type: boolean
-          default: false
-          description: Whether it can say who it is without proof, from networks where the server believes that. Only
-            for systems, and it has no effect while the account is an administrator.
+        believed_from:
+          type: array
+          maxItems: 1000
+          default: []
+          items:
+            type: string
+          description: Where it need only say who it is, with `Panama-Account`. Each is an address, a network or a range,
+            IPv4 or IPv6, such as `10.1.2.3`, `2001:db8:5::/64` or `10.1.2.17-10.1.2.56`. With ` via ` and the same for a
+            proxy after it, it is for what that proxy passes on, and otherwise only for what comes directly. Only for
+            systems, and it has no effect while the account is an administrator. It does not limit where secrets and
+            certificates can be used.
         disabled:
           type: boolean
           default: false
@@ -4331,11 +4375,17 @@ components:
           type:
           - integer
           - 'null'
-        stated_identity:
-          type: boolean
-          default: false
-          description: Whether it can say who it is without proof, from networks where the server believes that. Only
-            for systems, and it has no effect while the account is an administrator.
+        believed_from:
+          type: array
+          maxItems: 1000
+          default: []
+          items:
+            type: string
+          description: Where it need only say who it is, with `Panama-Account`. Each is an address, a network or a range,
+            IPv4 or IPv6, such as `10.1.2.3`, `2001:db8:5::/64` or `10.1.2.17-10.1.2.56`. With ` via ` and the same for a
+            proxy after it, it is for what that proxy passes on, and otherwise only for what comes directly. Only for
+            systems, and it has no effect while the account is an administrator. It does not limit where secrets and
+            certificates can be used.
         disabled:
           type: boolean
           default: false
@@ -4775,11 +4825,6 @@ components:
           items:
             type: string
             description: CIDR range where Basic over plain HTTP is allowed
-        stated_identity_networks:
-          type: array
-          items:
-            type: string
-            description: CIDR range where stated identity is believed
         max_file_bytes:
           type:
           - integer

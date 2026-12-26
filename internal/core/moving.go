@@ -158,8 +158,12 @@ func (s *Storage) dumpChannel(ctx context.Context, ref model.ChannelRef, which W
 		if err != nil {
 			return d, err
 		}
-		d.Accounts = append(d.Accounts, catalogue.DumpedAccount{Account: r.String(), Title: a.Title, Kind: a.Kind, Team: a.Team, Contact: a.Contact,
-			StagingQuota: a.StagingQuota, Disabled: a.Disabled, StatedIdentity: a.StatedIdentity && credentials, Created: a.Created})
+		described := catalogue.DumpedAccount{Account: r.String(), Title: a.Title, Kind: a.Kind, Team: a.Team, Contact: a.Contact,
+			StagingQuota: a.StagingQuota, Disabled: a.Disabled, Created: a.Created}
+		if credentials {
+			described.BelievedFrom = a.BelievedFrom
+		}
+		d.Accounts = append(d.Accounts, described)
 		if !credentials {
 			continue
 		}

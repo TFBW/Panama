@@ -213,12 +213,18 @@ func updates(t *testing.T, c catalogue.Catalogue) {
 	same(t, "group", got, err, g, groupAt)
 
 	a := fullAccount
-	a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.Disabled, a.StatedIdentity, a.Administrator, a.Created = "T2", catalogue.System, "Tm2", "C2", nil, true, true, true, later
+	a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.Disabled, a.BelievedFrom, a.Administrator, a.Created = "T2", catalogue.System, "Tm2", "C2", nil, true, []string{"10.1.0.0/16", "2001:db8::/64 via 10.0.0.1"}, true, later
 	want(t, "update account", c.UpdateAccount(ctx, a, by), nil)
 	want(t, "update account again", c.UpdateAccount(ctx, a, by), model.ErrStale)
 	a.Version, a.Kind = 2, catalogue.Person
 	want(t, "a person who need not sign in", c.UpdateAccount(ctx, a, by), model.ErrInvalid)
-	a.Created, a.Kind, a.Administrator = by, catalogue.System, false
+	a.Kind = catalogue.System
+	for _, wrong := range [][]string{{"10.1.0.0/16", "10.1.2.3/8"}, {""}, make([]string, 1001)} {
+		b := a
+		b.BelievedFrom = wrong
+		want(t, "places that make no sense", c.UpdateAccount(ctx, b, by), model.ErrInvalid)
+	}
+	a.Created, a.Administrator = by, false
 	gotA, err := c.GetAccount(ctx, a.AccountRef)
 	same(t, "account", gotA, err, a, accountAt)
 

@@ -5,6 +5,7 @@ package catalogue
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -69,9 +70,9 @@ type Account struct {
 	Disabled      bool
 	Administrator bool // changed only by MakeAdministrator
 
-	// StatedIdentity lets a system say who it is without proving it, from the
-	// networks where the server believes that.
-	StatedIdentity bool
+	// BelievedFrom lists the places from which a system need only say who it is, in
+	// the form that model.ParseSource takes. It is nil if there are none.
+	BelievedFrom []string
 
 	Created  Created
 	Version  int64
@@ -178,10 +179,29 @@ func (a Account) Check() error {
 	if a.StagingQuota != nil && *a.StagingQuota < 0 {
 		return model.InvalidField("staging_quota_bytes", "a quota cannot be negative")
 	}
-	if a.StatedIdentity && a.Kind != System {
-		return model.InvalidField("stated_identity", "only a system can say who it is without proof; a person has to sign in, or use a secret")
+	if len(a.BelievedFrom) > 0 && a.Kind != System {
+		return model.InvalidField("believed_from", "only a system can be believed without proof; a person has to sign in, or use a secret")
+	}
+	if len(a.BelievedFrom) > maxSources {
+		return model.InvalidField("believed_from", "there can be at most %d places; use ranges", maxSources)
+	}
+	for _, text := range a.BelievedFrom {
+		if _, err := model.ParseSource(text); err != nil {
+			return model.InvalidField("believed_from", "%v", err)
+		}
 	}
 	return nil
+}
+
+const maxSources = 1000
+
+// Believed reports whether what comes from a place, and says that it is this
+// account, can be believed without proof.
+func (a Account) Believed(from model.Place) bool {
+	return slices.ContainsFunc(a.BelievedFrom, func(text string) bool {
+		s, err := model.ParseSource(text)
+		return err == nil && s.Has(from)
+	})
 }
 
 func checkLimit(bytes *int64) error {

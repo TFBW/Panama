@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -14,6 +16,29 @@ import (
 
 // milli reads a time, which is zero if the database has NULL.
 type milli struct{ t *time.Time }
+
+// list is for a column that has some texts, as JSON. None is nil.
+type list struct{ of *[]string }
+
+func (l list) Scan(v any) error {
+	*l.of = nil
+	text, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("%T is not text", v)
+	}
+	if err := json.Unmarshal([]byte(text), l.of); err != nil {
+		return err
+	}
+	if len(*l.of) == 0 {
+		*l.of = nil
+	}
+	return nil
+}
+
+func (l list) Value() (driver.Value, error) {
+	b, err := json.Marshal(append([]string{}, *l.of...))
+	return string(b), err
+}
 
 func (m milli) Scan(v any) error {
 	switch v := v.(type) {
@@ -121,7 +146,7 @@ func (c *Catalogue) UpdateGroup(ctx context.Context, g catalogue.Group, by catal
 
 // Accounts
 
-const accountColumns = `g.name, a.name, a.title, a.kind, a.team, a.contact, a.staging_quota, a.stated_identity, a.disabled, a.administrator, a.created_at, a.created_by, a.version, a.seen_at
+const accountColumns = `g.name, a.name, a.title, a.kind, a.team, a.contact, a.staging_quota, a.believed_from, a.disabled, a.administrator, a.created_at, a.created_by, a.version, a.seen_at
 	FROM accounts a JOIN groups g ON g.id = a.group_id `
 
 const selectAccount = "SELECT " + accountColumns
@@ -130,7 +155,7 @@ func scanAccount(rows *sql.Rows) (catalogue.Account, error) { return scanAccount
 
 // scanAccountAfter reads the accountColumns, and whatever comes before them.
 func scanAccountAfter(rows *sql.Rows, before ...any) (a catalogue.Account, err error) {
-	return a, rows.Scan(append(before, &a.Group, &a.Account, &a.Title, &a.Kind, &a.Team, &a.Contact, &a.StagingQuota, &a.StatedIdentity, &a.Disabled, &a.Administrator,
+	return a, rows.Scan(append(before, &a.Group, &a.Account, &a.Title, &a.Kind, &a.Team, &a.Contact, &a.StagingQuota, list{&a.BelievedFrom}, &a.Disabled, &a.Administrator,
 		milli{&a.Created.At}, &a.Created.By, &a.Version, milli{&a.LastSeen})...)
 }
 
@@ -152,9 +177,9 @@ func createAccount(ctx context.Context, tx *sql.Tx, a catalogue.Account) error {
 		return err
 	}
 	_, err = insert(ctx, tx, "account "+a.String(),
-		`INSERT INTO accounts (group_id, name, title, kind, team, contact, staging_quota, stated_identity, disabled, created_at, created_by)
+		`INSERT INTO accounts (group_id, name, title, kind, team, contact, staging_quota, believed_from, disabled, created_at, created_by)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		group, a.Account, a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.StatedIdentity, a.Disabled, a.Created.At.UnixMilli(), a.Created.By)
+		group, a.Account, a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, list{&a.BelievedFrom}, a.Disabled, a.Created.At.UnixMilli(), a.Created.By)
 	return err
 }
 
@@ -183,8 +208,8 @@ func (c *Catalogue) UpdateAccount(ctx context.Context, a catalogue.Account, by c
 		if err != nil {
 			return err
 		}
-		if err := update(ctx, tx, "account "+a.String(), "accounts", "title = ?, kind = ?, team = ?, contact = ?, staging_quota = ?, stated_identity = ?, disabled = ?",
-			id, a.Version, a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.StatedIdentity, a.Disabled); err != nil {
+		if err := update(ctx, tx, "account "+a.String(), "accounts", "title = ?, kind = ?, team = ?, contact = ?, staging_quota = ?, believed_from = ?, disabled = ?",
+			id, a.Version, a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, list{&a.BelievedFrom}, a.Disabled); err != nil {
 			return err
 		}
 		if err := signOut(ctx, tx, id, a); err != nil {

@@ -374,7 +374,7 @@ type accountInput struct {
 	Team         string         `json:"team"`
 	Contact      string         `json:"contact"`
 	StagingQuota *int64         `json:"staging_quota_bytes"`
-	Stated       bool           `json:"stated_identity"`
+	BelievedFrom []string       `json:"believed_from"`
 	Disabled     bool           `json:"disabled"`
 }
 
@@ -532,7 +532,7 @@ func (s *Server) groups() kind[catalogue.Group, groupInput] {
 func (s *Server) accounts() kind[catalogue.Account, accountInput] {
 	c := s.Storage.Catalogue
 	input := func(a catalogue.Account) accountInput {
-		return accountInput{a.Account, a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.StatedIdentity, a.Disabled}
+		return accountInput{a.Account, a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, append([]string{}, a.BelievedFrom...), a.Disabled}
 	}
 	return kind[catalogue.Account, accountInput]{
 		what:  "account",
@@ -559,7 +559,10 @@ func (s *Server) accounts() kind[catalogue.Account, accountInput] {
 		},
 		set: func(r *http.Request, a *catalogue.Account, in accountInput) error {
 			a.AccountRef = model.AccountRef{Group: r.PathValue("group"), Account: in.Name}
-			a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.StatedIdentity, a.Disabled = in.Title, in.Kind, in.Team, in.Contact, in.StagingQuota, in.Stated, in.Disabled
+			a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.BelievedFrom, a.Disabled = in.Title, in.Kind, in.Team, in.Contact, in.StagingQuota, in.BelievedFrom, in.Disabled
+			if len(a.BelievedFrom) == 0 {
+				a.BelievedFrom = nil
+			}
 			return nil
 		},
 		created: func(a *catalogue.Account) *catalogue.Created { return &a.Created },

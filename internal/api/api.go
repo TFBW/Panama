@@ -32,11 +32,6 @@ type Server struct {
 	// HTTP. Requests from the machine itself are always trusted.
 	Trusted []netip.Prefix
 
-	// Believed lists the networks from which accounts can say who they are
-	// without proof, if their records allow it. The machine itself is not among
-	// them unless it is listed.
-	Believed []netip.Prefix
-
 	// Authorities are the CAs whose certificates may identify clients. It may
 	// be nil.
 	Authorities *certs.Authorities
@@ -132,6 +127,7 @@ func (s *Server) Handler(port Port, certificates Certificates) http.Handler {
 	anyone := limiter(func(h accountHandler) accountHandler { return h })
 	s.credentials(on(self), "/v1/~/credentials", anyone, myself)
 	server.HandleFunc("GET /v1/-/util/time", s.clock)
+	server.HandleFunc("GET /v1/-/util/source", s.source)
 	on(server)("GET /v1/-/util/policy", s.listPolicies)
 	on(server)("GET /v1/-/util/policy/{key}", s.onePolicy)
 	on(server)("GET /v1/-/util/filename", s.filename)
@@ -304,32 +300,47 @@ const statedHeader = "Panama-Account"
 // believe returns the account that a request says it is from. Section 7.1 of the
 // specification has the reasons for each refusal.
 func (s *Server) believe(r *http.Request, stated string) (catalogue.Account, error) {
-	refuse := func(why string) (catalogue.Account, error) {
-		return catalogue.Account{}, &errIdentity{"identity_unproven", fmt.Sprintf("%v: %s", model.ErrUnproven, why)}
+	unproven := func(format string, args ...any) error {
+		return &errIdentity{"identity_unproven", fmt.Sprintf("%v: ", model.ErrUnproven) + fmt.Sprintf(format, args...)}
 	}
-	switch {
-	case !within(s.Believed, r.RemoteAddr):
-		return refuse("this server does not take anybody's word for it from your network")
-	case has(r, "Forwarded", "X-Forwarded-For", "X-Real-Ip", "Via"):
-		return refuse("your request came through a proxy, so there is no telling which network it is from")
-	case has(r, "Accept-Language", "Origin", "Sec-Fetch-Site"):
+	if has(r, "Accept-Language", "Origin", "Sec-Fetch-Site") {
 		// A web page from anywhere can make its own name lead here, and then
 		// use whatever this server believes of the machine that shows it. It
 		// can empty the first of these headers, but cannot remove it.
-		return refuse("your request came from a browser, where any web page could say the same")
+		return catalogue.Account{}, unproven("your request came from a browser, where any web page could say the same")
 	}
 	ref, err := model.ParseAccountRef(stated)
 	if err != nil {
 		return catalogue.Account{}, &errIdentity{"identity_invalid", fmt.Sprintf("%s must be the full name of an account, such as isp-ops/site1", statedHeader)}
 	}
-	a, err := s.Storage.Believe(r.Context(), ref)
-	switch {
-	case errors.Is(err, model.ErrUnproven):
-		return a, &errIdentity{"identity_unproven", err.Error()}
-	case errors.Is(err, model.ErrNotFound):
-		return a, &errIdentity{"identity_invalid", fmt.Sprintf("there is no account %s that can sign in", ref)}
+	from := placeOf(r)
+	a, err := s.Storage.Believe(r.Context(), ref, from)
+	if errors.Is(err, model.ErrUnproven) {
+		s.Log.Info("not believed", "account", ref, "from", from, "why", err)
+		return a, unproven("%s is not believed from %s", ref, from)
 	}
 	return a, err
+}
+
+// placeOf returns where a request came from. A proxy adds the address of whoever it
+// is acting for to the end of X-Forwarded-For. Anything before that is only what
+// the client wrote there itself, so it means nothing.
+//
+// If a proxy leaves the header as it was, the client has written all of it. There is
+// no telling, so whoever lists a proxy in a record has to know that it does not.
+func placeOf(r *http.Request) model.Place {
+	peer := address(r.RemoteAddr)
+	if !has(r, "X-Forwarded-For", "Forwarded", "X-Real-Ip", "Via") {
+		return model.Place{Client: peer}
+	}
+	list := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	last := strings.TrimSpace(list[len(list)-1])
+	client, err := netip.ParseAddr(strings.Trim(last, "[]"))
+	if err != nil {
+		p, _ := netip.ParseAddrPort(last) // as some proxies have it
+		client = p.Addr()
+	}
+	return model.Place{Client: client.Unmap().WithZone(""), Proxy: peer}
 }
 
 // has reports whether a request has any of some headers, even with nothing in them.

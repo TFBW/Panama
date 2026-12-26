@@ -13,6 +13,7 @@ helps you to find out why. People can do all of this with a browser.
 - [Architecture](docs/ARCHITECTURE.md): how it is put together
 - [API description](api/openapi.yaml)
 - [HTTPS and certificates](docs/CERTIFICATES.md)
+- [Behind a proxy](docs/PROXIES.md)
 - [Collecting metrics](docs/METRICS.md)
 - [Moving and copying servers and channels](docs/MOVING.md)
 
@@ -51,14 +52,15 @@ If a worker dies, its job stays claimed until something else queues it again.
 ### Without secrets
 
 On a network that is itself the security, such as a render farm's, machines can
-simply say who they are. List the network in `panama.yaml`:
+simply say who they are. An account's record lists where that is believed:
 
-    stated_identity_networks: [10.1.0.0/16]
+    believed_from: [10.1.2.17-10.1.2.56, "2001:db8:5::/64", 10.1.2.3 via 10.0.0.1]
 
-`examples/render-farm.yaml` sets up such a farm. Each node then needs only a file
-that says `header = "Panama-Account: farm/worker"`, which is no secret. Anybody on
-that network can pass for any account whose record has `stated_identity: true`, but
-never for an administrator or a person.
+Each node then needs only a file that says `header = "Panama-Account: farm/worker"`,
+which is no secret. Whatever has one of those addresses can pass for the account,
+so this is never for administrators or people. `examples/render-farm.yaml` sets up
+such a farm. The last form is for what a proxy passes on: see
+[proxies](docs/PROXIES.md) first, because not every proxy can be relied on.
 
 ### Bringing things to an end
 

@@ -85,10 +85,7 @@ func serve(ctx context.Context, args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	handlers := &api.Server{UI: pages, Configuration: shown, Storage: storage, Log: log, Trusted: conf.Trusted(), Believed: conf.Believed(), Authorities: files.Authorities(), Events: events, IdleTimeout: idleTimeout, Stopping: ctx.Done()}
-	if len(conf.Believed()) > 0 {
-		log.Warn("anybody on these networks can pass for any account that does not have to prove who it is", "networks", conf.Believed())
-	}
+	handlers := &api.Server{UI: pages, Configuration: shown, Storage: storage, Log: log, Trusted: conf.Trusted(), Authorities: files.Authorities(), Events: events, IdleTimeout: idleTimeout, Stopping: ctx.Done()}
 	var servers []*http.Server
 	var listeners []net.Listener
 	for _, p := range []struct {

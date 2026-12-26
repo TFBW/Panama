@@ -116,7 +116,7 @@ func TestOlderDatabaseIsUpdated(t *testing.T) {
 	for range 2 { // the second time, there is nothing left to do
 		c := open(t, path)
 		a, err := c.GetAccount(ctx, model.AccountRef{Group: "g", Account: "a"})
-		if err != nil || a.Title != "T" || a.StatedIdentity {
+		if err != nil || a.Title != "T" || a.BelievedFrom != nil {
 			t.Errorf("%+v, %v", a, err)
 		}
 		c.Close()

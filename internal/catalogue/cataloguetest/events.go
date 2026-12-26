@@ -53,18 +53,21 @@ func events(t *testing.T, c catalogue.Catalogue) {
 	want(t, "group", c.UpdateGroup(ctx, g, boss), nil)
 	saw("groups", `group.created [g] g by it/boss {} audited`, `group.changed [g] g by it/boss {"changes":["title was empty"]} audited`)
 
-	a := catalogue.Account{AccountRef: account("g/a"), Kind: catalogue.System, StatedIdentity: true, Created: boss}
+	a := catalogue.Account{AccountRef: account("g/a"), Kind: catalogue.System, BelievedFrom: []string{"10.1.2.3", "::1"}, Created: boss}
 	want(t, "account", c.CreateAccount(ctx, a), nil)
-	if a, err := c.GetAccount(ctx, a.AccountRef); err != nil || !a.StatedIdentity {
+	if a, err := c.GetAccount(ctx, a.AccountRef); err != nil || !slices.Equal(a.BelievedFrom, []string{"10.1.2.3", "::1"}) {
 		t.Errorf("created as %+v, %v", a, err)
 	}
-	a.Version, a.Disabled, a.StagingQuota, a.StatedIdentity = 1, true, &quota, false
+	a.Version, a.Disabled, a.StagingQuota, a.BelievedFrom = 1, true, &quota, []string{}
 	want(t, "account", c.UpdateAccount(ctx, a, boss), nil)
+	if a, err := c.GetAccount(ctx, a.AccountRef); err != nil || a.BelievedFrom != nil {
+		t.Errorf("emptied, it is %#v, %v", a.BelievedFrom, err)
+	}
 	want(t, "credential", c.CreateCredential(ctx, catalogue.Credential{Account: a.AccountRef, ID: "k", Title: "Mine", Created: boss}), nil)
 	want(t, "credential", c.RevokeCredential(ctx, a.AccountRef, "k", boss), nil)
 	want(t, "credential", c.RevokeCredential(ctx, a.AccountRef, "k", boss), model.ErrNotFound)
 	saw("accounts", `account.created [g] g/a by it/boss {"kind":"system"} audited`,
-		`account.changed [g] g/a by it/boss {"changes":["staging quota was empty","stated identity was \"true\"","disabled was \"false\""]} audited`,
+		`account.changed [g] g/a by it/boss {"changes":["staging quota was empty","believed from was \"10.1.2.3, ::1\"","disabled was \"false\""]} audited`,
 		`credential.created [g] g/a by it/boss {"credential":"k","title":"Mine","type":"secret"} audited`,
 		`credential.revoked [g] g/a by it/boss {"credential":"k","title":"Mine","type":"secret"} audited`)
 

@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -23,6 +24,24 @@ func (s *Server) clock(w http.ResponseWriter, r *http.Request) {
 	s.reply(w, r, http.StatusOK, fmt.Sprintln(now), struct {
 		Time int64 `json:"time"`
 	}{now})
+}
+
+// source says where a request came from, in the form that an account's record takes.
+// Sent through a proxy with a made-up X-Forwarded-For, it shows whether the proxy
+// can be relied on.
+func (s *Server) source(w http.ResponseWriter, r *http.Request) {
+	from := placeOf(r)
+	text := func(a netip.Addr) *string {
+		if !a.IsValid() {
+			return nil
+		}
+		t := a.String()
+		return &t
+	}
+	s.reply(w, r, http.StatusOK, fmt.Sprintln(from), struct {
+		Address *string `json:"address"`
+		Proxy   *string `json:"proxy"`
+	}{text(from.Client), text(from.Proxy)})
 }
 
 // policy is a limit or setting that applies to an account. In text, a list has

@@ -1,14 +1,14 @@
 # A render farm on a network of its own, where the network is the security. Its
-# machines say who they are, and need no secrets. For that, the server's settings
-# (panama.yaml) must list the network:
-#
-#   stated_identity_networks: [10.1.0.0/16]
-#
-# Then:
+# machines say who they are, and need no secrets. Change the addresses under
+# believed_from to those of your machines, and then:
 #
 #   panama apply --as admin.curlrc examples/render-farm.yaml
 #
-# Every machine can use the same file for curl, which holds nothing secret:
+# To see which address a machine has, as far as Panama can tell, run this on it:
+#
+#   curl http://panama.example:8480/v1/-/util/source
+#
+# Every node can use the same file for curl, which holds nothing secret:
 #
 #   header = "Panama-Account: farm/worker"
 groups:
@@ -18,11 +18,11 @@ groups:
       studio:
         title: Whatever submits scenes
         kind: system
-        stated_identity: true
+        believed_from: [10.1.0.5]
       worker:
         title: All of the render nodes
         kind: system
-        stated_identity: true
+        believed_from: [10.1.2.17-10.1.2.56, "2001:db8:5::/64"]
     channels:
       scenes:
         purpose: Scenes to be rendered

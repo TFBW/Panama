@@ -20,7 +20,7 @@ func TestExampleMatchesDefaults(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
-		if c.TrustedNetworks, c.StatedNetworks, c.ClientCAs = nil, nil, nil; !reflect.DeepEqual(c, Default()) {
+		if c.TrustedNetworks, c.ClientCAs = nil, nil; !reflect.DeepEqual(c, Default()) {
 			t.Errorf("%s: %+v, want %+v", what, c, Default())
 		}
 	}
@@ -38,12 +38,8 @@ func TestSettings(t *testing.T) {
 	if s.MaxFile != 5 || s.StagingLife != 48*time.Hour || s.StagingQuota == nil || *s.StagingQuota != 0 || s.Shortcut != catalogue.ShortcutOff || s.MinFree != 0.025 || s.ReviewMonths != 3 || s.RecordLife != 720*time.Hour || s.ClockJump != 5*time.Hour || s.ClockWait != 0 || c.IntegrityScan() != 48*time.Hour {
 		t.Errorf("settings are %+v", s)
 	}
-	if n := c.Trusted(); len(n) != 2 || n[0].String() != "10.0.0.0/8" || c.Believed() != nil {
-		t.Errorf("trusted networks are %v, and %v are believed", n, c.Believed())
-	}
-	c, err = Read(strings.NewReader("stated_identity_networks: [10.1.0.0/16]\n"))
-	if n := c.Believed(); err != nil || len(n) != 1 || n[0].String() != "10.1.0.0/16" || c.Trusted() != nil {
-		t.Errorf("%v are believed, and %v trusted, %v", n, c.Trusted(), err)
+	if n := c.Trusted(); len(n) != 2 || n[0].String() != "10.0.0.0/8" {
+		t.Errorf("trusted networks are %v", n)
 	}
 }
 
@@ -62,7 +58,7 @@ func TestMap(t *testing.T) {
 			t.Errorf("no %s in %s, %v", want, b, err)
 		}
 	}
-	if _, ok := m["management"].(map[string]any)["port"]; ok || len(m) != reflect.TypeOf(c).NumField()-2 {
+	if _, ok := m["management"].(map[string]any)["port"]; ok || len(m) != reflect.TypeOf(c).NumField()-1 {
 		t.Errorf("the keys are not those of the file: %s", b)
 	}
 }
@@ -87,9 +83,6 @@ func TestRefused(t *testing.T) {
 		"free_space_floor_percent: .nan":                               "free_space",
 		"upload_shortcut: all":                                         "upload_shortcut",
 		"trusted_networks: [10.0.0.1/8]":                               "did you mean 10.0.0.0/8",
-		"stated_identity_networks: [10.0.0.1/8]":                       "stated_identity_networks: 10.0.0.1/8 has bits",
-		"stated_identity_networks: [0.0.0.0/0]":                        "every address",
-		"stated_identity_networks: ['::/0']":                           "every address",
 		"trusted_networks: [10.0.0.1]":                                 "not a network",
 		"transfer: {certificate: x}":                                   "together",
 		"management: {key: x}":                                         "together",

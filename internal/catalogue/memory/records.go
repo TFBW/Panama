@@ -115,6 +115,7 @@ func (c *Catalogue) CreateAccount(_ context.Context, a catalogue.Account) error 
 		return err
 	}
 	a.Created, a.Version, a.Administrator = clip(a.Created), 1, false
+	a.BelievedFrom = append([]string(nil), a.BelievedFrom...) // which is nil if there are none
 	a.LastSeen = time.Time{}
 	return c.added(add(c.accounts, a.AccountRef, a), a.Creation())
 }
@@ -146,6 +147,7 @@ func (c *Catalogue) UpdateAccount(_ context.Context, a catalogue.Account, by cat
 		return err
 	}
 	a.Created, a.Administrator, a.LastSeen = old.Created, old.Administrator, old.LastSeen
+	a.BelievedFrom = append([]string(nil), a.BelievedFrom...)
 	if a.Version, err = next(old.Version, a.Version); err != nil {
 		return err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 
 	"github.com/TFBW/Panama/internal/catalogue"
@@ -46,24 +47,32 @@ func (s *Storage) Authenticate(ctx context.Context, a model.AccountRef, secret s
 	return account, err
 }
 
-// Believe returns an account that says who it is, without any proof. The caller must
-// have made sure that the request comes from where that is acceptable. It fails with
-// ErrNotFound if there is no such account or it is disabled, and ErrUnproven if
-// that account has to prove who it is.
+// Believe returns an account that says who it is, without any proof, if its record
+// allows that for the place that it is calling from. It fails with ErrUnproven if
+// not, or if there is no such account. The reason is for the server's log, and not
+// for whoever asked, who could be anybody trying names.
 //
-// Administrators always have to, whatever their record says. They could make
-// secrets for anybody, which would go on working after this was turned off.
-func (s *Storage) Believe(ctx context.Context, a model.AccountRef) (catalogue.Account, error) {
+// Administrators always have to prove it, whatever their records say. They could
+// make secrets for anybody, which would go on working after this was turned off.
+func (s *Storage) Believe(ctx context.Context, a model.AccountRef, from model.Place) (catalogue.Account, error) {
 	account, err := s.Catalogue.GetAccount(ctx, a)
+	why := ""
 	switch {
+	case errors.Is(err, model.ErrNotFound):
+		why = "there is no such account"
 	case err != nil:
 		return catalogue.Account{}, err
 	case account.Disabled:
-		return catalogue.Account{}, fmt.Errorf("account %s: %w", a, model.ErrNotFound)
+		why = "it is disabled"
 	case account.Administrator:
-		return catalogue.Account{}, fmt.Errorf("%w: %s is an administrator", model.ErrUnproven, a)
-	case !account.StatedIdentity:
-		return catalogue.Account{}, fmt.Errorf("%w: the record of %s does not allow anything else", model.ErrUnproven, a)
+		why = "it is an administrator"
+	case len(account.BelievedFrom) == 0:
+		why = "it is not believed from anywhere"
+	case !account.Believed(from):
+		why = "it is not believed from there"
+	}
+	if why != "" {
+		return catalogue.Account{}, fmt.Errorf("%w: %s", model.ErrUnproven, why)
 	}
 	s.sawAccount(a, "")
 	return account, nil

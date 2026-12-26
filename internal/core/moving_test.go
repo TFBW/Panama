@@ -88,13 +88,13 @@ func busy(t *testing.T, s *core.Storage) (queued, waiting []byte) {
 	return queued, waiting
 }
 
-// Permission to go without proof does the work of a credential. A channel that is
+// Being believed without proof does the work of a credential. A channel that is
 // moved without credentials must not leave its accounts open elsewhere.
-func TestStatedIdentityMovesOnlyWithCredentials(t *testing.T) {
+func TestBeliefMovesOnlyWithCredentials(t *testing.T) {
 	each(t, func(t *testing.T, s *core.Storage) {
 		a, err := s.Catalogue.GetAccount(ctx, site)
 		if err == nil {
-			a.StatedIdentity = true
+			a.BelievedFrom = []string{"10.1.2.3"}
 			err = s.Catalogue.UpdateAccount(ctx, a, mover)
 		}
 		if err != nil {
@@ -105,7 +105,7 @@ func TestStatedIdentityMovesOnlyWithCredentials(t *testing.T) {
 			if _, err := to.Catalogue.RestoreChannel(ctx, dump(t, s, logs, core.NoMessages, credentials), logs, mover, false); err != nil {
 				t.Fatal(err)
 			}
-			if a, err := to.Catalogue.GetAccount(ctx, site); err != nil || a.StatedIdentity != credentials {
+			if a, err := to.Catalogue.GetAccount(ctx, site); err != nil || len(a.BelievedFrom) == 1 != credentials {
 				t.Errorf("with credentials: %v, it arrived as %+v, %v", credentials, a, err)
 			}
 		}

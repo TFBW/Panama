@@ -32,7 +32,7 @@ export async function group(g) {
         h("p", {}, "These are the people and systems that belong to this group. Each can have a part in channels of any group."),
         accounts.length === 0 ? h("p", {}, "There are none yet.") : tabled(["Account", "What it is", "Team", "Last seen"], accounts.map((a) => h("tr", {},
           h("td", { class: "name" }, h("a", { href: `#/${g}/-/accounts/${a.name}` }, a.name), a.title && h("div", { class: "soft" }, a.title)),
-          h("td", {}, a.kind === "person" ? "Person" : "System", a.administrator && ", administrator", a.stated_identity && h("div", { class: "soft" }, "Needs no proof"), a.disabled && h("div", { class: "late-text" }, "Disabled")),
+          h("td", {}, a.kind === "person" ? "Person" : "System", a.administrator && ", administrator", a.believed_from.length > 0 && h("div", { class: "soft" }, "Needs no proof from some places"), a.disabled && h("div", { class: "late-text" }, "Disabled")),
           h("td", {}, [a.team, a.contact].filter(Boolean).join(", ")), h("td", {}, time(a.last_seen))))),
         admin && create("Add an account", `${path}/accounts`, accountFields(true), "Create account", (a) => `#/${g}/-/accounts/${a.name}`),
 
@@ -93,7 +93,8 @@ export async function groupAccount(g, a) {
       h("p", { class: "trail" }, "Account in ", h("a", { href: `#/${g}/-` }, g)),
       h("h1", {}, name), x.title && h("p", {}, x.title),
       x.disabled ? h("p", {}, h("span", { class: "late-text" }, "It is disabled,"), " so it can do nothing.") : h("p", {}, x.last_seen ? ["It was last seen ", time(x.last_seen), `, ${ago(x.last_seen)}.`] : "It has never been seen."),
-      facts([["What it is", person ? "A person" : "A system"], ["How it shows who it is", x.stated_identity && (x.administrator ? "With a secret or a certificate, for as long as it is an administrator." : "It need only say so, on networks where the server believes that. Anybody there can pass for it.")], ["Team", [x.team, x.contact].filter(Boolean).join(", ")],
+      facts([["What it is", person ? "A person" : "A system"], ["Believed without proof", x.believed_from.length > 0 && [x.believed_from.map((p) => h("div", {}, h("code", {}, p))), h("div", { class: "soft" }, x.administrator ? "Not while it is an administrator." : "Whatever has one of these addresses can pass for it.")]],
+        ["Team", [x.team, x.contact].filter(Boolean).join(", ")],
         ["Most in staging", x.staging_quota_bytes !== null && `${(x.staging_quota_bytes / 1e6).toLocaleString("en-AU")} MB`], ["Created", [time(x.created), ` by ${x.created_by}`]]]),
 
       h("h2", {}, "What it has a part in"),
@@ -101,7 +102,7 @@ export async function groupAccount(g, a) {
       parts(roles) ?? (!x.administrator && h("p", {}, "Nothing. No channel would notice if it went away.")),
 
       admin && [
-        await credentials(`${path}/credentials`, name, true, x.stated_identity && !x.administrator),
+        await credentials(`${path}/credentials`, name, true, x.believed_from.length > 0 && !x.administrator),
         h("h2", {}, "Change it"),
         change("Change this account", path, record, accountFields(), "Save changes", "The account was changed."),
         person && h("details", {}, h("summary", {}, "Give a temporary password"),
@@ -118,7 +119,7 @@ export async function groupAccount(g, a) {
                 await go();
                 say(`${name} is no longer an administrator.`);
               })]
-            : [h("p", {}, "Administrators can do anything on this server, in every group. To look after the channels of one group, a channel manager is enough.", x.stated_identity && " From then on it has to prove who it is, so make it a secret first."),
+            : [h("p", {}, "Administrators can do anything on this server, in every group. To look after the channels of one group, a channel manager is enough.", x.believed_from.length > 0 && " From then on it has to prove who it is, so make it a secret first."),
               sure("Make it an administrator", `Shall ${name} be able to do anything?`, "Make it an administrator", async () => {
                 await call("POST", "/v1/-/administrators", { account: name });
                 await go();
@@ -170,7 +171,6 @@ export async function credentials(path, account, certificates, stated) {
   const [items, settings] = await Promise.all([get(path), certificates && get("/v1/-/settings")]);
   const own = !certificates;
   const place = h("div", {});
-  const nowhere = stated && settings.stated_identity_networks.length === 0;
   const maker = h("details", {}, h("summary", {}, "Make a secret"), form(async (v) => {
     const { body } = await call("POST", path, { type: "secret", title: v.title });
     const config = `user = "${account}:${body.secret}"\n`;
@@ -184,10 +184,9 @@ export async function credentials(path, account, certificates, stated) {
   return [
     h("h2", {}, certificates ? "Secrets and certificates" : "Your secrets"),
     own && h("p", {}, "A secret lets a program do what you can do. Make one for each program, so that you can revoke it by itself."),
-    stated && h("p", {}, nowhere ? [h("span", { class: "late-text" }, "The server believes it nowhere for now,"), " so it needs one of these. That is up to the server's settings, with ", h("code", {}, "stated_identity_networks"), "."]
-      : `It needs none of these on ${settings.stated_identity_networks.join(", ")}.`),
+    stated && h("p", {}, "It needs none of these from the places listed above."),
     place,
-    items.length === 0 ? h("p", {}, own ? "You have none." : stated && !nowhere ? "It has none." : "It has none, so no program can use it.") : tabled(["Title", "What it is", "Created", "Last used", ""], items.map((c) => h("tr", {},
+    items.length === 0 ? h("p", {}, own ? "You have none." : stated ? "It has none." : "It has none, so no program can use it.") : tabled(["Title", "What it is", "Created", "Last used", ""], items.map((c) => h("tr", {},
       h("td", { class: "name" }, c.title, h("div", { class: "soft" }, c.id)),
       h("td", {}, kindOf(c)), h("td", {}, time(c.created), ` by ${c.created_by}`), h("td", {}, time(c.last_used)),
       h("td", {}, sure("Revoke", `Revoke \u201c${c.title}\u201d? Whatever uses it stops working.`, "Revoke it", async () => {

@@ -31,7 +31,6 @@ cat >"$dir/data/panama.yaml" <<EOF
 transfer: {listen: "127.0.0.1:$port"}
 management: {listen: "127.0.0.1:$admin_port"}
 metrics: {listen: "127.0.0.1:$metrics_port"}
-stated_identity_networks: [127.0.0.0/8]
 free_space_floor_percent: 1
 EOF
 start
@@ -172,9 +171,12 @@ worker w1
 [ "$(cat "$dir"/out/* | wc -l)" -eq 40 ] && [ -z "$(client/panama.sh work)" ] || fail "the abandoned job was not done"
 echo "ok: queue, shared by $(cat "$dir"/out/* | sort -u | wc -l) workers"
 
-# On a network that is believed, machines need no secrets.
+# Where they are believed, machines need no secrets.
 as admin2
-manage apply examples/render-farm.yaml >"$dir/ignored" || fail "the render farm"
+sed 's|believed_from: .*|believed_from: [127.0.0.1, 10.1.0.0/16 via 127.0.0.1]|' examples/render-farm.yaml >"$dir/farm.yaml"
+manage apply "$dir/farm.yaml" >"$dir/ignored" || fail "the render farm"
+manage apply "$dir/farm.yaml" | grep -q '^0 created, 0 changed' || fail "the render farm again"
+[ "$(curl -sS "$PANAMA_URL/v1/-/util/source")" = 127.0.0.1 ] || fail "where a request comes from"
 for who in farm/studio farm/worker isp-ops/site1 it/admin; do echo "header = \"Panama-Account: $who\"" >"$dir/$(basename "$who")-stated.curlrc"; done
 as studio-stated
 echo scene >"$dir/scene"
@@ -186,6 +188,8 @@ fp=$(client/panama.sh get "$item" "$dir/scene.got")
 cmp "$dir/scene" "$dir/scene.got" || fail "the scene differs"
 client/panama.sh done "$item" "$fp"
 curl -sS -K "$PANAMA_CURL" -H "Accept-Language;" "$PANAMA_URL/v1/~" | grep -q "came from a browser" || fail "a browser was believed"
+curl -sS -K "$PANAMA_CURL" -H "X-Forwarded-For: 10.9.9.9, 10.1.2.3" "$PANAMA_URL/v1/~" | grep -q '"account":"farm/worker"' || fail "a proxy was not believed"
+curl -sS -K "$PANAMA_CURL" -H "X-Forwarded-For: 10.1.2.3, 10.9.9.9" "$PANAMA_URL/v1/~" | grep -q "not believed from 10.9.9.9 via 127.0.0.1" || fail "a client was believed through a proxy"
 for who in site1 admin; do
   as $who-stated
   if client/panama.sh work 2>"$dir/ignored"; then fail "$who was believed without proof"; fi

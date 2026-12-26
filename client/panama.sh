@@ -31,7 +31,7 @@
 #   With a certificate:  cert = "/path/client.crt"
 #                        key = "/path/client.key"
 #   With a private CA:   cacert = "/path/ca.crt"
-#   On a network where the server believes you:
+#   Where the server believes you without proof:
 #                        header = "Panama-Account: group/account"
 #
 # If a channel is on its way out, you are told so on standard error.
@@ -75,15 +75,20 @@ rename() {
 }
 stage() {
   fp=$(fingerprint "$1")
-  call GET "/v1/~/staging/$fp" "$tmp"
-  offset=$(cat "$tmp")
+  length=${fp##*-}
   name=${1##*/}
   case $name in
   [!A-Za-z0-9_]* | *[!A-Za-z0-9._~-]*) rename ;;
   *) [ ${#name} -le 200 ] || rename ;;
   esac
   target="/v1/~/staging/$fp?name=$name"
-  if [ "$offset" = "${fp##*-}" ]; then      # already held, so send no content
+  # Ask first, and learn how much is there. If there is a proxy on the way, a refusal
+  # of the content itself can get lost.
+  call PUT "$target" "$tmp" -H "Content-Range: bytes */$length" -H 'Content-Length: 0'
+  offset=$(cat "$tmp")
+  if [ "$offset" = "already held" ]; then
+    return
+  elif [ "$offset" = "$length" ]; then      # all there, but not checked yet
     call PUT "$target" "$tmp" -H 'Content-Length: 0'
   elif [ "$offset" -gt 0 ]; then
     call PUT "$target" "$tmp" -C "$offset" -T "$1"
