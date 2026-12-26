@@ -155,7 +155,17 @@ func (s Subscription) Health(now time.Time) Health {
 // Late reports whether something has waited too long. That can be true at the
 // same time as data is missing.
 func (s Subscription) Late(now time.Time) bool {
-	return s.Backlog.Messages > 0 && now.Sub(s.Backlog.Oldest) > s.Retention.AlertAfter()
+	return s.Backlog.Messages > 0 && now.Sub(s.WaitingSince()) > s.Retention.AlertAfter()
+}
+
+// WaitingSince is since when the oldest file has waited for this subscription. A
+// file that is older than the subscription has not waited for longer than that. It
+// is zero if none are waiting.
+func (s Subscription) WaitingSince() time.Time {
+	if t := s.Backlog.Oldest; t.IsZero() || t.After(s.Created.At) {
+		return t
+	}
+	return s.Created.At
 }
 
 // Silenced reports whether alerts are to be held back. It does not change the

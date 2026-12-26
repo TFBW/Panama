@@ -153,6 +153,7 @@ func Run(t *testing.T, open func(t *testing.T) catalogue.Catalogue) {
 		{"PublishAndCollect", publishAndCollect},
 		{"Fetch", fetch},
 		{"NoBacklog", noBacklog},
+		{"WithBacklog", withBacklog},
 		{"AllOrNothing", allOrNothing},
 		{"PublisherRoles", publisherRoles},
 		{"PublishNames", publishNames},

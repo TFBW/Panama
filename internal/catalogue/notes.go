@@ -204,6 +204,14 @@ func (p Publisher) Change(old Publisher, by Created) *Change {
 	return d.by("publisher", p.Group, p.String(), by)
 }
 
+// CanFollow reports whether a subscription can be changed from old to s.
+func (s Subscription) CanFollow(old Subscription) error {
+	if s.Earlier != old.Earlier {
+		return model.InvalidField("backlog", "whether a subscription has a backlog can only be chosen when it is created")
+	}
+	return nil
+}
+
 func (s Subscription) Change(old Subscription, by Created) *Change {
 	var d differences
 	d.about(old.About, s.About)

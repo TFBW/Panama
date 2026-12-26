@@ -99,7 +99,7 @@ func (f FollowUp) draft(now time.Time) string {
 	line("")
 	switch n := s.Backlog.Messages; {
 	case n > 0:
-		line("%s waiting (%s), the oldest since %s.%s", files(n), size(s.Backlog.Bytes), s.Backlog.Oldest.UTC().Format(dayFormat), safety(s, now))
+		line("%s waiting (%s), the oldest since %s.%s", files(n), size(s.Backlog.Bytes), s.WaitingSince().UTC().Format(dayFormat), safety(s, now))
 	default:
 		line("Nothing is waiting at the moment.")
 	}

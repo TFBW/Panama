@@ -124,15 +124,20 @@ type Publisher struct {
 type Subscription struct {
 	model.SubscriptionRef
 	About
-	Depends  string             // what relies on the files
-	Queue    bool               // whether subscribers compete for each message
+	Depends string // what relies on the files
+	Queue   bool   // whether subscribers compete for each message
+
+	// Earlier is whether it was owed, from the beginning, what the channel had
+	// already. Clients know this as its backlog. It can never be changed.
+	Earlier bool
+
 	Accounts []model.AccountRef // at least one, in order of name
 	ReviewBy time.Time          // midnight UTC, when to ask if it is still needed; zero for never
 	Created  Created
 	Version  int64
 
 	// These are ignored when creating or updating.
-	Backlog       Backlog
+	Backlog       Backlog // all that it is owed, whenever that was published
 	Activity      Activity
 	SilencedUntil time.Time // when to alert people again; zero if never silenced
 	Retention     Retention // the channel's

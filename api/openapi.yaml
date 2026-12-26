@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.23
+  version: 1.0.0-draft.24
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -4166,6 +4166,8 @@ components:
           description: A named person, as a convenience
         accounts:
           type: array
+          description: These share one view. Unless it is a queue, once any of them has acknowledged a file, none of them is owed it.
+            For each to have every file, give each a subscription.
           items:
             type: string
             description: '`{group}/{account}`'
@@ -4175,6 +4177,12 @@ components:
         queue:
           type: boolean
           description: Subscribers compete, and each message goes to only one
+          default: false
+        backlog:
+          type: boolean
+          description: Whether it began with every file that the channel still had, and not only with what was published
+            later. This can only be chosen when it is created. Files get no extra time because of it, but none counts
+            as late until it has waited for this subscription.
           default: false
         review_by:
           type:
@@ -4196,6 +4204,7 @@ components:
       - created
       - created_by
       - queue
+      - backlog
       - claimed_messages
       - review_by
       - health
@@ -4224,6 +4233,8 @@ components:
           description: A named person, as a convenience
         accounts:
           type: array
+          description: These share one view. Unless it is a queue, once any of them has acknowledged a file, none of them is owed it.
+            For each to have every file, give each a subscription.
           items:
             type: string
             description: '`{group}/{account}`'
@@ -4233,6 +4244,12 @@ components:
         queue:
           type: boolean
           description: Subscribers compete, and each message goes to only one
+          default: false
+        backlog:
+          type: boolean
+          description: Whether it began with every file that the channel still had, and not only with what was published
+            later. This can only be chosen when it is created. Files get no extra time because of it, but none counts
+            as late until it has waited for this subscription.
           default: false
         review_by:
           type:
@@ -4272,6 +4289,8 @@ components:
           - string
           - 'null'
           format: date-time
+          description: Since when the oldest pending file has waited. That is when it was published or, if later, when
+            the subscription was created.
         last_seen:
           type:
           - string

@@ -15,7 +15,7 @@ import time
 
 from playwright.sync_api import expect, sync_playwright
 
-from uiserver import NASTY, Server, Wire, ok
+from uiserver import NASTY, ROOT, Server, Wire, ok
 
 
 def new_page(browser, problems, **options):
@@ -663,6 +663,122 @@ def transferring(server, browser, problems):
     ok("uploads end with whoever started them")
 
 
+def joining(server, browser, manager, problems):
+    """Subscribing with and without a backlog, and hearing about new files."""
+    (server.folder / "join.yaml").write_text("""
+groups:
+  club:
+    accounts: {maker: {kind: system}, dana: {kind: person}, eli: {kind: system}}
+    channels:
+      results:
+        purpose: Results
+        team: Club
+        access: open
+        publishers: {maker: {purpose: Results, team: Club, accounts: [club/maker]}}
+""")
+    server.manage("apply", "join.yaml")
+    server.manage("secret", "club/maker", "--output", "maker.curlrc")
+
+    def publish(name):
+        (server.folder / name).write_text(name)
+        env = {**os.environ, "PANAMA_URL": f"http://127.0.0.1:{server.transfer}", "PANAMA_CURL": "maker.curlrc", "NO_PROXY": "*"}
+        subprocess.run(["sh", ROOT / "client/panama.sh", "send", name, "club/results"], cwd=server.folder, env=env, check=True, capture_output=True)
+
+    publish("old.csv")
+    publish("older.csv")
+    page = new_page(browser, problems)
+    page.clock.install()
+    page.goto(server.url)
+    temporary = server.manage("password", "club/dana").split()[0]
+    server.secrets.append(temporary)
+    sign_in(page, "club/dana", temporary)
+    choose(page, temporary, "several unrelated words")
+    expect(page.get_by_role("heading", level=1)).to_contain_text("attention")
+    expect(page.get_by_role("heading", name="Waiting for you")).to_have_count(0)
+
+    # Without a backlog, nothing is there, and nobody claims that it is collected.
+    said = page.locator("#said")
+    page.goto(server.url + "#/club/results")
+    box = expand(page, "Subscribe to this channel")
+    fill(box, Name="later", What_it_is_for="Only new ones", Team="Club")
+    box.get_by_role("button", name="Subscribe").click()
+    heading(page, "later")
+    expect(page.locator("main")).to_contain_text("Nothing has been collected yet. Nothing is waiting.")
+    expect(page.locator("main")).not_to_contain_text("It is being collected")
+    expect(page.locator("dt", has_text="Began with")).to_have_count(0)
+
+    # With one, what was there is waiting.
+    page.goto(server.url + "#/club/results")
+    expect(page.locator("tr", has_text="later")).to_contain_text("Nothing yet")
+    box = expand(page, "Subscribe to this channel")
+    fill(box, Name="everything", What_it_is_for="Looking around", Team="Club")
+    box.get_by_label("Which files it begins with").select_option(label="Every file that the channel still has")
+    box.get_by_role("button", name="Subscribe").click()
+    heading(page, "everything")
+    expect(page.locator("main")).to_contain_text("Nothing has been collected yet. 2 files are waiting")
+    expect(page.locator("dd", has_text="Every file that the channel still had")).to_have_count(1)
+    expect(page.locator("tr", has_text="older.csv")).to_have_count(1)
+
+    # The page says so when more arrive, without looking as if somebody asked, and
+    # without throwing away what somebody is writing.
+    news = page.locator(".news")
+    page.clock.fast_forward(61_000)
+    page.wait_for_timeout(300)
+    expect(news).to_have_count(0)
+    note = expand(page, "Add a note").get_by_label("Note")
+    note.fill("Half a thought")
+    asked = []
+    page.on("request", lambda r: asked.append(r.url) if r.url.endswith("/messages") else None)
+    publish("new.csv")
+    page.clock.fast_forward(61_000)
+    expect(news).to_contain_text("This has changed since you opened it. 3 files are waiting now.")
+    assert asked == [], f"it asked for the files by itself: {asked}"
+    expect(note).to_have_value("Half a thought")
+    news.get_by_role("button", name="Show it as it is").click()
+    expect(page.locator("tr", has_text="new.csv")).to_have_count(1)
+    expect(news).to_have_count(0)
+
+    # The first page has them too, and keeps up.
+    page.get_by_role("link", name="Attention").click()
+    waiting = page.locator(".watch").first.locator("li")
+    expect(page.get_by_role("heading", name="Waiting for you")).to_have_count(1)
+    expect(waiting).to_have_text(["3 files in everything on club/results.", "1 file in later on club/results."])
+    publish("newer.csv")
+    left = []
+    page.on("request", lambda r: left.append(r.url) if "/subscriptions/everything" in r.url else None)
+    page.clock.fast_forward(61_000)
+    expect(waiting).to_have_text(["4 files in everything on club/results.", "2 files in later on club/results."])
+
+    page.clock.fast_forward(61_000)
+    page.wait_for_timeout(300)
+    assert left == [], f"a page that nobody sees goes on asking: {left}"
+
+    # Collecting for one subscription changes nothing for the other.
+    waiting.last.get_by_role("link").click()
+    heading(page, "later")
+    page.locator("input[type=file]").set_input_files([server.folder / "new.csv", server.folder / "newer.csv"])
+    expect(said).to_have_text("2 files are whole, and marked as collected.")
+    expect(page.locator("main")).to_contain_text("It is being collected. Nothing is waiting.")
+    page.get_by_role("link", name="Attention").click()
+    expect(waiting).to_have_text(["4 files in everything on club/results."])
+    page.context.close()
+
+    # Accounts that share a view are told what that means.
+    manager.goto(server.url + "#/club/results")
+    box = expand(manager, "Add a subscription")
+    expect(box).to_contain_text("They share one view")
+    fill(box, Name="both", What_it_is_for="Sharing", Team="Club", Accounts_that_can_collect="club/dana club/eli")
+    box.get_by_role("button", name="Create subscription").click()
+    heading(manager, "both")
+    shared = "They share one view: as soon as one of them has confirmed a file, it is gone for the others."
+    expect(manager.locator("dd", has_text="club/dana, club/eli")).to_contain_text(shared)
+    expect(expand(manager, "Change this subscription").get_by_label("Which files it begins with")).to_have_count(0)
+    manager.goto(server.url + "#/club/results/subscriptions/later")
+    heading(manager, "later")
+    expect(manager.locator("dd", has_text=shared)).to_have_count(0)
+    ok("subscribing with a backlog and without, and hearing of new files")
+
+
 def test(server, browser):
     problems = []
     page = new_page(browser, problems)
@@ -791,6 +907,7 @@ def test(server, browser):
     managing(server, browser, page, problems)
 
     transferring(server, browser, problems)
+    joining(server, browser, page, problems)
 
     # Changing a password, and what becomes of other sessions.
     elsewhere = new_page(browser, problems)

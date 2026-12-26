@@ -133,7 +133,7 @@ func (a *applier) record(kind, name, list, item string, r record) error {
 				return wrap(err)
 			}
 		}
-		fmt.Fprintf(a.out, "%s %s %s\n", a.verb("created"), kind, name)
+		fmt.Fprintf(a.out, "%s %s %s%s\n", a.verb("created"), kind, name, sharing(kind, r.fields))
 		return nil
 	} else if err != nil {
 		return wrap(err)
@@ -221,6 +221,14 @@ func (a *applier) verb(did string) string {
 		return "would have " + did
 	}
 	return did
+}
+
+// sharing warns whoever expects each account of a subscription to have every file.
+func sharing(kind string, fields map[string]any) string {
+	if accounts, _ := fields["accounts"].([]any); kind == "subscription" && len(accounts) > 1 && fields["queue"] != true {
+		return fmt.Sprintf(" (its %d accounts share one view: once one has acknowledged a file, it is gone for the others)", len(accounts))
+	}
+	return ""
 }
 
 // defaults are those that are not simply empty.

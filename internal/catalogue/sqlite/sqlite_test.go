@@ -107,7 +107,9 @@ func TestOlderDatabaseIsUpdated(t *testing.T) {
 	}
 	for _, q := range []string{migrations[0], fmt.Sprintf("PRAGMA user_version = %d", baseline),
 		"INSERT INTO groups VALUES (1, 'g', '', '', '', 1, 'x/y', 1)",
-		"INSERT INTO accounts (group_id, name, title, kind, team, contact, disabled, created_at, created_by) VALUES (1, 'a', 'T', 'system', '', '', 0, 1, 'x/y')"} {
+		"INSERT INTO accounts (group_id, name, title, kind, team, contact, disabled, created_at, created_by) VALUES (1, 'a', 'T', 'system', '', '', 0, 1, 'x/y')",
+		"INSERT INTO channels VALUES (1, 1, 'c', '', 'P', 'T', '', '', 1, NULL, NULL, 'active', '', 0, 0, '', '', 0, 'UTC', 0, NULL, 1, 'x/y', 1)",
+		"INSERT INTO subscriptions (channel_id, name, title, purpose, team, contact, depends, queue, created_at, created_by) VALUES (1, 's', '', 'P', 'T', '', '', 0, 1, 'x/y')"} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
 		}
@@ -118,6 +120,10 @@ func TestOlderDatabaseIsUpdated(t *testing.T) {
 		a, err := c.GetAccount(ctx, model.AccountRef{Group: "g", Account: "a"})
 		if err != nil || a.Title != "T" || a.BelievedFrom != nil {
 			t.Errorf("%+v, %v", a, err)
+		}
+		s, err := c.GetSubscription(ctx, model.SubscriptionRef{ChannelRef: model.ChannelRef{Group: "g", Channel: "c"}, Subscription: "s"})
+		if err != nil || s.Purpose != "P" || s.Earlier {
+			t.Errorf("%+v, %v", s, err)
 		}
 		c.Close()
 	}

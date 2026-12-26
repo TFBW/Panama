@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 31, 2026-12-26. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 32, 2026-12-26. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -63,9 +63,11 @@ An organisation needing both A and B should run two servers, with the public one
 
 ### 2.1 Patterns
 
-1. Every subscription is owed every message published while it is active.
+1. Every subscription is owed every message published while it is active. It can also begin with a **backlog:** every message whose file the channel still has (5.1).
 2. If a subscription is a queue, its subscribers compete, and each message goes to only one of them.
 3. A public channel can also be read by anyone, and those reads are only counted.
+
+**One subscription is one claim to every file.** For each of several readers to have every file, give each a subscription. Accounts that share a subscription share one view: as soon as one of them has acknowledged a file, it is gone for the others. That suits a person and a script that do the same job, and nobody else, so the browser and `panama apply` both point it out.
 
 | Pattern **[Agreed]** | Arrangement |
 |---|---|
@@ -326,11 +328,19 @@ What was published while a clock was wrong keeps the wrong time.
 
 | Health | Condition |
 |---|---|
-| **Current** | Nothing pending is older than the alert threshold |
-| **Late** | Something pending is older than the threshold |
+| **Current** | Nothing has waited for longer than the alert threshold |
+| **Late** | Something has waited for longer than that |
 | **Missing data** | A delivery has been missed since the last acknowledgement |
 
 The threshold defaults to half the channel's `min_days`, leaving time for the conversation before data can be lost. Without a guarantee, it is half of `max_days`, or 7 days if there is none.
+
+**With or without a backlog.** Whoever creates a subscription chooses, with `backlog`, whether it begins with the files that the channel still has. **[Agreed]** Without, which is the default, it is owed only what is published from then on.
+
+- It is chosen once, stays on record, and cannot be changed. The event says how many files there were.
+- It works for a queue as well, such as to do all the work again. The oldest goes first.
+- **A file counts as waiting only from when the subscription was created,** so that nobody is late on the first day.
+- **A file gets no more time because of it.** Its guarantee still runs from when it was published. Otherwise anybody could fill the disk of a server by joining its open channels. So a file that is past its guarantee can go before it is collected, and then counts as missed.
+- **They are still files that somebody is owed.** Whoever takes a backlog only to look at it, and leaves most of it, is late like anybody else.
 
 Health is worked out whenever somebody asks, so it is never out of date. Only an acknowledgement ends "missing data"; fetching proves nothing. A subscription that is both late and missing data shows the second, and the metrics show both. Silencing holds back alerts, and changes neither the health nor what will be deleted.
 
@@ -666,9 +676,10 @@ Two consequences for users:
 - **The management API does everything.** The UI is an independent web app that uses it and has no private abilities. **[Agreed]**
 - **An event feed** lists everything that happens, readable from any earlier point, so other programs can send notifications or raise tickets.
 - **The browser UI** is where most administration happens in scenario B. **[Agreed]** It is at `/` on the management port. All its assets are built into the server, so it works on an air-gapped network. `management: ui:` in the settings turns it off, or replaces it with a directory of files.
-- **It opens with what needs attention,** in sentences, the most urgent first, from `GET /v1/-/attention`. Addresses in it have the layout of the API, such as `/#/isp-ops/frobnicator-logs/subscriptions/billing`, so that an alert can link to the page about it.
+- **It opens with what needs attention,** in sentences, the most urgent first, from `GET /v1/-/attention`. Before that, it says what is waiting for whoever is looking. Addresses in it have the layout of the API, such as `/#/isp-ops/frobnicator-logs/subscriptions/billing`, so that an alert can link to the page about it.
 - **It can create and change every kind of record,** and offers people only what they may do. Moving channels between servers is left to the command line. An edit sends only the fields that somebody changed, so that the record of who changed what stays true. Whatever cannot be undone asks first, and says who or what it affects.
 - **Secrets and temporary passwords are shown once.** A secret can be saved as a file for `curl`.
+- **A page about a subscription says when it is out of date,** and offers to show it again. It does not do that by itself, because somebody may be writing in it. Nor does it ask for the list of files, because that goes on record as a sign of life (5.1), and a forgotten browser is not one.
 - **An account's page shows everything it has a part in,** in any group, because that is what would suffer if it were disabled.
 - **It also handles files.** To upload, it must hash the file first; browsers' built-in hashing needs HTTPS and the whole file in memory, so the UI carries its own.
 - **A file is sent as soon as it is chosen, and published only when somebody says so.** Uploads go on while they look at other pages, and by themselves after a lost connection. After closing the browser, choosing the same file again goes on from where it was. They end when that person signs out.
@@ -845,7 +856,7 @@ Adopted for now. **[Agreed]** The last column is what would show that a decision
 |---|---|---|
 | 1 | Basic authentication over plain HTTP works only from networks listed as trusted | Administrators routinely list every network to make things work |
 | 2 | Local accounts only; OIDC or LDAP can be added as a module | People leave and their accounts linger |
-| 3 | A new subscription gets no backlog | New subscribers keep asking publishers to send files again |
+| 3 | A new subscription gets no backlog unless it asks for one | People keep ending subscriptions to make them again with a backlog |
 | 4 | Designed for 100 GB per file and 1 TB per day | Real volumes approach half of either |
 | 5 | One server, no failover | An outage loses data that senders could not hold and retry |
 | 6 | Administrators can read file contents, and every read is audited | A tenant objects, or the audit log shows it is never needed |

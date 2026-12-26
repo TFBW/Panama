@@ -99,6 +99,7 @@ type DumpedRelation struct {
 
 	Depends          string    `json:"depends,omitempty"`
 	Queue            bool      `json:"queue,omitempty"`
+	Earlier          bool      `json:"backlog,omitempty"`
 	ReviewBy         time.Time `json:"review_by,omitzero"`
 	SilencedUntil    time.Time `json:"silenced_until,omitzero"`
 	Seen             time.Time `json:"last_seen,omitzero"`
@@ -269,7 +270,7 @@ func (d ChannelDump) Records(as model.ChannelRef) (out Records, err error) {
 		out.Publishers = append(out.Publishers, r)
 	}
 	for _, s := range d.Subscriptions {
-		r := Subscription{SubscriptionRef: model.SubscriptionRef{ChannelRef: as, Subscription: s.Name}, About: s.About, Depends: s.Depends, Queue: s.Queue, ReviewBy: s.ReviewBy,
+		r := Subscription{SubscriptionRef: model.SubscriptionRef{ChannelRef: as, Subscription: s.Name}, About: s.About, Depends: s.Depends, Queue: s.Queue, Earlier: s.Earlier, ReviewBy: s.ReviewBy,
 			Created: s.Created, SilencedUntil: s.SilencedUntil, Ended: s.Ended,
 			Activity: Activity{Seen: s.Seen, Fetched: s.Fetched, Acknowledged: s.Acknowledged, Missed: s.Missed, Acknowledgements: s.Acknowledgements, Misses: s.Misses}}
 		if r.Accounts, err = all(s.Accounts); err != nil {

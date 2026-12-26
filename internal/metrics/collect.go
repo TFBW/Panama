@@ -111,7 +111,7 @@ func Records(ctx context.Context, c catalogue.Catalogue, group string, now time.
 	subscriptions("panama_subscription_pending_messages", "gauge", "Messages waiting, including those claimed.", value(func(x sub) float64 { return float64(x.Backlog.Messages) }))
 	subscriptions("panama_subscription_pending_bytes", "gauge", "Size of the messages waiting.", value(func(x sub) float64 { return float64(x.Backlog.Bytes) }))
 	subscriptions("panama_subscription_claimed_messages", "gauge", "Messages claimed from a queue and not finished.", value(func(x sub) float64 { return float64(x.Backlog.Claimed) }))
-	subscriptions("panama_subscription_oldest_pending_timestamp_seconds", "gauge", "When the oldest message waiting was published.", when(func(x sub) time.Time { return x.Backlog.Oldest }))
+	subscriptions("panama_subscription_oldest_pending_timestamp_seconds", "gauge", "Since when the oldest message waiting has waited.", when(func(x sub) time.Time { return x.WaitingSince() }))
 	subscriptions("panama_subscription_oldest_claimed_timestamp_seconds", "gauge", "When the oldest unfinished claim was made.", when(func(x sub) time.Time { return x.Backlog.OldestClaim }))
 	subscriptions("panama_subscription_first_loss_timestamp_seconds", "gauge", "When the next message can be lost, if it is not collected.", when(sub.FirstLoss))
 	subscriptions("panama_subscription_last_ack_timestamp_seconds", "gauge", "When a message was last acknowledged.", when(func(x sub) time.Time { return x.Activity.Acknowledged }))

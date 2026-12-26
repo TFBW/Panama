@@ -331,4 +331,6 @@ CREATE INDEX events_by_time ON events (at);
 CREATE INDEX notes_by_subject ON notes (channel_id, publisher_id, subscription_id, id);
 `, `
 ALTER TABLE accounts ADD COLUMN believed_from TEXT NOT NULL DEFAULT '[]'; -- JSON
+`, `
+ALTER TABLE subscriptions ADD COLUMN backlog INTEGER NOT NULL DEFAULT 0; -- whether it began with what was there already
 `}

@@ -256,6 +256,16 @@ func (w *world) step() (string, func(*side) string) {
 	case x < 194 && w.IntN(8) == 0:
 		p := pick(w, w.pubs)
 		return "end publisher", func(s *side) string { return failure(s.EndPublisher(ctx, p, w.note())) }
+	case x < 195 && len(w.subs) < 16:
+		n := catalogue.Subscription{SubscriptionRef: model.SubscriptionRef{ChannelRef: ch, Subscription: fmt.Sprint("new-", len(w.subs))}, About: catalogue.About{Purpose: "P", Team: "T"},
+			Queue: w.IntN(2) == 0, Earlier: w.IntN(3) > 0, Accounts: w.accounts[1:], Created: catalogue.Created{At: at, By: "g/boss"}}
+		return "subscribe", func(s *side) string {
+			err := s.CreateSubscription(ctx, n)
+			if err == nil && s == w.model {
+				w.subs = append(w.subs, n.SubscriptionRef)
+			}
+			return failure(err)
+		}
 	default:
 		r := catalogue.Retention{MinDays: w.IntN(7)}
 		if w.IntN(2) == 0 {
@@ -306,7 +316,7 @@ func (w *world) describe(s *side) string {
 	fmt.Fprintln(&b, es, failure(err))
 	for _, r := range w.subs {
 		x, err := s.GetSubscription(ctx, r)
-		fmt.Fprintf(&b, "%v %+v %+v %v %v %v %v\n", r, x.Backlog, x.Activity, x.Ended, x.Health(w.now), x.FirstLoss(), failure(err))
+		fmt.Fprintf(&b, "%v %v %v %+v %+v %v %v %v %v\n", r, x.Earlier, x.WaitingSince(), x.Backlog, x.Activity, x.Ended, x.Health(w.now), x.FirstLoss(), failure(err))
 		ts, err := s.Collections(ctx, r, 10)
 		fmt.Fprintln(&b, ts, failure(err))
 	}

@@ -80,8 +80,14 @@ func (p Publisher) Creation() Event {
 	return audited("publisher.created", p.Group, p.String(), p.Created, Data{"accounts": names(p.Accounts)})
 }
 
+// Creation is for when a subscription begins. Its Backlog must be right if it is
+// owed what the channel had already.
 func (s Subscription) Creation() Event {
-	return audited("subscription.created", s.Group, s.String(), s.Created, Data{"accounts": names(s.Accounts)})
+	d := Data{"accounts": names(s.Accounts)}
+	if s.Earlier {
+		d["backlog"] = s.Backlog.Messages
+	}
+	return audited("subscription.created", s.Group, s.String(), s.Created, d)
 }
 
 func (c Credential) Creation() Event {

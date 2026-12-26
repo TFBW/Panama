@@ -36,10 +36,10 @@ const day = (name, label, options) => ({ name, make: (value) => field(name, labe
 const pick = (name, label, options, more) => ({ name, make: (value) => choice(name, label, options, { ...more, value: value === undefined ? undefined : String(value) }), read: (s) => ({ true: true, false: false })[s] ?? s });
 
 // accounts is a list of accounts, one to a line, so that many can be pasted.
-const accounts = (label, group, known) => ({
+const accounts = (label, group, known, more = "") => ({
   name: "accounts",
   make: (value) => {
-    const list = field("accounts", label, { rows: 3, hint: "One on each line, such as isp-ops/site1.", value: value?.join("\n"), spellcheck: "false", autocapitalize: "none" });
+    const list = field("accounts", label, { rows: 3, hint: `One on each line, such as isp-ops/site1.${more}`, value: value?.join("\n"), spellcheck: "false", autocapitalize: "none" });
     if (!known?.length) return list;
     const input = list.querySelector("textarea");
     const from = choice("", `Accounts of ${group}`, known.map((a) => [`${group}/${a.name}`, `${a.name}${a.title ? `: ${a.title}` : ""}${a.disabled ? " (disabled)" : ""}`]));
@@ -109,8 +109,9 @@ export const subscriptionFields = (create, group, known, self) => [
   words("depends", "What depends on it", { rows: 2, hint: "What would go wrong without the files." }),
   team, contact, title,
   pick("queue", "How files are collected", [["false", "As a list: every file is there until it is acknowledged"], ["true", "As a queue: several workers share the files, and each file goes to one of them"]]),
+  create && pick("backlog", "Which files it begins with", [["false", "None: only what is published from now on"], ["true", "Every file that the channel still has"]], { hint: "This can never be changed. Old files are not kept for any longer because of it." }),
   day("review_by", "Ask whether it is still needed on", { hint: create ? "Leave it empty for the usual time." : "Leave it empty never to ask." }),
-  !self && accounts("Accounts that can collect", group, known),
+  !self && accounts("Accounts that can collect", group, known, " They share one view: as soon as one of them has confirmed a file, it is gone for the others. For each to have every file, make a subscription for each."),
 ];
 
 const flat = (fields) => fields.filter(Boolean).flatMap((f) => (f.fields ? f.fields : [f]));

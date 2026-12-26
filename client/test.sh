@@ -238,6 +238,18 @@ as loader
 client/panama.sh list $channel/billing 2>&1 >"$dir/ignored" | grep -qx "panama: $channel is deprecated. Use the new one" || fail "a subscriber was not warned"
 api $channel/subscriptions/jobs/end --json '{"reason":"Testing is over"}' | grep -q '"ended":"' || fail "ending a subscription"
 if client/panama.sh claim $channel/jobs 2>"$dir/advice" || ! grep -q "has ended" "$dir/advice"; then fail "working on a queue that has ended"; fi
+# Somebody who comes later can have what is there already, or not.
+as admin2
+for b in true false; do
+  printf 'groups: {isp-ops: {channels: {frobnicator-logs: {subscriptions: {backlog-%s: {purpose: P, team: T, backlog: %s, accounts: [billing/loader]}}}}}}\n' $b $b >"$dir/backlog.yaml"
+  manage apply "$dir/backlog.yaml" >"$dir/ignored"
+done
+as loader
+there=$(api "$channel/messages?limit=1000" | grep -o '"content_available":true' | wc -l)
+got=$(client/panama.sh list $channel/backlog-true 2>"$dir/ignored" | wc -l)
+[ "$there" -gt 1 ] && [ "$got" -eq "$there" ] || fail "a backlog has $got files, and the channel has $there"
+[ -z "$(client/panama.sh list $channel/backlog-false 2>"$dir/ignored")" ] || fail "there is a backlog that nobody asked for"
+for b in true false; do api $channel/subscriptions/backlog-$b/end --json '{"reason":"Testing is over"}' >"$dir/ignored"; done
 as admin2
 manage apply "$dir/queue.yaml" 2>&1 | grep -q "it ended at" || fail "apply did not notice that a subscription has ended"
 echo "ok: endings"

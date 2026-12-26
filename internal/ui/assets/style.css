@@ -43,6 +43,8 @@ main:focus { outline: none; }
 .warning p { max-width: 70rem; margin: 0 auto; }
 
 main { max-width: 72rem; margin: 0 auto; padding: 2rem 1.25rem 6rem; }
+.news { background: var(--late-wash); padding: .5rem 1rem; margin: 0 0 1rem; display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem .75rem; }
+.news p, .news button { margin: 0; }
 .trail { margin: 0 0 .75rem; color: var(--soft); }
 
 /* What needs attention: one sentence each, with a bar for how bad it is. */

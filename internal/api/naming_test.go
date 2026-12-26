@@ -1,10 +1,13 @@
 package api_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TFBW/Panama/internal/config"
+	"github.com/TFBW/Panama/internal/metrics"
 )
 
 const preview = "/v1/-/util/preview?channel=isp/logs"
@@ -67,6 +70,55 @@ func TestOpenChannel(t *testing.T) {
 	f.want("a manager adds others", f.post(manager, list, strings.Replace(strings.Replace(own, "mine", "theirs", 1), reader, site, 1)), 201, "")
 	f.want("other things are not open", f.post(reader, "/v1/isp/logs/publishers", strings.Replace(own, "mine", "p", 1)), 403, "")
 	f.want("leave", f.post(reader, list+"/mine/end", `{"reason":"done"}`), 200, "")
+}
+
+func TestBacklog(t *testing.T) {
+	f, _ := withManager(t)
+	const list = "/v1/isp/logs/subscriptions"
+	f.api.Events = metrics.NewEvents()
+	// These files are older than the alert allows, but not than the guarantee.
+	now := f.storage.Now
+	at := now().Truncate(time.Second)
+	f.storage.Now = func() time.Time { return at.Add(-10 * 24 * time.Hour) }
+	first, second := f.send([]byte("the first"), "1"), f.send([]byte("the second"), "2")
+	f.storage.Now = func() time.Time { return at }
+	add := func(name, rest string) response {
+		return f.post(manager, list, `{"name":"`+name+`","purpose":"P","team":"T","accounts":["`+reader+`"]`+rest+`}`)
+	}
+	f.has("without", f.want("without", add("without", ""), 201, ""), `{"backlog":false,"pending_messages":0,"oldest_pending":null}`)
+	with := f.want("with", add("with", `,"backlog":true`), 201, "")
+	f.has("with", with, `{"backlog":true,"pending_messages":2,"health":"current"}`)
+	var about struct {
+		Created string `json:"created"`
+		Oldest  string `json:"oldest_pending"`
+	}
+	f.decode(with, &about)
+	if about.Oldest != about.Created {
+		t.Errorf("a file has waited since %s for a subscription that began at %s", about.Oldest, about.Created)
+	}
+	if got := f.want("list", f.do(reader, "GET", list+"/with/messages", nil), 200, first).text; strings.Count(got, "\n") != 2 || strings.Index(got, first) > strings.Index(got, second) {
+		t.Errorf("it is owed %q", got)
+	}
+	f.want("collect what is old", f.do(reader, "GET", list+"/with/messages/"+first+"/content", nil), 200, "the first")
+	f.want("but not without", f.do(reader, "GET", list+"/without/messages/"+first+"/content", nil), 404, "")
+	f.want("too late to choose", f.patch(manager, list+"/without", `"1"`, `{"backlog":true}`), 422, "only be chosen when it is created")
+	f.want("or to change", f.patch(manager, list+"/with", with.Header.Get("ETag"), `{"backlog":null}`), 422, "only be chosen when it is created")
+	f.want("saying it again", f.patch(manager, list+"/with", with.Header.Get("ETag"), `{"backlog":true,"title":"T"}`), 200, `"title":"T"`)
+	f.want("the record", f.do(admin, "GET", "/v1/-/audit?limit=3", nil), 200, `"backlog":2`)
+
+	// Whatever says how long files have waited goes by when they were first owed.
+	f.want("what to ask", f.do(admin, "GET", list+"/with/follow-up", nil), 200, "2 files are waiting (19 bytes), the oldest since "+at.UTC().Format("Monday 2 January 2006"))
+	f.want("metrics", f.do(manager, "GET", "/v1/isp/-/metrics", nil), 200, fmt.Sprintf(`panama_subscription_oldest_pending_timestamp_seconds{group="isp",channel="logs",subscription="with"} %d`, at.Unix()))
+	late := func(want bool) {
+		f.Helper()
+		since := `"subscription":"with","title":"T","team":"T","since":"` + at.UTC().Format(time.RFC3339) + `"`
+		if got := f.want("attention", f.do(admin, "GET", "/v1/-/attention", nil), 200, "").text; strings.Contains(got, since) != want {
+			f.Errorf("late should be %v: %s", want, got)
+		}
+	}
+	late(false)
+	f.storage.Now = func() time.Time { return at.Add(8 * 24 * time.Hour) }
+	late(true)
 }
 
 func TestSeeSettings(t *testing.T) {

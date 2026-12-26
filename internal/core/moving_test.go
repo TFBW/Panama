@@ -45,7 +45,7 @@ func busy(t *testing.T, s *core.Storage) (queued, waiting []byte) {
 	ch.Naming, ch.Open, ch.MaxFile = catalogue.Naming{Template: "{seq}_{name}", Unique: true, TimeZone: "Australia/Sydney"}, true, &largest
 	must(c.UpdateChannel(ctx, ch, by()))
 	jobs := model.SubscriptionRef{ChannelRef: logs, Subscription: "jobs"}
-	must(c.CreateSubscription(ctx, catalogue.Subscription{SubscriptionRef: jobs, About: ch.About, Depends: "D", Queue: true, Accounts: []model.AccountRef{reader, other}, ReviewBy: mover.At, Created: by()}))
+	must(c.CreateSubscription(ctx, catalogue.Subscription{SubscriptionRef: jobs, About: ch.About, Depends: "D", Queue: true, Earlier: true, Accounts: []model.AccountRef{reader, other}, ReviewBy: mover.At, Created: by()}))
 	gone := model.SubscriptionRef{ChannelRef: logs, Subscription: "gone"}
 	must(c.CreateSubscription(ctx, catalogue.Subscription{SubscriptionRef: gone, About: ch.About, Accounts: []model.AccountRef{other}, Created: by()}))
 	extra := model.PublisherRef{ChannelRef: logs, Publisher: "extra"}
@@ -156,6 +156,9 @@ func TestMoveChannel(t *testing.T) {
 		d := dump(t, from, logs, core.AllMessages, true)
 		if len(d.Messages) != 4 || len(d.Credentials) != 3 || len(d.Accounts) != 3 || len(d.Publishers) != 2 || len(d.Subscriptions) != 3 {
 			t.Errorf("the dump has %d messages, %d credentials, %d accounts, %d publishers and %d subscriptions", len(d.Messages), len(d.Credentials), len(d.Accounts), len(d.Publishers), len(d.Subscriptions))
+		}
+		if i := slices.IndexFunc(d.Subscriptions, func(s catalogue.DumpedRelation) bool { return s.Name == "jobs" }); !d.Subscriptions[i].Earlier {
+			t.Error("the dump does not say that a subscription began with a backlog")
 		}
 		to := empty(t, from)
 

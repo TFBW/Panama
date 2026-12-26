@@ -154,6 +154,40 @@ groups:
 	}
 }
 
+// A backlog is chosen once. Accounts that share a view are pointed out once too.
+func TestApplySubscriptions(t *testing.T) {
+	c, cat := setup(t)
+	file := `
+groups:
+  a:
+    accounts: {one: {kind: system}, two: {kind: system}}
+    channels:
+      c:
+        purpose: P
+        team: T
+        subscriptions:
+          all: {purpose: P, team: T, accounts: [a/one], backlog: true}
+          both: {purpose: P, team: T, accounts: [a/one, a/two], backlog: false}
+          queue: {purpose: P, team: T, accounts: [a/one, a/two], queue: true}
+`
+	out, _ := run(t, c, file, false, counts{Created: 7, Unlisted: 1})
+	const shared = "created subscription a/c/both (its 2 accounts share one view: once one has acknowledged a file, it is gone for the others)\n"
+	if !strings.Contains(out, shared) || strings.Count(out, "share") != 1 {
+		t.Errorf("it says\n%s", out)
+	}
+	all := model.SubscriptionRef{ChannelRef: model.ChannelRef{Group: "a", Channel: "c"}, Subscription: "all"}
+	if s, err := cat.GetSubscription(ctx, all); err != nil || !s.Earlier {
+		t.Errorf("subscription is %+v, %v", s, err)
+	}
+	if out, _ := run(t, c, file, false, counts{Unchanged: 7, Unlisted: 1}); out != "" {
+		t.Errorf("the second time, it says\n%s", out)
+	}
+	_, err := Apply(ctx, c, strings.NewReader(strings.Replace(file, "backlog: true", "backlog: false", 1)), false, new(bytes.Buffer))
+	if err == nil || !strings.Contains(err.Error(), "line 10: subscription a/c/all") || !strings.Contains(err.Error(), "when it is created") {
+		t.Errorf("changing it: %v", err)
+	}
+}
+
 func TestRefusedBeforeStarting(t *testing.T) {
 	c, cat := setup(t)
 	for text, want := range map[string]string{

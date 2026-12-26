@@ -65,7 +65,7 @@ func (s *Server) attention(w http.ResponseWriter, r *http.Request, by caller) er
 		case catalogue.MissingData:
 			add("missing_data", x.Activity.Missed, x.FirstLoss(), x.Backlog.Messages)
 		case catalogue.Late:
-			add("late", x.Backlog.Oldest, x.FirstLoss(), x.Backlog.Messages)
+			add("late", x.WaitingSince(), x.FirstLoss(), x.Backlog.Messages)
 		}
 		if x.ReviewDue(now) {
 			add("review_due", x.ReviewBy, time.Time{}, 0)

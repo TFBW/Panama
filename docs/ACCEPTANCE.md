@@ -154,7 +154,24 @@ as other; client/panama.sh done "$(cut -f1 lost)" || echo "it was taken away"
 - `working` shows what the dead worker left. The next claim gets that job, because it is the oldest.
 - **Is it right that Panama never gives a job back by itself?** It was left to other systems on purpose.
 
-### 2.6 Silence is noticed
+### 2.6 Joining late, with a backlog or without
+
+```sh
+as admin
+for b in true false; do
+  printf 'groups: {test: {channels: {logs: {subscriptions: {backlog-%s: {purpose: Came later, team: Testing, backlog: %s, accounts: [test/other]}}}}}}\n' $b $b >join.yaml
+  ./panama apply --server $M join.yaml | head -1
+done
+as other
+client/panama.sh list test/logs/backlog-true
+client/panama.sh list test/logs/backlog-false
+for b in true false; do api test/logs/subscriptions/backlog-$b/end --json '{"reason": "Only a test"}' >ended; done
+```
+
+- One has every file that was there, even though others have collected it. The other has none.
+- **Is it right that the files are owed,** so that whoever only wanted a look is chased after a week?
+
+### 2.7 Silence is noticed
 
 By now `test/logs/archive` has collected nothing for more than two minutes, and
 `test/logs/nightly` has sent nothing for more than three. If not, wait.
@@ -167,11 +184,11 @@ api test/logs/subscriptions/archive/follow-up
 ```
 
 - Would the draft message make sense to whoever got it, a year from now?
-- In the browser (2.10), do the same from the first page. Try each answer: it is broken, it is not
+- In the browser (2.11), do the same from the first page. Try each answer: it is broken, it is not
   needed, that is the wrong person.
 - Collect the files. The alert goes away by itself.
 
-### 2.7 Before turning something off
+### 2.8 Before turning something off
 
 ```sh
 as admin
@@ -188,7 +205,7 @@ as admin; printf 'groups: {test: {channels: {logs: {stage: active, notice: ""}}}
 - Everybody who still uses the channel is told, without asking.
 - **This is what the project is for.** Would it have helped at Optus?
 
-### 2.8 Keeping, deleting and shredding
+### 2.9 Keeping, deleting and shredding
 
 First, a file that is promised for a day, and must be gone after it.
 
@@ -219,7 +236,7 @@ send test/kept
 - Once `kept` no longer promises anything, there is room again.
 - **Is refusing right?** The other choice is to break the promise.
 
-### 2.9 Who is who
+### 2.10 Who is who
 
 ```sh
 as admin
@@ -239,7 +256,7 @@ api "-/audit?limit=5"
 - If you use a proxy, do the check in [PROXIES.md](PROXIES.md), and list `ADDRESS via PROXY`.
 - `disabled` and `believed_from` are in the audit log, with what was there before.
 
-### 2.10 In a browser
+### 2.11 In a browser
 
 ```sh
 ./panama password --server $M test/admin
@@ -258,7 +275,7 @@ As `test/pat`, who is an ordinary person:
 5. Collect it from `test/reports/pat`: download it, and give it back to say that you have it. **Is that
    extra step worth it?** Try giving back the wrong file.
 
-### 2.11 Copies, moving, and a clock that jumps
+### 2.12 Copies, moving, and a clock that jumps
 
 Follow [MOVING.md](MOVING.md) as somebody would who had never seen it, and move `test/logs` to a
 second server while a script keeps sending to it. Nothing may be lost; something may arrive twice.
@@ -267,7 +284,7 @@ Then, on a machine whose clock you can spoil: stop the server, set the clock 40 
 it. Nothing may be deleted. The first page in the browser says what happened, and an administrator can
 accept it. Put the clock right instead, and the alarm goes away.
 
-### 2.12 Metrics
+### 2.13 Metrics
 
 Follow [METRICS.md](METRICS.md) with your own VictoriaMetrics. Stop the server, and separately the
 whole machine: both must raise an alarm. Look at the metrics as you would for a real service. **What
@@ -287,7 +304,7 @@ These are the gaps in what has been tested so far. The first four matter most.
 |---|---|---|
 | **3.1** | 2.1 and 2.2 from the **oldest systems** that you have, with their own `curl` and shell | Old clients are why ITFTU was painful. Only `curl` 8.5 has been used. HTTPS from them is a separate question |
 | **3.2** | Cut the **power** during an upload, and just after a publish succeeds | Every run of the tests kills the program 25 times while it works. That says nothing about disks that lie about having written |
-| **3.3** | Everything in 2.9 with **IPv6** | It has only been simulated |
+| **3.3** | Everything in 2.10 with **IPv6** | It has only been simulated |
 | **3.4** | `python3 test/webdriver.py firefox`, then use the UI in **Firefox** | Only Chrome and WebKit have been used. `pip install selenium` first |
 | **3.5** | A file as large as your largest, **100 GB** or so | The largest so far was 5 GB |
 | **3.6** | Your busiest hour: that many clients and files at once | There has been no test of sustained load. The design assumes at most 1 TB a day |

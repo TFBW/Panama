@@ -456,6 +456,7 @@ type subscriptionInput struct {
 	aboutInput
 	Depends  string   `json:"depends"`
 	Queue    bool     `json:"queue"`
+	Backlog  bool     `json:"backlog"`
 	ReviewBy *string  `json:"review_by"`
 	Accounts []string `json:"accounts"`
 }
@@ -628,7 +629,7 @@ func (s *Server) showPublisher(p catalogue.Publisher) any {
 }
 
 func subscriptionFields(p catalogue.Subscription) subscriptionInput {
-	return subscriptionInput{aboutInput: aboutOf(p.Subscription, p.About), Depends: p.Depends, Queue: p.Queue, ReviewBy: dateOrNull(p.ReviewBy), Accounts: names(p.Accounts)}
+	return subscriptionInput{aboutInput: aboutOf(p.Subscription, p.About), Depends: p.Depends, Queue: p.Queue, Backlog: p.Earlier, ReviewBy: dateOrNull(p.ReviewBy), Accounts: names(p.Accounts)}
 }
 
 func (s *Server) showSubscription(p catalogue.Subscription) any {
@@ -654,7 +655,7 @@ func (s *Server) showSubscription(p catalogue.Subscription) any {
 		Ended            *string          `json:"ended"`
 		createdJSON
 	}{subscriptionFields(p), p.ChannelRef.String(), p.Health(now),
-		p.Backlog.Messages, p.Backlog.Bytes, stampOrNull(p.Backlog.Oldest), p.Backlog.Claimed,
+		p.Backlog.Messages, p.Backlog.Bytes, stampOrNull(p.WaitingSince()), p.Backlog.Claimed,
 		stampOrNull(p.Activity.LastSeen()), stampOrNull(p.Activity.Fetched), stampOrNull(p.Activity.Acknowledged),
 		p.Activity.Misses, stampOrNull(p.Activity.Missed), silenced, stampOrNull(p.Ended), origin(p.Created)}
 }
@@ -737,7 +738,7 @@ func (s *Server) subscriptions() kind[catalogue.Subscription, subscriptionInput]
 		show:   s.showSubscription,
 		set: func(r *http.Request, p *catalogue.Subscription, in subscriptionInput) (err error) {
 			p.SubscriptionRef = model.SubscriptionRef{ChannelRef: pathChannel(r), Subscription: in.Name}
-			p.About, p.Depends, p.Queue = in.about(), in.Depends, in.Queue
+			p.About, p.Depends, p.Queue, p.Earlier = in.about(), in.Depends, in.Queue, in.Backlog
 			if p.ReviewBy, err = parseDate(in.ReviewBy); err != nil {
 				return err
 			}

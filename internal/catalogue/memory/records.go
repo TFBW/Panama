@@ -366,7 +366,16 @@ func (c *Catalogue) CreateSubscription(_ context.Context, s catalogue.Subscripti
 	s.Ended = time.Time{}
 	s.Created, s.Version, s.Accounts = clip(s.Created), 1, sorted(s.Accounts)
 	s.Activity, s.SilencedUntil = catalogue.Activity{}, time.Time{}
-	return c.added(add(c.subscriptions, s.SubscriptionRef, subscription{Subscription: s}), s.Creation())
+	var owed []*delivery
+	if s.Earlier {
+		for _, m := range c.messages {
+			if m.publisher.ChannelRef == s.ChannelRef && !m.done {
+				owed = append(owed, &delivery{m: m, state: catalogue.Waiting})
+			}
+		}
+	}
+	s.Backlog = catalogue.Backlog{Messages: int64(len(owed))} // only for the event; it is worked out each time
+	return c.added(add(c.subscriptions, s.SubscriptionRef, subscription{Subscription: s, deliveries: owed}), s.Creation())
 }
 
 // complete fills in what is worked out from elsewhere.
@@ -430,6 +439,9 @@ func (c *Catalogue) UpdateSubscription(_ context.Context, s catalogue.Subscripti
 		return ended("subscription", s.SubscriptionRef)
 	}
 	s.Ended = time.Time{}
+	if err := s.CanFollow(old.Subscription); err != nil {
+		return err
+	}
 	if err := c.checkRelation(s.ChannelRef, s.Accounts); err != nil {
 		return err
 	}

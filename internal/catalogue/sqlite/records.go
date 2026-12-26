@@ -369,7 +369,7 @@ const (
 func (k kind) columns() []string {
 	common := []string{"title", "purpose", "team", "contact"}
 	if k == subscribing {
-		return append(common, "depends", "queue", "review_by")
+		return append(common, "depends", "queue", "backlog", "review_by")
 	}
 	return append(common, "expected_gap_hours")
 }
@@ -377,7 +377,7 @@ func (k kind) columns() []string {
 func (k kind) values(r relation) []any {
 	common := []any{r.about.Title, r.about.Purpose, r.about.Team, r.about.Contact}
 	if k == subscribing {
-		return append(common, r.subscription.Depends, r.subscription.Queue, orNever(r.subscription.ReviewBy))
+		return append(common, r.subscription.Depends, r.subscription.Queue, r.subscription.Earlier, orNever(r.subscription.ReviewBy))
 	}
 	return append(common, r.publisher.ExpectedGapHours)
 }
@@ -386,7 +386,7 @@ func (k kind) values(r relation) []any {
 func (k kind) sel() string {
 	own := "x.expected_gap_hours, x.last_published_at, x.messages, x.bytes, x.ended_at, c.stage"
 	if k == subscribing {
-		own = `x.depends, x.queue, x.review_by, x.silenced_until, x.seen_at, x.fetched_at, x.acknowledged_at, x.missed_at, x.acknowledgements, x.misses,
+		own = `x.depends, x.queue, x.backlog, x.review_by, x.silenced_until, x.seen_at, x.fetched_at, x.acknowledged_at, x.missed_at, x.acknowledgements, x.misses,
 			c.min_days, c.max_days, c.alert_after_days, x.ended_at`
 	}
 	return fmt.Sprintf(`SELECT g.name, c.name, x.id, x.name, x.title, x.purpose, x.team, x.contact, x.created_at, x.created_by, x.version, %s
@@ -398,7 +398,7 @@ func (k kind) scan(rows *sql.Rows) (r relation, err error) {
 	into := []any{&ch.Group, &ch.Channel, &r.id, &r.name, &r.about.Title, &r.about.Purpose, &r.about.Team, &r.about.Contact, milli{&r.created.At}, &r.created.By, &r.version}
 	if k == subscribing {
 		s := &r.subscription
-		into = append(into, &s.Depends, &s.Queue, milli{&s.ReviewBy}, milli{&s.SilencedUntil}, milli{&s.Activity.Seen}, milli{&s.Activity.Fetched},
+		into = append(into, &s.Depends, &s.Queue, &s.Earlier, milli{&s.ReviewBy}, milli{&s.SilencedUntil}, milli{&s.Activity.Seen}, milli{&s.Activity.Fetched},
 			milli{&s.Activity.Acknowledged}, milli{&s.Activity.Missed}, &s.Activity.Acknowledgements, &s.Activity.Misses,
 			&s.Retention.MinDays, &s.Retention.MaxDays, &s.Retention.AlertAfterDays, milli{&s.Ended})
 	} else {
@@ -419,10 +419,20 @@ func (k kind) create(ctx context.Context, c *Catalogue, ch model.ChannelRef, wha
 		if err := allows(ctx, tx, ch, channel, catalogue.Stage.Publishing); err != nil {
 			return err
 		}
-		if _, err := k.insert(ctx, tx, channel, what, r); err != nil {
+		id, err := k.insert(ctx, tx, channel, what, r)
+		if err != nil {
 			return err
 		}
 		if k == subscribing {
+			if r.subscription.Earlier {
+				res, err := tx.ExecContext(ctx, "INSERT INTO deliveries (subscription_id, message_seq) SELECT ?, seq FROM messages WHERE channel_id = ? AND needs_content = 1", id, channel)
+				if err != nil {
+					return err
+				}
+				if r.subscription.Backlog.Messages, err = res.RowsAffected(); err != nil {
+					return err
+				}
+			}
 			return record(ctx, tx, r.toSubscription().Creation())
 		}
 		return record(ctx, tx, r.toPublisher().Creation())
@@ -468,6 +478,11 @@ func (k kind) update(ctx context.Context, c *Catalogue, ch model.ChannelRef, wha
 		old, err := k.query(ctx, tx, "WHERE x.id = ?", id)
 		if err != nil {
 			return err
+		}
+		if k == subscribing {
+			if err := r.toSubscription().CanFollow(old[0].toSubscription()); err != nil {
+				return err
+			}
 		}
 		if err := update(ctx, tx, string(k)+" "+what, string(k)+"s", strings.Join(k.columns(), " = ?, ")+" = ?", id, r.version, k.values(r)...); err != nil {
 			return err
