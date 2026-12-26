@@ -31,12 +31,16 @@ On the server:
 
 From anywhere that can reach the management port:
 
-  panama apply  [--server URL] --as FILE [--dry-run] CONTENTS.yaml
+  panama apply  [--server URL] --as FILE [--dry-run] [--unlisted] CONTENTS.yaml
   panama secret [--server URL] --as FILE GROUP/ACCOUNT [--output FILE]
   panama password [--server URL] --as FILE GROUP/ACCOUNT [--output FILE]
   panama export [--server URL] --as FILE GROUP/CHANNEL --output FILE
   panama import [--server URL] --as FILE FILE [--dry-run]
   panama fill   [--server URL] --as FILE GROUP/CHANNEL --from URL --from-as FILE
+
+Anywhere:
+
+  panama version
 
 "init" sets up a new server and its first administrator.
 "serve" runs the server.
@@ -60,7 +64,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	commands := map[string]func(context.Context, []string) error{"init": initialise, "serve": serve, "apply": applyFile, "secret": secret, "password": password,
-		"dump": dumpAll, "restore": restoreAll, "export": exportChannel, "import": importChannel, "fill": fill}
+		"dump": dumpAll, "restore": restoreAll, "export": exportChannel, "import": importChannel, "fill": fill, "version": sayVersion, "--version": sayVersion}
 	var command func(context.Context, []string) error
 	if len(os.Args) > 1 {
 		command = commands[os.Args[1]]

@@ -34,6 +34,7 @@ func NewEvents() *Events {
 
 // Server is what to report about the server as a whole.
 type Server struct {
+	Version      string        // of Panama
 	ClockJump    time.Duration // zero if all is well
 	FreeBytes    int64
 	FloorBytes   int64                // of free space, below which uploads are refused
@@ -151,6 +152,8 @@ func All(ctx context.Context, c catalogue.Catalogue, e *Events, server Server, n
 	gauge := func(name, help string, v float64) {
 		out = append(out, Family{Name: name, Type: "gauge", Help: help, Samples: []Sample{{Value: v}}})
 	}
+	out = append(out, Family{Name: "panama_build_info", Type: "gauge", Help: "Which version of Panama is running. Always 1.", Labels: []string{"version"},
+		Samples: []Sample{{Values: []string{server.Version}, Value: 1}}})
 	gauge("panama_storage_used_bytes", "Size of the content held. Each file counts once, however many need it.", float64(s.HeldBytes))
 	gauge("panama_storage_free_bytes", "Free space on the disk that holds the content.", float64(server.FreeBytes))
 	gauge("panama_clock_jump_seconds", "How far the clock is ahead of what the time ought to be, or if negative, behind. Zero if that is within reason, or an administrator accepted it.", server.ClockJump.Seconds())

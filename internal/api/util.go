@@ -97,6 +97,15 @@ func (s *Server) onePolicy(w http.ResponseWriter, r *http.Request, by caller) er
 	return fmt.Errorf("%w: policy %q", model.ErrNotFound, r.PathValue("key"))
 }
 
+// version says which Panama this is. Strangers are not told, because it would
+// help them to look up what is wrong with it.
+func (s *Server) version(w http.ResponseWriter, r *http.Request, _ caller) error {
+	s.reply(w, r, http.StatusOK, s.Version+"\n", struct {
+		Version string `json:"version"`
+	}{s.Version})
+	return nil
+}
+
 func (s *Server) filename(w http.ResponseWriter, r *http.Request, _ caller) error {
 	text := r.URL.Query().Get("text")
 	if text == "" || len(text) > maxText {

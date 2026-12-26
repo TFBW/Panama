@@ -317,12 +317,13 @@ const settingsOf = (x, before = "") => Object.entries(x).flatMap(([k, v]) => {
 });
 
 export async function server() {
-  const [settings, clock, administrators] = await Promise.all([get("/v1/-/settings"), get("/v1/-/clock"), get("/v1/-/administrators")]);
+  const [settings, clock, administrators, { version }] = await Promise.all([get("/v1/-/settings"), get("/v1/-/clock"), get("/v1/-/administrators"), get("/v1/-/util/version")]);
   const jumped = Boolean(clock.detected);
   return {
     title: "Server",
     content: [
       h("h1", {}, "Server"),
+      h("p", {}, "This is Panama ", h("code", {}, version), "."),
       h("h2", {}, "Administrators"),
       h("p", {}, "They can do anything. Open an account to change that."),
       h("ul", {}, administrators.map((a) => h("li", {}, accountLink(a)))),

@@ -16,7 +16,21 @@ import (
 )
 
 // Result counts what Apply did, or would do.
-type Result struct{ Created, Changed, Unchanged, Unlisted int }
+type Result struct {
+	Created, Changed, Unchanged int
+	Unlisted                    []Unlisted
+}
+
+// Unlisted is something that the server has and the file does not.
+type Unlisted struct {
+	What string // such as "channel isp-ops/logs"
+
+	// StillRegistered is for a certificate of an account whose certificates the file
+	// does list. Whoever wrote the file may well think that this one is gone,
+	// such as when they corrected it: that adds another, and changes nothing
+	// about the old one, which can still let its owner in.
+	StillRegistered bool
+}
 
 // applier is one run.
 type applier struct {
@@ -30,7 +44,7 @@ type applier struct {
 
 // Apply makes the server match a file. It creates what does not exist, and
 // changes only the fields that the file mentions. Whatever is on the server but
-// not in the file is reported and left alone. If dry is true, Apply only says
+// not in the file is left alone, and is in the result. If dry is true, Apply only says
 // what it would do.
 //
 // It stops at the first problem. Nothing is undone, but it is safe to correct
@@ -59,7 +73,7 @@ func (a *applier) run(groups []record) error {
 			if err := a.record("account", g.name+"/"+r.name, admin+"/accounts", admin+"/accounts/"+r.name, r); err != nil {
 				return err
 			}
-			if err := a.credentials(g.name+"/"+r.name, admin+"/accounts/"+r.name, r.certificates); err != nil {
+			if err := a.credentials(g.name+"/"+r.name, admin+"/accounts/"+r.name, r); err != nil {
 				return err
 			}
 		}
@@ -151,7 +165,7 @@ func (a *applier) record(kind, name, list, item string, r record) error {
 // credentials registers an account's certificates. They cannot be changed, so
 // they are recognised by what they are for, and not by their titles. Secrets
 // have no place in a file, and are not mentioned.
-func (a *applier) credentials(account, path string, listed []certificate) error {
+func (a *applier) credentials(account, path string, r record) error {
 	var have []map[string]any
 	if !a.absent[path] {
 		if _, err := a.Do(a.ctx, "GET", path+"/credentials", "", nil, &have); err != nil {
@@ -159,7 +173,7 @@ func (a *applier) credentials(account, path string, listed []certificate) error 
 		}
 	}
 	have = slices.DeleteFunc(have, func(k map[string]any) bool { return k["type"] != "certificate" })
-	for _, k := range listed {
+	for _, k := range r.certificates {
 		what := fmt.Sprintf("certificate %q of account %s", text(k.fields["title"]), account)
 		if i := slices.IndexFunc(have, func(h map[string]any) bool { return identity(h) == identity(k.fields) }); i >= 0 {
 			have = slices.Delete(have, i, i+1)
@@ -176,8 +190,7 @@ func (a *applier) credentials(account, path string, listed []certificate) error 
 		fmt.Fprintf(a.out, "%s %s\n", a.verb("created"), what)
 	}
 	for _, h := range have {
-		a.Unlisted++
-		fmt.Fprintf(a.out, "not in the file: certificate %q of account %s\n", text(h["title"]), account)
+		a.Unlisted = append(a.Unlisted, Unlisted{fmt.Sprintf("certificate %q of account %s", text(h["title"]), account), r.certified})
 	}
 	return nil
 }
@@ -258,7 +271,7 @@ func inOrder(v any) any {
 	return l
 }
 
-// unlisted reports whatever the server has that the file does not. If parent
+// unlisted finds whatever the server has that the file does not. If parent
 // is to be created, there is nothing in it yet.
 func (a *applier) unlisted(kind, prefix, list, parent string, listed []record) error {
 	if a.absent[parent] {
@@ -274,8 +287,7 @@ func (a *applier) unlisted(kind, prefix, list, parent string, listed []record) e
 			continue
 		}
 		if !slices.ContainsFunc(listed, func(r record) bool { return r.name == name }) {
-			a.Unlisted++
-			fmt.Fprintf(a.out, "not in the file: %s %s\n", kind, prefix+name)
+			a.Unlisted = append(a.Unlisted, Unlisted{What: kind + " " + prefix + name})
 		}
 	}
 	return nil

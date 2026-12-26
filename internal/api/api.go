@@ -36,6 +36,9 @@ type Server struct {
 	// be nil.
 	Authorities *certs.Authorities
 
+	// Version says which Panama this is.
+	Version string
+
 	// Configuration is what an administrator sees of the settings.
 	Configuration map[string]any
 
@@ -128,6 +131,7 @@ func (s *Server) Handler(port Port, certificates Certificates) http.Handler {
 	s.credentials(on(self), "/v1/~/credentials", anyone, myself)
 	server.HandleFunc("GET /v1/-/util/time", s.clock)
 	server.HandleFunc("GET /v1/-/util/source", s.source)
+	on(server)("GET /v1/-/util/version", s.version)
 	on(server)("GET /v1/-/util/policy", s.listPolicies)
 	on(server)("GET /v1/-/util/policy/{key}", s.onePolicy)
 	on(server)("GET /v1/-/util/filename", s.filename)

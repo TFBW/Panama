@@ -20,7 +20,8 @@ Do them in that order: stage 1 can change what the others test.
 
 **Write down** for each test: passed, failed, or *works, but should be different*. The last is
 the most useful, and is what this is for. For a failure, keep the server's log.
-Begin with the output of `git rev-parse --short HEAD`, because Panama cannot say yet which version it is.
+Begin with the output of `./panama version`. If it ends in `+dirty`, commit first: otherwise nobody can
+tell later what was tested.
 
 **Stop everything** if a file is lost, damaged or half delivered without anybody being told; if
 somebody gets a file that they should not; or if a secret appears in a log.
@@ -47,7 +48,7 @@ On the server, from the top of the repository. The disk is small on purpose, so 
 filled.
 
 ```sh
-go build -o panama ./cmd/panama
+go build -o panama ./cmd/panama && ./panama version
 truncate -s 1G /tmp/panama.img && mkfs.ext4 -q /tmp/panama.img
 sudo mkdir -p /srv/accept && sudo mount -o loop /tmp/panama.img /srv/accept && sudo chown "$(id -u)" /srv/accept
 ./panama init --data /srv/accept/data --admin test/admin --output admin.curlrc
@@ -221,19 +222,19 @@ send test/kept
 ### 2.9 Who is who
 
 ```sh
-J='Content-Type: application/merge-patch+json'
 as admin
-api test/-/accounts/other -X PATCH -H 'If-Match: "1"' -H "$J" -d '{"believed_from": ["127.0.0.1"]}'
+api test/-/accounts/other -X PATCH -H 'If-Match: "1"' --json '{"believed_from": ["127.0.0.1"]}'
 curl -sS -H 'Panama-Account: test/other' "$PANAMA_URL/v1/~"; echo
 curl -sS -H 'Panama-Account: test/sender' "$PANAMA_URL/v1/~"
 curl -sS "$PANAMA_URL/v1/-/util/source"
 api test/-/accounts/reader/roles
-api test/-/accounts/reader -X PATCH -H 'If-Match: "1"' -H "$J" -d '{"disabled": true}'
+api test/-/accounts/reader -X PATCH -H 'If-Match: "1"' --json '{"disabled": true}'
 as reader; client/panama.sh list test/logs/billing || echo "locked out at once"
-as admin; api test/-/accounts/reader -X PATCH -H 'If-Match: "2"' -H "$J" -d '{"disabled": false}'
+as admin; api test/-/accounts/reader -X PATCH -H 'If-Match: "2"' --json '{"disabled": false}'
 api "-/audit?limit=5"
 ```
 
+- `--json` needs `curl` 7.82. Before that, it is `-H 'Content-Type: application/json' -d`.
 - Use the real address of a client, and try from another. Try a client that has IPv6.
 - If you use a proxy, do the check in [PROXIES.md](PROXIES.md), and list `ADDRESS via PROXY`.
 - `disabled` and `believed_from` are in the audit log, with what was there before.

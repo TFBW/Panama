@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -82,17 +83,20 @@ func example(t *testing.T) string {
 	return string(b)
 }
 
-func run(t *testing.T, c *client.Client, text string, dry bool, want Result) string {
+// counts is a Result, without saying what is not in the file.
+type counts struct{ Created, Changed, Unchanged, Unlisted int }
+
+func run(t *testing.T, c *client.Client, text string, dry bool, want counts) (string, []Unlisted) {
 	t.Helper()
 	var out bytes.Buffer
-	got, err := Apply(ctx, c, strings.NewReader(text), dry, &out)
+	r, err := Apply(ctx, c, strings.NewReader(text), dry, &out)
 	if err != nil {
 		t.Fatalf("Apply: %v\n%s", err, out.String())
 	}
-	if got != want {
+	if got := (counts{r.Created, r.Changed, r.Unchanged, len(r.Unlisted)}); got != want {
 		t.Errorf("result is %+v, want %+v\n%s", got, want, out.String())
 	}
-	return out.String()
+	return out.String(), r.Unlisted
 }
 
 func TestApply(t *testing.T) {
@@ -101,15 +105,15 @@ func TestApply(t *testing.T) {
 
 	// 2 groups, 2 accounts, 1 channel, 1 publisher, 1 subscription; and the
 	// administrator's group is not in the file.
-	out := run(t, c, text, true, Result{Created: 7, Unlisted: 1})
-	if !strings.Contains(out, "would have created channel isp-ops/frobnicator-logs\n") || !strings.Contains(out, "not in the file: group it\n") {
-		t.Errorf("a dry run says\n%s", out)
+	out, rest := run(t, c, text, true, counts{Created: 7, Unlisted: 1})
+	if !strings.Contains(out, "would have created channel isp-ops/frobnicator-logs\n") || !slices.Equal(rest, []Unlisted{{What: "group it"}}) {
+		t.Errorf("a dry run says\n%s and %v", out, rest)
 	}
 	if gs, _ := cat.ListGroups(ctx, catalogue.Page{Limit: 9}); len(gs) != 1 {
 		t.Errorf("a dry run left %d groups", len(gs))
 	}
-	run(t, c, text, false, Result{Created: 7, Unlisted: 1})
-	run(t, c, text, false, Result{Unchanged: 7, Unlisted: 1})
+	run(t, c, text, false, counts{Created: 7, Unlisted: 1})
+	run(t, c, text, false, counts{Unchanged: 7, Unlisted: 1})
 
 	logs := model.ChannelRef{Group: "isp-ops", Channel: "frobnicator-logs"}
 	sub := model.SubscriptionRef{ChannelRef: logs, Subscription: "billing"}
@@ -131,16 +135,15 @@ groups:
         publishers:
           sites: {accounts: [isp-ops/site2, isp-ops/site1]}
 `
-	out = run(t, c, small, true, Result{Created: 1, Changed: 2, Unchanged: 1, Unlisted: 4})
+	out, _ = run(t, c, small, true, counts{Created: 1, Changed: 2, Unchanged: 1, Unlisted: 4})
 	if !strings.Contains(out, "would have changed channel isp-ops/frobnicator-logs: content, team\n") {
 		t.Errorf("a dry run says\n%s", out)
 	}
-	run(t, c, small, false, Result{Created: 1, Changed: 2, Unchanged: 1, Unlisted: 4})
-	out = run(t, c, small, false, Result{Unchanged: 4, Unlisted: 4})
-	for _, l := range []string{"group billing", "group it", "account isp-ops/site1", "subscription isp-ops/frobnicator-logs/billing"} {
-		if !strings.Contains(out, "not in the file: "+l+"\n") {
-			t.Errorf("%s is not mentioned in\n%s", l, out)
-		}
+	run(t, c, small, false, counts{Created: 1, Changed: 2, Unchanged: 1, Unlisted: 4})
+	out, rest = run(t, c, small, false, counts{Unchanged: 4, Unlisted: 4})
+	// What was left alone is for the caller to mention, or not.
+	if want := []Unlisted{{What: "account isp-ops/site1"}, {What: "group billing"}, {What: "group it"}, {What: "subscription isp-ops/frobnicator-logs/billing"}}; out != "" || !slices.Equal(inOrderOf(rest), want) {
+		t.Errorf("it says %q, and that these are not in the file: %v", out, rest)
 	}
 	ch, _ := cat.GetChannel(ctx, logs)
 	if ch.Team != "Someone Else" || ch.Content != "" || ch.Purpose == "" {
@@ -218,16 +221,25 @@ groups:
         - title: pinned
           certificate: |
 `
-	run(t, c, file+pinned(), true, Result{Created: 5, Unlisted: 1})
-	run(t, c, file+pinned(), false, Result{Created: 5, Unlisted: 1})
-	run(t, c, file+pinned(), false, Result{Unchanged: 5, Unlisted: 1}) // even though it was renewed
+	run(t, c, file+pinned(), true, counts{Created: 5, Unlisted: 1})
+	run(t, c, file+pinned(), false, counts{Created: 5, Unlisted: 1})
+	run(t, c, file+pinned(), false, counts{Unchanged: 5, Unlisted: 1}) // even though it was renewed
 	ks, err := cat.ListCredentials(ctx, model.AccountRef{Group: "a", Account: "one"})
 	if err != nil || len(ks) != 3 || ks[0].Certificate.Subject != "CN=one,O=a" || ks[1].Certificate.DNSName != "one.example" || ks[2].Certificate.Pinned == nil {
 		t.Errorf("credentials are %+v, %v", ks, err)
 	}
-	out := run(t, c, "groups: {a: {accounts: {one: {}}}}", false, Result{Unchanged: 2, Unlisted: 4})
-	if !strings.Contains(out, `not in the file: certificate "by name" of account a/one`) {
-		t.Errorf("it says %s", out)
+	// Three certificates, and the administrator's group. If the file does not
+	// mention certificates at all, nobody will think that they are gone.
+	for certificates, valid := range map[string]bool{"": false, "certificates: []": true, "certificates: null": true} {
+		_, rest := run(t, c, "groups: {a: {accounts: {one: {"+certificates+"}}}}", false, counts{Unchanged: 2, Unlisted: 4})
+		if !slices.Contains(rest, Unlisted{`certificate "by name" of account a/one`, valid}) || !slices.Contains(rest, Unlisted{What: "group it"}) {
+			t.Errorf("with %q, these are not in the file: %v", certificates, rest)
+		}
+	}
+	// Correcting one adds another.
+	_, rest := run(t, c, strings.Replace(file, "O=a", "O=b", 1)+pinned(), true, counts{Created: 1, Unchanged: 4, Unlisted: 2})
+	if !slices.Contains(rest, Unlisted{`certificate "by subject" of account a/one`, true}) {
+		t.Errorf("after a correction, these are not in the file: %v", rest)
 	}
 	for text, want := range map[string]string{
 		"groups: {a: {accounts: {one: {certificates: {x: y}}}}}":                                                      "must be a list",
@@ -258,12 +270,12 @@ func TestApplyRetention(t *testing.T) {
 		{", retention: {min_days: null, max_days: null}", catalogue.Retention{MinDays: 14, AlertAfterDays: &two}},
 		{", retention: null", catalogue.DefaultRetention},
 	} {
-		first := Result{Changed: 1, Unchanged: 1, Unlisted: 1}
+		first := counts{Changed: 1, Unchanged: 1, Unlisted: 1}
 		if i == 0 {
-			first = Result{Created: 2, Unlisted: 1}
+			first = counts{Created: 2, Unlisted: 1}
 		}
 		run(t, c, head+step.text+"}\n", false, first)
-		run(t, c, head+step.text+"}\n", false, Result{Unchanged: 2, Unlisted: 1})
+		run(t, c, head+step.text+"}\n", false, counts{Unchanged: 2, Unlisted: 1})
 		if ch, err := cat.GetChannel(ctx, logs); err != nil || !reflect.DeepEqual(ch.Retention, step.want) {
 			t.Errorf("%s: %+v, %v", step.text, ch.Retention, err)
 		}
@@ -273,7 +285,7 @@ func TestApplyRetention(t *testing.T) {
 func TestApplyToWhatHasEnded(t *testing.T) {
 	c, cat := setup(t)
 	text := example(t)
-	run(t, c, text, false, Result{Created: 7, Unlisted: 1})
+	run(t, c, text, false, counts{Created: 7, Unlisted: 1})
 	sub := model.SubscriptionRef{ChannelRef: model.ChannelRef{Group: "isp-ops", Channel: "frobnicator-logs"}, Subscription: "billing"}
 	why := catalogue.Note{At: time.Now(), Author: "it/boss", Text: "Over"}
 	if err := cat.EndSubscription(ctx, model.AccountRef{Group: "billing", Account: "loader"}, sub, why); err != nil {
@@ -286,16 +298,20 @@ func TestApplyToWhatHasEnded(t *testing.T) {
 	// Without it, all is well, and there is nothing to report.
 	i := strings.Index(text, "        subscriptions:\n")
 	j := strings.Index(text, "  billing:\n    title:")
-	run(t, c, text[:i]+text[j:], false, Result{Unchanged: 6, Unlisted: 1})
+	run(t, c, text[:i]+text[j:], false, counts{Unchanged: 6, Unlisted: 1})
 }
 
 func TestApplyStage(t *testing.T) {
 	c, cat := setup(t)
 	head := "groups:\n  ops:\n    channels:\n      c: {purpose: P, team: T"
-	run(t, c, head+", stage: closed, notice: Bye}\n", false, Result{Created: 2, Unlisted: 1})
-	run(t, c, head+", stage: null, notice: null}\n", false, Result{Changed: 1, Unchanged: 1, Unlisted: 1})
-	run(t, c, head+", stage: null, notice: null}\n", false, Result{Unchanged: 2, Unlisted: 1})
+	run(t, c, head+", stage: closed, notice: Bye}\n", false, counts{Created: 2, Unlisted: 1})
+	run(t, c, head+", stage: null, notice: null}\n", false, counts{Changed: 1, Unchanged: 1, Unlisted: 1})
+	run(t, c, head+", stage: null, notice: null}\n", false, counts{Unchanged: 2, Unlisted: 1})
 	if ch, err := cat.GetChannel(ctx, model.ChannelRef{Group: "ops", Channel: "c"}); err != nil || ch.Stage != catalogue.Active || ch.Notice != "" {
 		t.Errorf("%+v, %v", ch, err)
 	}
+}
+
+func inOrderOf(us []Unlisted) []Unlisted {
+	return slices.SortedFunc(slices.Values(us), func(a, b Unlisted) int { return strings.Compare(a.What, b.What) })
 }

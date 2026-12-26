@@ -282,6 +282,8 @@ def managing(server, browser, page, problems):
     page.goto(base + "/-/settings")
     expect(page.locator("main li")).to_have_text(["it/alice", "lab/eve"])
     expect(page.locator("dl")).to_contain_text(f"127.0.0.1:{server.management}")
+    version = server.run("version").split()[1]
+    expect(page.locator("main p").first).to_have_text(f"This is Panama {version}.")
     page.get_by_role("link", name="lab/eve").click()
     expand(page, "Take away that it is an administrator").get_by_role("button").click()
     page.get_by_role("button", name="Take it away").click()

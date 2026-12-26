@@ -207,6 +207,7 @@ func applyFile(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("apply", flag.ExitOnError)
 	connect := remote(f)
 	dry := f.Bool("dry-run", false, "say what would be done, and do nothing")
+	all := f.Bool("unlisted", false, "name everything that the server has and the file does not")
 	others, err := parse(f, args, 1)
 	if err != nil {
 		return err
@@ -228,7 +229,21 @@ func applyFile(ctx context.Context, args []string) error {
 	if *dry {
 		note = " (nothing was done, and the server has not checked the details)"
 	}
-	fmt.Printf("%d created, %d changed, %d unchanged, %d not in the file%s\n", r.Created, r.Changed, r.Unchanged, r.Unlisted, note)
+	unnamed := 0
+	for _, u := range r.Unlisted {
+		switch {
+		case u.StillRegistered:
+			fmt.Printf("not in the file, but still registered: %s\n", u.What)
+		case *all:
+			fmt.Printf("not in the file: %s\n", u.What)
+		default:
+			unnamed++
+		}
+	}
+	fmt.Printf("%d created, %d changed, %d unchanged, %d not in the file%s\n", r.Created, r.Changed, r.Unchanged, len(r.Unlisted), note)
+	if unnamed > 0 {
+		fmt.Println("What is not in the file is left alone. To see what that is, add --unlisted.")
+	}
 	return nil
 }
 

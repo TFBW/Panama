@@ -204,6 +204,8 @@ func TestRefusedRecords(t *testing.T) {
 		f.want(accounts, f.post(admin, "/v1/isp/logs/publishers", fmt.Sprintf(relation, accounts)), 422, text)
 		f.want(accounts, f.post(admin, "/v1/isp/logs/subscriptions", fmt.Sprintf(relation, accounts)), 422, text)
 	}
+	f.want("form for a change", f.do(admin, "PATCH", "/v1/isp/-", []byte(`{"title":"x"}`), header("Content-Type", "text/plain"), header("If-Match", `"1"`)), 400, "Content-Type")
+	f.want("plain JSON for a change", f.do(admin, "PATCH", "/v1/isp/-", []byte(`{"title":"By curl --json"}`), header("Content-Type", "application/json"), header("If-Match", `"1"`)), 200, "By curl --json")
 	f.want("form", f.do(admin, "POST", "/v1/-/groups", []byte(`{"name":"x"}`), header("Content-Type", "text/plain")), 400, "Content-Type")
 	for _, l := range []string{"0", "1001", "x"} {
 		f.want("limit "+l, f.do(admin, "GET", "/v1/-/groups?limit="+l, nil), 400, "limit")
@@ -312,6 +314,10 @@ func TestUtilities(t *testing.T) {
 	f.want("time in JSON", f.do("", "GET", "/v1/-/util/time", nil, header("Accept", "application/json")), 200, `{"time":1`)
 	f.want("policies", f.do(site, "GET", "/v1/-/util/policy", nil), 200,
 		"fingerprint_algorithms\tsha256\nmax_file_bytes\t\nstaging_days\t7\nstaging_quota_bytes\t12\nmax_wait_seconds\t60\n")
+	f.api.Version = "v1.2.3"
+	f.want("version", f.do(site, "GET", "/v1/-/util/version", nil), 200, "v1.2.3\n")
+	f.want("version in JSON", f.do(site, "GET", "/v1/-/util/version", nil, header("Accept", "application/json")), 200, `{"version":"v1.2.3"}`)
+	f.want("version for a stranger", f.do("", "GET", "/v1/-/util/version", nil), 401, "say who you are")
 	f.want("policies in JSON", f.do(site, "GET", "/v1/-/util/policy", nil, header("Accept", "application/json")), 200, `"max_file_bytes":null`)
 	f.want("algorithm", f.do(site, "GET", "/v1/-/util/policy/fingerprint_algorithms", nil), 200, "sha256\n")
 	f.want("no limit", f.do(site, "GET", "/v1/-/util/policy/max_file_bytes", nil), 200, "\n")

@@ -111,6 +111,8 @@ certificates:
 
 When it is renewed, register the new one too, unless it has the same key.
 
+**Taking a certificate out of the file, or correcting it there, does not take away the old one.** `panama apply` never removes anything, but it does say "not in the file, but still registered". Delete that registration in the browser, or through the API.
+
 ### Taking access away
 
 - **Quickest:** delete the registration, or disable the account. That works from the next request.

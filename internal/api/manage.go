@@ -197,7 +197,7 @@ func register[R, I any](s *Server, k kind[R, I], lists registrar, list string, i
 		if match == "" {
 			return errNoVersion
 		}
-		patch, err := readObject(w, r, "application/merge-patch+json")
+		patch, err := readObject(w, r, "application/merge-patch+json", "application/json")
 		if err != nil {
 			return err
 		}
@@ -253,12 +253,13 @@ func (s *Server) json(w http.ResponseWriter, status int, v any) {
 	s.send(w, status, "", v)
 }
 
-// readObject reads the JSON object in the body of a request.
-func readObject(w http.ResponseWriter, r *http.Request, want string) (fields, error) {
+// readObject reads the JSON object in the body of a request, which must say that
+// it is of one of these types. The first is the one to recommend.
+func readObject(w http.ResponseWriter, r *http.Request, types ...string) (fields, error) {
 	// Insisting on the type stops a web page from sending one of these with an
 	// ordinary form.
-	if got, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); got != want {
-		return nil, &badRequest{"Content-Type", fmt.Sprintf("the body must be JSON, sent with the header Content-Type: %s", want)}
+	if got, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); !slices.Contains(types, got) {
+		return nil, &badRequest{"Content-Type", fmt.Sprintf("the body must be JSON, sent with the header Content-Type: %s", types[0])}
 	}
 	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRecord))
 	if err != nil {

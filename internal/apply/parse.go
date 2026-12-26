@@ -22,6 +22,7 @@ type record struct {
 	inside map[string][]record
 
 	certificates []certificate // of an account
+	certified    bool          // whether the file mentions certificates, even if there are none
 }
 
 // certificate is one of those that can identify an account.
@@ -86,6 +87,7 @@ func parseRecords(section string, n *yaml.Node) (out []record, err error) {
 			case key == "name":
 				return nil, fmt.Errorf("line %d: the name is already given, as %q", f.key.Line, r.name)
 			case section == "accounts" && key == "certificates":
+				r.certified = true
 				if r.certificates, err = parseCertificates(f.value); err != nil {
 					return nil, err
 				}

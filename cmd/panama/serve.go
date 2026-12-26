@@ -54,6 +54,7 @@ func serve(ctx context.Context, args []string) (err error) {
 	defer func() { err = errors.Join(err, closeStorage()) }()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	log.Info("starting", "version", version())
 	files := &certs.Files{}
 	for _, ca := range conf.ClientCAs {
 		if err := files.AddAuthority(ca.Name, ca.Certificate, ca.RevocationList); err != nil {
@@ -85,7 +86,7 @@ func serve(ctx context.Context, args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	handlers := &api.Server{UI: pages, Configuration: shown, Storage: storage, Log: log, Trusted: conf.Trusted(), Authorities: files.Authorities(), Events: events, IdleTimeout: idleTimeout, Stopping: ctx.Done()}
+	handlers := &api.Server{Version: version(), UI: pages, Configuration: shown, Storage: storage, Log: log, Trusted: conf.Trusted(), Authorities: files.Authorities(), Events: events, IdleTimeout: idleTimeout, Stopping: ctx.Done()}
 	var servers []*http.Server
 	var listeners []net.Listener
 	for _, p := range []struct {
@@ -131,7 +132,7 @@ func serve(ctx context.Context, args []string) (err error) {
 		servers = append(servers, &http.Server{
 			Handler: handlers.MetricsHandler(func(ctx context.Context) (metrics.Server, error) {
 				free, total, err := storage.Content.Space(ctx)
-				return metrics.Server{ClockJump: storage.Clock().Jump, FreeBytes: free, FloorBytes: storage.Floor(total), Certificates: files.ServerExpiry()}, err
+				return metrics.Server{Version: version(), ClockJump: storage.Clock().Jump, FreeBytes: free, FloorBytes: storage.Floor(total), Certificates: files.ServerExpiry()}, err
 			}),
 			ReadHeaderTimeout: 30 * time.Second,
 			WriteTimeout:      time.Minute,

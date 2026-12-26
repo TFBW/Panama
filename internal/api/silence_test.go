@@ -302,7 +302,7 @@ func TestMetrics(t *testing.T) {
 	}))
 	f.want("no guarantee", f.patch(admin, "/v1/isp/logs", f.do(admin, "GET", "/v1/isp/logs", nil).Header.Get("ETag"), `{"retention":{"min_days":0}}`), 200, "")
 	server := httptest.NewServer(f.api.MetricsHandler(func(context.Context) (metrics.Server, error) {
-		return metrics.Server{FreeBytes: 42, FloorBytes: 43, Certificates: map[string]time.Time{"transfer": time.Unix(1_800_000_000, 0)}}, nil
+		return metrics.Server{Version: "v1.2.3", FreeBytes: 42, FloorBytes: 43, Certificates: map[string]time.Time{"transfer": time.Unix(1_800_000_000, 0)}}, nil
 	}))
 	defer server.Close()
 	f.server.Close()
@@ -315,6 +315,7 @@ func TestMetrics(t *testing.T) {
 		`\npanama_storage_used_bytes 1011\n`,
 		`\npanama_staging_files\{group="isp",account="site"\} 1\n`,
 		`\npanama_fetched_bytes_total\{group="billing",channel="usage",subscription="archive"\} 5\n`,
+		`\npanama_build_info\{version="v1\.2\.3"\} 1\n`,
 		`\npanama_storage_free_bytes 42\n`,
 		`\npanama_storage_floor_bytes 43\n`,
 		`\npanama_storage_damaged_files 1\n`,

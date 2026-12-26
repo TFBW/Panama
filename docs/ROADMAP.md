@@ -68,8 +68,8 @@ The riskiest stage, because anybody at all can reach it. The addresses and field
 | An example Grafana dashboard | Better made after somebody has used the metrics |
 | Tests of a running server that know nothing of its insides | The specification asks for a separate suite. What exists is `client/test.sh`, which drives the real program with `curl` but covers only the main paths, and tests of the whole API inside one process |
 | Tests that run by themselves on every push | They are run by hand now. That works for as long as one of us remembers |
-| Packages, a systemd unit, and signed releases | There is only `go build` |
-| A version number | Neither the program nor its API can say which version it is |
+| Packages, a systemd unit, and signatures | There is only `go build` |
+| Releases with numbers | A build is named after its commit. Go uses a tag such as `v0.1.0` instead, as soon as there is one |
 
 ## Possible, and not promised
 
@@ -100,13 +100,6 @@ libraries for known vulnerabilities (`govulncheck ./...`), because it could not 
 Panama is developed.
 
 **By design:** one server, with nothing to take over if it fails.
-
-**Found while writing the acceptance plan,** and not fixed yet:
-
-- `curl --json` works for creating things but not for changing them, because a `PATCH` insists on
-  `Content-Type: application/merge-patch+json`. Accepting plain JSON as well would do no harm.
-- `panama apply` lists everything that the file does not mention, so a file that changes one thing
-  prints a dozen lines about others.
 
 ## Waiting for a decision
 

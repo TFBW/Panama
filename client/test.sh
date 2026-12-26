@@ -378,6 +378,19 @@ as admin3
 "$dir/panama" apply --server "$admin_url" "$dir/certificates.yaml" | grep -q '^3 created' || fail "registering certificates"
 as it.admin
 "$dir/panama" apply --server "$admin_url" "$dir/certificates.yaml" | grep -q '^0 created, 0 changed, 9 unchanged' || fail "managing with a certificate"
+# Correcting a certificate leaves the old one registered, and that must be said. The
+# rest is only counted, unless somebody asks.
+printf 'groups: {isp-ops: {accounts: {site1: {certificates: [{title: Corrected, ca: test, subject: "CN=site9,O=isp-ops"}]}}}}\n' >"$dir/corrected.yaml"
+"$dir/panama" apply --server "$admin_url" --dry-run "$dir/corrected.yaml" >"$dir/said"
+[ "$(grep -c '^not in the file' "$dir/said")" = 1 ] && grep -q '^not in the file, but still registered: certificate "Test CA" of account isp-ops/site1$' "$dir/said" && grep -q 'add --unlisted' "$dir/said" || fail "a correction says $(cat "$dir/said")"
+"$dir/panama" apply --server "$admin_url" --dry-run --unlisted "$dir/corrected.yaml" >"$dir/said"
+grep -q '^not in the file: group billing$' "$dir/said" && ! grep -q 'add --unlisted' "$dir/said" || fail "--unlisted says $(cat "$dir/said")"
+
+# Everything agrees which version this is.
+version=$("$dir/panama" version | cut -d' ' -f2)
+[ "$(curl -sS -K "$PANAMA_CURL" "$PANAMA_URL/v1/-/util/version")" = "$version" ] || fail "the API gives another version than $version"
+curl -sS "http://127.0.0.1:$metrics_port/metrics" | grep -qF "panama_build_info{version=\"$version\"} 1" || fail "the metrics do not give version $version"
+grep -qF "msg=starting version=$version" "$dir/log" || fail "the log does not give version $version"
 as isp-ops.site1
 echo "over HTTPS" >"$dir/secure.txt"; cat "$dir/frob.log" >>"$dir/secure.txt"
 sent=$(client/panama.sh send "$dir/secure.txt" $channel | cut -f2)

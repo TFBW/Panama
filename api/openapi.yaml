@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.22
+  version: 1.0.0-draft.23
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -814,6 +814,36 @@ paths:
                     description: Null if there was none
         '429':
           $ref: '#/components/responses/TooMany'
+  /v1/-/util/version:
+    get:
+      operationId: getVersion
+      summary: See which version of Panama this is
+      tags:
+      - Utilities
+      x-panama-stage: 4
+      x-panama-role: any account
+      description: Either a release, or the time and commit that it was built from. It ends in `+dirty` if there were changes
+        that nobody had committed, and is `unknown` if it was not built from a repository. Strangers are not told.
+      responses:
+        '200':
+          description: The version
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: v0.0.0-20261226045417-0b79f05966fe
+            application/json:
+              schema:
+                type: object
+                required:
+                - version
+                properties:
+                  version:
+                    type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /v1/-/util/policy:
     get:
       operationId: getPolicy
@@ -1322,6 +1352,9 @@ paths:
           application/merge-patch+json:
             schema:
               type: object
+          application/json:
+            schema:
+              type: object
       responses:
         '200':
           description: Updated
@@ -1683,6 +1716,9 @@ paths:
           application/merge-patch+json:
             schema:
               type: object
+          application/json:
+            schema:
+              type: object
       responses:
         '200':
           description: Updated
@@ -1955,6 +1991,9 @@ paths:
         required: true
         content:
           application/merge-patch+json:
+            schema:
+              type: object
+          application/json:
             schema:
               type: object
       responses:
@@ -2341,6 +2380,9 @@ paths:
           application/merge-patch+json:
             schema:
               type: object
+          application/json:
+            schema:
+              type: object
       responses:
         '200':
           description: Updated
@@ -2488,6 +2530,9 @@ paths:
         required: true
         content:
           application/merge-patch+json:
+            schema:
+              type: object
+          application/json:
             schema:
               type: object
       responses:

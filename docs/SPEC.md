@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 30, 2026-12-26. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 31, 2026-12-26. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -507,6 +507,7 @@ Small functions that local scripts would otherwise have to reproduce, answering 
 | Function | Answers |
 |---|---|
 | `time` | The server's clock. Needs no identity. A client whose clock is wrong may see valid certificates as expired, and this helps to diagnose it |
+| `version` | Which version of Panama this is |
 | `policy` | The limits and settings that apply to the caller, one per line |
 | `policy/{key}` | One bare value, such as the preferred fingerprint algorithm or the largest file allowed |
 | `filename?text=` | An acceptable filename made from any text, so `Q3 report (final).csv` becomes `Q3_report_final.csv` |
@@ -673,7 +674,7 @@ Two consequences for users:
 - **A file is sent as soon as it is chosen, and published only when somebody says so.** Uploads go on while they look at other pages, and by themselves after a lost connection. After closing the browser, choosing the same file again goes on from where it was. They end when that person signs out.
 - **To mark a file as collected, somebody gives the browser the file that they saved.** It is not sent anywhere: the browser works out its fingerprint. A page cannot see what became of a download, so a button that said "I have it" would record a guess, and that is what 6.1 rules out. Files are matched by content, because browsers change names.
 - **Work can be taken, finished and put back by hand,** and whoever collects from a queue sees who has what.
-- **A file:** `panama apply {file}` creates or updates groups, channels, publishers, subscriptions and accounts. It is a client of the API, so it works from anywhere that can reach the management port. It changes only the fields that the file mentions, so applying the same file twice changes nothing. Whatever is missing from the file is reported and never removed. `--dry-run` says what would happen. `examples/frobnicator.yaml` shows the format.
+- **A file:** `panama apply {file}` creates or updates groups, channels, publishers, subscriptions and accounts. It is a client of the API, so it works from anywhere that can reach the management port. It changes only the fields that the file mentions, so applying the same file twice changes nothing. Whatever is missing from the file is never removed: it is counted, and `--unlisted` names it. **A certificate that the file leaves out, of an account whose certificates it lists, is always named,** because correcting one in the file adds another, and the old one goes on working. `--dry-run` says what would happen. `examples/frobnicator.yaml` shows the format.
 
 **Everything that happens is an event,** recorded in the same transaction as the change itself, so neither exists without the other. There is one log, read in two ways:
 
@@ -785,6 +786,7 @@ All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metri
 | `panama_staging_expired_total` | counter | account |
 | `panama_integrity_failures_total` | counter | none |
 | `panama_storage_damaged_files` | gauge | none |
+| `panama_build_info` | gauge, always 1 | version |
 | `panama_clock_jump_seconds` | gauge | none |
 | `panama_auth_failures_total` | counter | reason |
 | `panama_client_certificate_expiry_timestamp_seconds` | gauge | account |
@@ -804,6 +806,7 @@ All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metri
 ## 11. Implementation
 
 - One server, written in Go, delivered as a single binary. It never contacts the Internet on its own.
+- **The program knows which version it is:** the release, or else the time and commit it was built from, with `+dirty` if there were changes that nobody had committed. `panama version` says so, and so do the log when it starts, the metrics, and `/v1/-/util/version`. Strangers are not told.
 - State in SQLite and content on a local filesystem, both behind replaceable modules. **[Agreed in principle]**
 - The management API is described in an OpenAPI document, written before the code.
 - A black-box conformance suite tests a running server over HTTP, without knowledge of its internals. *Not built yet:* `client/test.sh` does so for the main paths only.
