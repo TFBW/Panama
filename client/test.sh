@@ -389,7 +389,8 @@ grep -q '^not in the file: group billing$' "$dir/said" && ! grep -q 'add --unlis
 # Everything agrees which version this is.
 version=$("$dir/panama" version | cut -d' ' -f2)
 [ "$(curl -sS -K "$PANAMA_CURL" "$PANAMA_URL/v1/-/util/version")" = "$version" ] || fail "the API gives another version than $version"
-curl -sS "http://127.0.0.1:$metrics_port/metrics" | grep -qF "panama_build_info{version=\"$version\"} 1" || fail "the metrics do not give version $version"
+curl -sS "http://127.0.0.1:$metrics_port/metrics" >"$dir/metrics"
+grep -qF "panama_build_info{version=\"$version\"} 1" "$dir/metrics" || fail "the metrics do not give version $version"
 grep -qF "msg=starting version=$version" "$dir/log" || fail "the log does not give version $version"
 as isp-ops.site1
 echo "over HTTPS" >"$dir/secure.txt"; cat "$dir/frob.log" >>"$dir/secure.txt"
