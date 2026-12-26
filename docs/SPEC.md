@@ -937,3 +937,5 @@ The first tests were on 2026-12-23 and 24 against throwaway Go servers, using cu
 | Metrics read by the parsers of Prometheus and of its Python client | Accepted by both |
 | Metrics collected by vmagent, pushed to VictoriaMetrics and watched by vmalert, v1.159.0, on 25 December 2026 | All arrived. What was collected while storage was stopped arrived afterwards. `PanamaDown` noticed when Panama was killed, and `PanamaVanished` when vmagent was too. Prometheus's own engine agreed about each rule, on made-up data |
 | Each example alert rule evaluated by Prometheus's own engine, on made-up data | Each fires for the case it is for, and no other |
+| Break the connection of an upload while the disk is busy, 40 times, in Chrome | At first, at least 8 of them lost most of what had arrived: Chrome had sent the request again by itself, from the beginning. Now none does |
+| Follow the guide from an empty directory to a channel moved between servers, with its own commands | All of them work |
