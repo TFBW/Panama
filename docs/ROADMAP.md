@@ -7,7 +7,7 @@ The [specification](SPEC.md) says how each thing works; this says whether it is 
 |---|---|
 | **Built** | Stages 1 to 4 |
 | **Next** | Acceptance testing, by the [plan](ACCEPTANCE.md) |
-| **Then** | Whatever that shows to be wrong, and after it, stage 5: outsiders and the public |
+| **Then** | Whatever that shows to be wrong, and after it, stage 5: public access |
 | **Used for real** | Never, by anybody |
 
 | Scenario | |
@@ -46,23 +46,18 @@ that anybody has relied on it.
 
 ## Designed, but not built
 
-**The design of both stages is from 2026-12-26, and has not been reviewed.** Addresses and fields are in the
+**The design of both stages is from 2026-12-27, and has not been reviewed.** Addresses and fields are in the
 [API description](../api/openapi.yaml), marked `x-panama-planned`.
 
-### Stage 5: outsiders and the public
+### Stage 5: public access
 
 | | What | Specification |
 |---|---|---|
-| **5.1** | **Private groups,** which do not exist for others. **Groups for outsiders,** whose accounts see only what was opened to them. **The viewer role,** which sees everything in one group, or on the server | 9.2 |
-| **5.2** | **Group administrators,** who can only make and look after the accounts of one group. An organisation's own sign-up page can be one. There is none in Panama | 9.2 |
-| **5.3** | **Channels that can be read without a subscription,** by accounts of chosen groups. Who does so is on record | 5.3, 6.3 |
-| | **A port for outsiders,** so that the management port never faces the Internet | 9.3 |
-| **5.4** | **A public directory** of hard links, which something such as nginx gives to anybody. Files past their deadline are emptied if something else still links to them | 9.7 |
+| **5.1** | **Gateways.** People without an account of their own share one, through a gateway that knows them, such as an organisation's web site. It is recognised by its address, and can only read. Also **the newest file of a name,** at an address that stays the same | 6.3, 7.1 |
+| **5.2** | **A public directory** of hard links, which something such as nginx gives to anybody. Files past their deadline are emptied if something else still links to them | 9.7 |
 
-This replaces an earlier design, in which Panama itself served files to strangers.
-
-**Before 5.2 is used with real people from outside,** there has to be a way to erase somebody's personal details
-([still open](SPEC.md#122-still-open)).
+Two earlier designs were dropped: one in which Panama itself served files to strangers, and one in which outsiders had
+accounts.
 
 ### Stage 6: the agent
 
@@ -93,6 +88,7 @@ Nothing here has been decided. The design leaves room for each. **Each needs som
 
 | Idea | What would make it worth doing |
 |---|---|
+| **Private groups,** which do not exist for others, and **the viewer role,** which sees everything in one | Tenants who should not see each other share a server. Outlined in 9.2 |
 | Channels that keep only so many of their newest files | Somebody publishes versions of one thing, and only the last few matter |
 | Streaming uploads, such as `pg_dump \| curl` | Files that nobody has room to store before sending |
 | Requests signed with a secret | Clients that cannot use HTTPS, on a network that cannot be trusted. Designed in [SIGNING.md](SIGNING.md) |

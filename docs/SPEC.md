@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 35, 2026-12-26. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 36, 2026-12-27. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -22,7 +22,7 @@ All four are design targets. **[Agreed]**
 
 | | Scenario | Character |
 |---|---|---|
-| A | **Public-facing** | External parties collect data. Some of them have accounts; some data is for anybody at all, and is served by something else (9.7) |
+| A | **Public-facing** | External parties collect data. Those that Panama knows have accounts. Everybody else gets files through a gateway (6.3) or a web server (9.7), and Panama never deals with them |
 | B | **Internal** | Transfer between units of one organisation. Not reachable from outside. A channel is a record of an arrangement between units |
 | C | **System integration** | Part of a private, possibly air-gapped network, such as a render farm. Security is mostly physical. Managed by API |
 | D | **Remote collection** | Many unattended sites send files to a central server over unreliable links |
@@ -32,7 +32,6 @@ They share one core. Differences are independent settings, not separate modes:
 | Setting | A: Public | B: Internal | C: Integration | D: Remote |
 |---|---|---|---|---|
 | Automation identity (7.1) | Basic or certificate | Basic or certificate | Stated or Basic | Certificate or Basic |
-| Groups (9.2) | Private, or for outsiders | Visible | Visible | Visible |
 | Upload shortcut (4.5) | Group or off | Group | Server | Group |
 | Managed through | UI and API | Mostly UI | API and file | API and file |
 | HTTPS | Expected | Optional | Not used | Expected, if sites cross an untrusted network |
@@ -46,7 +45,7 @@ An organisation needing both A and B can run two servers, with the public one su
 - Delivery to subscribers by the server itself. The agent does that, as a client (9.8)
 - Content inspection, transformation and plugins
 - Sending email or chat messages. Alerts go through the metrics system, and a script that the agent runs can send anything
-- Public sign-up. An organisation can build its own on the API (9.2) **[Agreed]**
+- Accounts for the public. An organisation signs people up on its own web site, which is a gateway to Panama (6.3) **[Agreed]**
 - Databases other than SQLite, and object storage such as S3
 
 ## 2. Concepts
@@ -69,7 +68,7 @@ An organisation needing both A and B can run two servers, with the public one su
 1. Every subscription is owed every message published while it is active. It can also begin with a **backlog:** every message whose file the channel still has (5.1).
 2. If a subscription is a queue, its subscribers compete, and each message goes to only one of them.
 3. A **courtesy subscription** is owed nothing. It only shows what the channel has (5.1).
-4. A channel can also be **readable** without a subscription, by accounts of chosen groups. Nothing is owed to them, but who reads it is on record (5.3).
+4. People that Panama does not know can read a channel through a **gateway,** which has a courtesy subscription of its own (6.3).
 5. A **public** channel is also put in a directory, for a web server to give to anybody (9.7).
 
 **One subscription is one claim to every file.** For each of several readers to have every file, give each a subscription. Accounts that share a subscription share one view: as soon as one of them has acknowledged a file, it is gone for the others. That suits a person and a script that do the same job, and nobody else, so the browser and `panama apply` both point it out.
@@ -78,7 +77,7 @@ An organisation needing both A and B can run two servers, with the public one su
 |---|---|
 | One-to-one | One publisher, one subscription |
 | One-to-many | One publisher, several subscriptions |
-| One-to-all | A readable channel, for everybody with an account, or a public one, for everybody |
+| One-to-all | An open channel, to which any account may subscribe itself; a gateway; or a public channel |
 | Many-to-one | Several publishers, one subscription |
 | Work queue **[Agreed]** | One subscription, made a queue, with several subscribers |
 
@@ -368,23 +367,16 @@ Each publisher may declare the longest expected gap between files. If that passe
 
 This belongs to the publisher, not the channel. With 200 sites feeding one channel, the channel always looks busy, and one dead site would go unnoticed.
 
-### 5.3 Visitors
+### 5.3 Readers that Panama does not know
 
-*Stage 5.* A **visitor** is an account that reads a readable channel without a subscription (6.3). It has not said why it does, and nobody asks it to, because this is courtesy data with no workflow. **[Agreed]**
+*Stage 5.* Behind a gateway (6.3) or a public directory (9.7) there can be any number of people. **Panama does not know them, and keeps nothing about them. [Agreed]** It knows who provides the files to them, which is whom to ask before a channel is turned off.
 
-**It is still on record,** since we know who it is: for each visitor and channel, when it first and last fetched a file, and how many it has fetched. **[Tentative]** Panama exists to say who would miss something, and this costs nobody anything.
-
-- Whoever sees the whole channel sees its visitors, with the team and contact of each account. They come last in a channel's impact, after those who would miss it and those who only look.
-- A visitor is never late, and no file is kept for it. If a script relies on the files, it needs a subscription.
-- A channel with no subscriptions is not flagged as having no readers if a visitor has fetched something in the last 30 days.
-- A visitor is forgotten once it has fetched nothing for as long as records are kept (`record_days`).
-- Somebody who has a subscription, and collects through that, is not a visitor.
-
-For a public channel, Panama does not know who reads it. Section 9.7 has what little it can tell.
+- **A gateway** has a subscription like anybody else, with a team, a contact and a purpose, such as "customers fetch these through the portal". That says when a file was last fetched. How many people that was, and who, is in the gateway's own logs.
+- **For a public directory,** there is only what 9.7 can tell.
 
 ### 5.4 Turning off a channel
 
-A channel's page shows its impact: every publisher and subscription that has not ended, with its record, health and last activity. After those come its visitors, and whether it is public. **[Agreed in principle]**
+A channel's page shows its impact: every publisher and subscription that has not ended, with its record, health and last activity. It also says whether the channel is public. **[Agreed in principle]**
 
 | Stage | Publishing | Collecting |
 |---|---|---|
@@ -495,30 +487,41 @@ The usual workflow is **claim, work, delete. [Agreed]** Claiming moves the messa
 
 Unfinished work counts as pending, so forgotten work makes a subscription late in the usual way (5.1).
 
-### 6.3 Reading without a subscription
+### 6.3 Reading through a gateway
 
-*Stage 5.* A channel's record can say who may read it without being a subscriber, in `readable_by`. **[Agreed: any registered user, or a group, and nothing finer]**
+*Stage 5.* An organisation may want to give files to people who have no account: its customers, or everybody who signed up on its web site. Then **one account is shared by all of them, and managed by a gateway in front of Panama. [Agreed]** The gateway knows the people. Panama knows the gateway.
 
-| `readable_by` | Who may read it |
+```
+person  ->  gateway, which decides who may in  ->  Panama, as portal/customers
+```
+
+This is for reading, where nothing has to be remembered about each person. Whoever has to publish, or to confirm what they collect, needs an account of their own.
+
+- The shared account has a **courtesy subscription** (5.1) to each channel that its people may read. So what they can see is on record, and is given and taken away as for anybody else.
+- **For two audiences that may see different channels, use two accounts.** Panama cannot tell apart the people behind one.
+- The gateway uses the transfer port. **Nobody from outside has to reach Panama itself.**
+- Who somebody is, blocking one person, limiting how much they fetch, and a record of who had what: all of that is the gateway's work, because only it can do it.
+
+**The gateway is recognised by its address,** with an entry of its own in the account's `believed_from` (7.1): `gateway 10.0.0.1`. **[Agreed in principle]** For it, two of the rules for stated identity do not apply:
+
+| The rule | For a gateway |
 |---|---|
-| `[]` (default) | Only its subscribers |
-| `[customers]` | Accounts whose names begin with `customers/` as well |
-| `["*"]` | Every account, **except those of groups for outsiders** (9.2) |
-| `["*", customers]` | Those, and one group of outsiders |
+| A request that comes from a browser is refused | It is accepted. The gateway has decided about it already |
+| What a proxy passes on is believed only for the addresses listed, which cannot be all of them | It does not matter who is behind it, and `X-Forwarded-For` is not looked at |
 
-**`*` leaves outsiders out on purpose. [Tentative]** Whoever opens a channel "to everybody" is thinking of colleagues. Giving it to outsiders means naming them.
+**In exchange, a gateway can only read. [Tentative]** It can list, fetch, and fetch the newest of a name, from courtesy subscriptions of that account. Everything else gets `403`, whatever roles the account has. So if a gateway passes on more than it should, nobody can publish with it, confirm or claim anything, or make a secret. If an address is listed both ways, the gateway's rules win.
 
-| Operation | Request | Success |
-|---|---|---|
-| List | `GET /v1/{group}/{channel}/files`, with `?after=` and `?wait=` as for a subscription | `200`, everything that the channel has, oldest first |
-| Fetch | `GET /v1/{group}/{channel}/files/{id}/content` | `200`, or `206` for a range |
-| Fetch the newest of a name | `GET /v1/{group}/{channel}/latest/{filename}` | `200`, or `206`. The message ID is in `Panama-Message` |
+**This is safer than giving the gateway a secret,** which also works, and needs nothing new. With a secret, a gateway that passes everything on lets a stranger make another secret for the shared account. Tested: with a secret that worked, and with stated identity it was refused.
 
-- The formats are those of a subscription, so that a script for one works with the other. There is nothing to acknowledge.
-- `latest` is for whoever only ever wants the current version, at an address that stays the same. To resume one of those downloads, use the ID and not `latest`, which may be another file by then.
-- **To whoever does not see the whole channel,** the name of the publisher is `-` in the list, here and in the list of a subscription. Internal names are not for outsiders.
-- The stage of the channel applies: a closed channel can still be read, and an archived one cannot.
-- A channel manager can change `readable_by`, as they can decide who subscribes. It is in the audit log.
+**What a gateway must do:**
+
+- **Set `Panama-Account` itself,** replacing whatever a visitor sent. If several accounts list the same gateway, a visitor could otherwise choose among them.
+- Drop any `Authorization` that a visitor sent.
+- Pass on only the addresses that it means to offer.
+
+**The newest file of a name:** `GET {subscription}/latest/{filename}` gives the last one published under that name whose file is still there. Its address stays the same, so that a web page can link to it. It works for courtesy subscriptions only, since fetching the newest would skip what others are owed. The message ID is in `Panama-Message`. To resume a download, use that ID, because `latest` may be another file by then.
+
+A tested example for nginx, which asks an organisation's own sign-in page about each request, comes with this stage.
 
 Everywhere in Panama, file content is sent as a download and never displayed as a page. Otherwise a published HTML file could run scripts in a visitor's browser as if it were part of Panama.
 
@@ -607,6 +610,7 @@ Automation and people need different handling. **[Agreed]** Automation works sta
 | `10.1.0.0/16`, `2001:db8:5::/64` | A network |
 | `10.1.2.17-10.1.2.56` | A range |
 | `10.1.2.3 via 10.0.0.1` | What a proxy passes on for that address. Either part can be any of the above |
+| `gateway 10.0.0.1` *(stage 5)* | Whatever that gateway sends, whoever is behind it, but only for reading (6.3) |
 
 - **An empty list means that proof is needed.** It is empty unless an administrator fills it in, and the history shows who did. Nothing is assumed, not even 127.0.0.1.
 - **It shows that the caller has an address, not who it is.** Anybody on that machine can pass for the account, as can anybody who shares its address through NAT, or can take over the address on its network.
@@ -623,7 +627,7 @@ What it cannot do, wherever it comes from: **[Tentative]**
 
 - **Pass for an administrator or a person.** An administrator could make secrets for anybody, and a person's name in the notes should mean that person.
 - **Make or revoke secrets.** A moment at the right address would then be enough to get in from anywhere, for good.
-- **Come from a browser.** A web page from anywhere can point its own name at Panama, and so act from the address of the machine that shows it. The server recognises browsers by `Accept-Language`, `Origin` or `Sec-Fetch-Site`. Tested in Chrome and WebKit: a script can empty the first of these, but cannot remove it, and `curl` never sends it.
+- **Come from a browser,** except through a gateway. A web page from anywhere can point its own name at Panama, and so act from the address of the machine that shows it. The server recognises browsers by `Accept-Language`, `Origin` or `Sec-Fetch-Site`. Tested in Chrome and WebKit: a script can empty the first of these, but cannot remove it, and `curl` never sends it.
 - **Disagree with proof.** If a request has both, they must be for the same account.
 
 A refusal says where the request came from, and not whether there is such an account or why it was refused, because anybody can try names. The server's log has the reason. An account keeps its list when its channel moves to another server only if its credentials move too.
@@ -694,11 +698,9 @@ An account may have several active secrets and certificates, so replacement need
 
 Over plain HTTP, an observer can read filenames, channel names, sizes and any unencrypted content. **An attacker able to alter traffic can also change it undetected,** replacing both a file and its fingerprint. Fingerprints catch accidents, not attackers. This is why plain HTTP is only for trusted networks. HTTPS prevents both.
 
-**Never expose the management or metrics ports to the Internet.** People from outside who use a browser need another way in, which is the port for outsiders (9.3). *Stage 5.* Limits on it:
+**Never expose the management or metrics ports to the Internet.** The transfer port can be, if partners from outside have accounts of their own. Everybody else comes through a gateway (6.3) or a public directory (9.7), and never reaches Panama.
 
-- Connections that do nothing are closed: after 30 seconds without a complete request, and after two minutes in which no content moves. That applies on every port, and is built.
-- An account of a group for outsiders has at most 4 transfers at once (`transfers_per_outsider`). Any more get `429`, with `Retry-After`.
-- Guessing passwords is slowed down as everywhere (7.1). Secrets are too long to guess.
+- Connections that do nothing are closed: after 30 seconds without a complete request, and after two minutes in which no content moves. That applies on every port.
 - Limits by address, and on bandwidth, are left to a proxy or firewall in front, which does that better. **[Tentative]**
 
 ## 8. Encrypted payloads
@@ -750,68 +752,29 @@ Access is role-based, with at least these four roles; publisher and subscriber a
 |---|---|---|
 | **Administrator** | The server | Everything |
 | **Channel manager** | One group | Create, change and close its channels; add, change and end publishers and subscriptions; silence alerts; withdraw messages; see the group's accounts, roles, events and audit log |
-| **Group administrator** *(stage 5)* | One group | Create its accounts, and look after them. Nothing else |
 | **Publisher** | One channel | Publish to it, and withdraw its own messages |
 | **Subscriber** | One channel | Collect from it |
-| **Viewer** *(stage 5)* | The server, or one group | See channels and their records, add notes, and follow events other than those about accounts |
+| **Viewer** *(possible)* | The server, or one group | See channels and their records, and add notes |
 
 - **An account is a person or a system, and either can hold any role.** A person can publish a report from the browser, and a script can manage channels. Scenario C depends on the second.
 - Roles add up. Nothing takes permission away, so "why can this account do that?" always has a direct answer.
 - Permission is checked when each action happens. An upload staged before a role was removed cannot be published afterwards.
 - The first administrator is created on the server itself, with `panama init`. The last one cannot be removed or disabled. If every administrator's secret is lost, `panama secret --data` creates one on the server.
-- Only administrators can create accounts, issue credentials, and grant roles, except for what a group administrator can do. A channel manager cannot make another. Managing a channel does not include collecting from it, though a manager can add itself to a subscription, which leaves a record.
-- Until stage 5, everyone who can sign in sees every channel and relation. The viewer role cannot be granted until then, because it would mean nothing.
+- Only administrators can create accounts, issue credentials, and grant roles. A channel manager cannot make another. Managing a channel does not include collecting from it, though a manager can add itself to a subscription, which leaves a record.
+- Everyone who can sign in sees every channel and relation. As long as that is so, the viewer role would mean nothing, and cannot be granted.
 - Administrators are unrestricted, but their actions still go into the audit log, including reading a file's content.
 
 **Being a publisher or subscriber means having a record (section 3).** Creating the record grants the role, and ending it removes the role. There is no permission without a stated purpose and contact, so no hidden access can accumulate.
 
 **Groups:** a group is a tenant or an organisational unit, and the top level of every name (2.2). Groups do not nest. A channel manager's authority stops at the group's edge. A simple installation has one group, named during `panama init`.
 
-**Group administrators.** *Stage 5.* An organisation can have its own sign-up page, which creates accounts through the API. **[Agreed]** That page faces the public, so the secret that it holds has to be worth little. A group administrator **can,** in its own group:
-
-- create accounts, and change their title, team and contact
-- give a person a temporary password, and make and revoke secrets
-- disable an account, and enable it again
-- see those accounts, and what was done to them
-
-It **cannot:**
-
-- **Touch an account that has been granted any role:** administrator, channel manager, group administrator or viewer. It gets `403`. Otherwise it could reset the password of an administrator who belongs to its group, and take over the server
-- Grant roles, or make anybody a publisher or subscriber
-- Register certificates, or fill in `believed_from`. Either can claim to be somebody else (7.2)
-- Raise a staging quota, or go beyond the group's `max_accounts`, which stops a sign-up page that is being abused from making accounts for ever
-
-**Whoever makes a group's accounts can get at whatever those accounts can,** by giving itself a password for one. That is not a flaw that could be mended. So a group with a sign-up page should have nothing in it but the accounts that the page made.
-
-The name promises more than the role gives: somebody who should run a whole group needs to be a channel manager as well. The UI says so where the role is granted.
-
-**What each account sees.** A group is **visible** or **private,** and separately, it can be a **group for outsiders** (`outsiders`), whose accounts belong to people who are not colleagues. *Stage 5.* Only administrators set either.
-
-| An account | In a visible group | In a private group |
-|---|---|---|
-| Of that same group | Everything | Everything |
-| Of another group | Everything | Only what it has a part in |
-| **Of a group for outsiders** | Only what it has a part in | Only what it has a part in |
-
-- **For outsiders, every group is private, and that includes their own.** So one customer cannot see another. Marking the one group that has outsiders in it is safer than having to remember to make every other group private, today and in every year to come. **[Tentative]**
-- Roles add to this: a channel manager or viewer of a group sees all of it.
-- **What it has a part in** is a channel that it publishes to, subscribes to, or may read. It sees that channel's name, title, purpose, content, retention, stage and notice, and its own relations. It does not see who else publishes or subscribes, the notes, the teams and contacts, or the history.
-- Everything else does not exist: requests get `404`, not `403`, and it is missing from every list.
-- An account for outsiders cannot subscribe itself to anything, and can be granted no role but group administrator. That is so that a sign-up page's own account can be one of them.
-- **The upload shortcut** (4.5) must not tell one of them what another has. For outsiders it looks only at what the same account has sent. `upload_shortcut: server` cannot be combined with private groups or outsiders: whichever comes second is refused.
+**Private groups.** *Possible, and not planned:* only for a server whose tenants should not see each other. A group would be **visible,** as all are now, or **private:** then only its own accounts, and whoever has a role in it, see it. Publishers and subscribers from elsewhere see only their own relations. To anyone else, a private group and everything in it does not exist: requests get `404`, not `403`.
 
 A channel is either **open** (any account that can see it may subscribe itself, by filling in the record) or **managed**, which is the default. This controls access; it is not acceptance of terms. Whoever subscribes itself can sign up no other account, and only a manager can change the record afterwards.
 
 ### 9.3 Ports
 
 Transfer, management and metrics each have their own port. The management port also offers the transfer operations, so that people can upload, publish and download in the browser. The transfer port offers a few things that automation needs for itself: utilities, who it is, and replacing its own secrets.
-
-**A port for outsiders.** *Stage 5.* People from outside need the browser UI, and that is on the management port, which must never face the Internet. So there is a fourth port, `outside`, off by default. **[Tentative]**
-
-- It accepts only accounts of groups for outsiders. For anybody else it is as if the account did not exist, so that a stolen administrator's secret is of no use from the Internet.
-- It offers the transfer operations and the UI, and nothing that administers anything.
-- It needs HTTPS, or `plain_http: true`, as the management port does.
-- An organisation's sign-up page does not use it. That is a program on a web server inside, and goes to the management port.
 
 Requests to change something that a browser says came from another web site are refused on every port. Browsers remember Basic credentials, and would otherwise attach them.
 
@@ -900,6 +863,8 @@ Either way there is an event, and it is among what needs attention. Emptying is 
 - It is right to about a day, on most systems. Where the filesystem is mounted with `noatime`, or is not on Linux, it is unknown, and Panama says so.
 - Crawlers and backups count as well. If two public channels have the same file, both show it as read.
 
+**The web server can also ask who somebody is** before it hands out a file. Then this does the same as a gateway (6.3), and Panama needs no account for it. It has to be on the same machine, or have a copy, and Panama learns less about whether anybody reads the files.
+
 **For the web server:** it should use a name of its own, not that of Panama's UI, and send everything as a download. Otherwise a published HTML file could act as a page of Panama. A tested example for nginx comes with this stage.
 
 ### 9.8 The agent
@@ -954,7 +919,7 @@ Then the agent confirms the file, and not before.
 **Later parts of the same stage:**
 
 - **`mirror`** keeps a copy of a public directory (9.7) elsewhere: in a directory, or on an nginx that accepts `PUT` and `DELETE`. It compares everything once a minute, instead of doing one thing for each file, so what expires or is withdrawn is removed too. It reads through a courtesy subscription, which has nothing to confirm.
-- **`events`** does `run` or `call` for events such as `subscription.late`, for organisations without a metrics system. It follows the event feed, so its account has to be a viewer. These belong to no subscription, and so **nobody notices if this stops.** Metrics remain the better way (section 10).
+- **`events`** does `run` or `call` for events such as `subscription.late`, for organisations without a metrics system. It follows the event feed, so its account has to be a channel manager, or for the whole server an administrator. These belong to no subscription, and so **nobody notices if this stops.** Metrics remain the better way (section 10).
 
 ## 10. Metrics
 
@@ -983,8 +948,6 @@ All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metri
 | `panama_subscription_first_loss_timestamp_seconds` | gauge | channel, subscription |
 | `panama_subscription_silenced` | gauge, 0 or 1 | channel, subscription |
 | `panama_subscription_review_due` | gauge, 0 or 1 | channel, subscription |
-| `panama_channel_visitors` *(stage 5)* | gauge, in the last 30 days | channel |
-| `panama_visitor_fetched_bytes_total` *(stage 5)* | counter | channel |
 | `panama_public_last_read_timestamp_seconds` *(stage 5)* | gauge | channel |
 | `panama_storage_linked_files` *(stage 5)* | gauge: files that something else has a link to | none |
 | `panama_messages_withdrawn_total` | counter | channel |
@@ -1042,11 +1005,9 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
    2. Changing records: groups, accounts, channels, publishers, subscriptions, roles and credentials; and the audit log. *Done.*
    3. Files: uploading, publishing, downloading, withdrawing, and work from queues. *Done.*
 4. **Stated identity,** believed from the addresses that an account's record lists. *Scenario C. Done.*
-5. **Outsiders and the public,** in four parts. *After these, scenario A is served.*
-   1. Private groups, groups for outsiders, and the viewer role (9.2). First, because every other part can let outsiders in.
-   2. Group administrators (9.2).
-   3. Channels that can be read without a subscription (6.3), visitors (5.3), and the port for outsiders (9.3).
-   4. The public directory, and checking link counts (9.7).
+5. **Public access,** in two parts. *After these, scenario A is served.*
+   1. Gateways, and the newest file of a name (6.3).
+   2. The public directory, and checking link counts (9.7).
 6. **The agent,** in three parts (9.8):
    1. `run` and `call`.
    2. `forward`, and `origin`.
@@ -1071,14 +1032,11 @@ Adopted for now. **[Agreed]** The last column is what would show that a decision
 | 11 | Being believed without proof is never for administrators | Whoever runs an isolated network has to keep a secret for one machine only to manage Panama, and it gets in the way |
 | 12 | Panama can be told of one proxy on the way, and no more | Somebody has two, and cannot make the first pass on what it was told |
 | 13 | The help and the description of the API can be read without signing in | Somebody minds that strangers can tell which program this is, and roughly which version |
-| 14 | Outsiders are marked by their group, and see nothing that was not opened to them | One organisation's people are insiders for some groups and outsiders for others |
-| 15 | `*` in `readable_by` does not include outsiders | Administrators keep being asked why customers cannot see a channel that is open to everybody |
-| 16 | A group administrator can do nothing to an account that holds a role | Those who run a group keep having to ask an administrator to reset a manager's password |
-| 17 | Visitors are recorded, though they did not say why they read a channel | People object to it, or nobody ever looks |
-| 18 | Only administrators make a channel public | They approve everything without looking |
-| 19 | Outsiders have a port of their own | Every installation puts a proxy in front that could do the same |
-| 20 | Files past a deadline are emptied if something else links to them | Somebody loses a copy that they had a right to |
-| 21 | Actions are set up on the agent's machine, never in the browser | People run an agent only to call one address, and want a form for it |
+| 14 | A gateway can only read, and only through courtesy subscriptions | Portals need to take files from their visitors as well |
+| 15 | Panama is told nothing about the people behind a gateway | After a leak, the gateway's logs and Panama's cannot be matched |
+| 16 | Only administrators make a channel public | They approve everything without looking |
+| 17 | Files past a deadline are emptied if something else links to them | Somebody loses a copy that they had a right to |
+| 18 | Actions are set up on the agent's machine, never in the browser | People run an agent only to call one address, and want a form for it |
 
 ### 12.1 Expensive to change later
 
@@ -1094,7 +1052,6 @@ The defence for all three is the version prefix: a changed form would be `/v2/`,
 
 Which licence? The 2024 introduction said open source. This needs an answer before anything is published.
 
-**Can a person be erased?** Accounts are permanent (2.2), and the audit log keeps what their records used to say. With a sign-up page, some of that will be about members of the public, and the law may give them a right to be removed. Before stage 5 is used for that, there has to be a way to empty an account of everything personal, the audit log included, and leave only a name that means nothing. A sign-up page can help by not using real names in account names.
 
 ## Appendix A: what has been tested
 
@@ -1131,3 +1088,5 @@ The first tests were on 2026-12-23 and 24 against throwaway Go servers, using cu
 | Remove one of two links; empty a file that has two | Removing one freed nothing. Emptying it freed the space, cut off a download that was under way, and nginx then sent an empty file with `200` |
 | `PUT` and `DELETE` to nginx 1.24 | Both work. A `PUT` that was cut off left nothing visible |
 | Four processes race for 2,000 linked files, by link and unlink, and by rename | Each had exactly one winner, both ways. By default, Linux refuses to let one user link to another's file that it cannot write to; renaming is allowed |
+| nginx as a gateway to one shared account, with requests as a browser sends them | With a secret, it works. With a stated identity, it is refused until nginx removes the headers that show a browser, and `X-Forwarded-For` |
+| A stranger behind a gateway that passes everything on | With a secret, could make another secret for the account. With a stated identity, could not |
