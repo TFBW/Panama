@@ -915,7 +915,7 @@ def guiding(server, browser, page, problems):
     for file in files:
         assert reader.request.get(server.url.rstrip("/") + file).status == 200, file
     assert all(re.match(r"(\w+\.\w+$|help/|files/|v1/~$|$)", a) for a in asked), asked
-    for wrong in "nothing", "reference/nothing", "reference/fetchPublic":  # the last is only planned
+    for wrong in "nothing", "reference/nothing", "reference/readLatest":  # the last is only planned
         reader.goto(server.url + f"#/-/help/{wrong}")
         heading(reader, "That is not here")
 
@@ -930,6 +930,10 @@ def guiding(server, browser, page, problems):
     reader.goto(server.url + "#/-/help/reference/createChannel")
     expect(article).to_contain_text("POST /v1/{group}/-/channels")
     expect(article).to_contain_text("max_days integer or null")
+    expect(article).not_to_contain_text("readable_by")  # which is only planned
+    reader.goto(server.url + "#/-/help/reference/publish")
+    heading(reader, "Publish a staged file to one or more channels")
+    expect(article).not_to_contain_text("origin")
     reader.get_by_role("link", name="Sign in").click()
     heading(reader, "Sign in to Panama")
     reader.context.close()

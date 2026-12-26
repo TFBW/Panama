@@ -1,8 +1,8 @@
-# Panama API description, draft 22. See docs/SPEC.md for behaviour.
+# Panama API description, draft 27. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.26
+  version: 1.0.0-draft.27
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -26,7 +26,7 @@ info:
 
     **Failures of the server itself** give `500`, from any operation, with an ordinary error as the body. The details are only in the server's log.
 
-    **Extensions:** `x-panama-role` is the least role needed; administrators can do anything. `x-panama-stage` is the build stage from section 11.1 of the specification. An operation with `x-panama-planned` is not there yet. A field with it is not either: it is missing from replies, and refused with `422` in requests.
+    **Extensions:** `x-panama-role` is the least role needed; administrators can do anything. `x-panama-stage` is the build stage from section 11.1 of the specification. An operation with `x-panama-planned` is not there yet. A field with it is not either: it is missing from replies, and refused with `422` in requests. `x-panama-planned-role` is who else will be able to do something once stage 5 is built.
 servers:
 - url: http://panama.example:8480
   description: Transfer port
@@ -41,7 +41,8 @@ tags:
 - name: Staging
 - name: Collection
 - name: Work
-- name: Public channels
+- name: Reading
+  description: For channels that can be read without a subscription
 - name: Utilities
 - name: Yourself
 - name: Channels
@@ -243,6 +244,14 @@ paths:
         description: Name to publish under. Each channel's naming policy then applies.
         schema:
           $ref: '#/components/schemas/Name'
+      - name: origin
+        in: query
+        required: false
+        description: The message that this is a copy of, or that message's own `origin`. A channel takes each original only
+          once, so if it has this one, the reply is a `200` with the message that is there.
+        x-panama-planned: true
+        schema:
+          type: string
       requestBody:
         required: false
         description: Optional description, kept with the message.
@@ -659,56 +668,77 @@ paths:
           $ref: '#/components/responses/BadRange'
         '503':
           $ref: '#/components/responses/Damaged'
-  /public/{group}/{channel}/:
+  /v1/{group}/{channel}/files:
     parameters:
     - $ref: '#/components/parameters/path_group'
     - $ref: '#/components/parameters/path_channel'
     get:
-      operationId: listPublic
-      summary: List a public channel
+      operationId: listFiles
+      summary: List what a channel has, without a subscription
       tags:
-      - Public channels
+      - Reading
       x-panama-stage: 5
       x-panama-planned: true
-      x-panama-role: none
-      security: []
+      x-panama-role: an account that `readable_by` includes
+      description: The same form as for a subscription. If you do not see the whole channel, each publisher is `-`. A `404` if the channel is not for you, whether or not it is there.
+      parameters:
+      - $ref: '#/components/parameters/wait'
+      - name: after
+        in: query
+        description: Leave out everything up to the message with this ID
+        schema:
+          type: string
       responses:
         '200':
-          description: Messages, newest first
+          description: Every message whose file is still there, oldest first, at most 1,000. For more, use `after`
+          headers:
+            Panama-Notice:
+              $ref: '#/components/headers/Notice'
           content:
-            text/html:
-              schema:
-                type: string
             text/plain:
               schema:
                 type: string
+              example: '{message ID}\t{fingerprint}\t{time}\t{publisher}\t{name}'
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/Pending'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
-        '429':
-          $ref: '#/components/responses/TooMany'
-  /public/{group}/{channel}/{message}/{filename}:
+        '410':
+          $ref: '#/components/responses/Gone'
+  /v1/{group}/{channel}/files/{message}/content:
     parameters:
     - $ref: '#/components/parameters/path_group'
     - $ref: '#/components/parameters/path_channel'
     - $ref: '#/components/parameters/path_message'
-    - $ref: '#/components/parameters/path_filename'
     get:
-      operationId: fetchPublic
-      summary: Fetch a file from a public channel
+      operationId: readFile
+      summary: Fetch a file without a subscription
       tags:
-      - Public channels
+      - Reading
       x-panama-stage: 5
       x-panama-planned: true
-      x-panama-role: none
-      security: []
+      x-panama-role: an account that `readable_by` includes
+      description: Always sent as a download. It is on record that your account fetched something from this channel, and when.
+      parameters:
+      - name: Range
+        in: header
+        schema:
+          type: string
       responses:
         '200':
-          description: The file
+          description: The whole file
+          headers:
+            Panama-Message:
+              description: The message ID
+              schema:
+                type: string
           content:
             application/octet-stream:
               schema:
@@ -721,6 +751,8 @@ paths:
               schema:
                 type: string
                 format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '410':
@@ -729,32 +761,59 @@ paths:
           $ref: '#/components/responses/BadRange'
         '429':
           $ref: '#/components/responses/TooMany'
-  /public/{group}/{channel}/latest/{filename}:
+        '503':
+          $ref: '#/components/responses/Damaged'
+  /v1/{group}/{channel}/latest/{filename}:
     parameters:
     - $ref: '#/components/parameters/path_group'
     - $ref: '#/components/parameters/path_channel'
     - $ref: '#/components/parameters/path_filename'
     get:
-      operationId: fetchPublicLatest
-      summary: Fetch the newest file with a given name
+      operationId: readLatest
+      summary: Fetch the newest file of a name
       tags:
-      - Public channels
+      - Reading
       x-panama-stage: 5
       x-panama-planned: true
-      x-panama-role: none
-      security: []
+      x-panama-role: an account that `readable_by` includes
+      description: To resume it, use `Panama-Message` and the operation above, because this may be another file by then.
+      parameters:
+      - name: Range
+        in: header
+        schema:
+          type: string
       responses:
         '200':
-          description: The file
+          description: The whole file
+          headers:
+            Panama-Message:
+              description: The message ID
+              schema:
+                type: string
           content:
             application/octet-stream:
               schema:
                 type: string
                 format: binary
+        '206':
+          description: The requested range
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '416':
+          $ref: '#/components/responses/BadRange'
         '429':
           $ref: '#/components/responses/TooMany'
+        '503':
+          $ref: '#/components/responses/Damaged'
   /v1/-/util/time:
     get:
       operationId: getTime
@@ -2520,6 +2579,7 @@ paths:
       - Groups and accounts
       x-panama-stage: 1
       x-panama-role: channel manager
+      x-panama-planned-role: group administrator
       parameters:
       - $ref: '#/components/parameters/limit'
       - $ref: '#/components/parameters/after'
@@ -2558,6 +2618,7 @@ paths:
       - Groups and accounts
       x-panama-stage: 1
       x-panama-role: administrator
+      x-panama-planned-role: group administrator
       requestBody:
         required: true
         content:
@@ -2599,6 +2660,7 @@ paths:
       - Groups and accounts
       x-panama-stage: 1
       x-panama-role: channel manager
+      x-panama-planned-role: group administrator
       responses:
         '200':
           description: Account
@@ -2624,6 +2686,7 @@ paths:
       - Groups and accounts
       x-panama-stage: 1
       x-panama-role: administrator
+      x-panama-planned-role: group administrator, for accounts with no role
       description: Send only the fields to change. Names cannot be changed.
       parameters:
       - $ref: '#/components/parameters/if_match'
@@ -2675,6 +2738,7 @@ paths:
       - Groups and accounts
       x-panama-stage: 3
       x-panama-role: administrator
+      x-panama-planned-role: group administrator, for accounts with no role
       description: It replaces any that they had, and ends their sessions. Whoever signs in with it must choose
         another.
       responses:
@@ -2712,6 +2776,7 @@ paths:
       - Groups and accounts
       x-panama-stage: 3
       x-panama-role: channel manager
+      x-panama-planned-role: group administrator
       description: This is what would suffer if the account were disabled. It goes beyond the group.
       responses:
         '200':
@@ -2739,6 +2804,7 @@ paths:
       - Groups and accounts
       x-panama-stage: 1
       x-panama-role: administrator
+      x-panama-planned-role: group administrator
       responses:
         '200':
           description: Credentials, without secrets
@@ -2761,6 +2827,7 @@ paths:
       - Groups and accounts
       x-panama-stage: 1
       x-panama-role: administrator
+      x-panama-planned-role: group administrator, for secrets of accounts with no role
       requestBody:
         required: true
         content:
@@ -2800,6 +2867,7 @@ paths:
       - Groups and accounts
       x-panama-stage: 1
       x-panama-role: administrator
+      x-panama-planned-role: group administrator, for accounts with no role
       responses:
         '204':
           description: Revoked at once
@@ -2896,6 +2964,7 @@ paths:
       - Observation
       x-panama-stage: 2
       x-panama-role: channel manager
+      x-panama-planned-role: viewer, without what concerns accounts
       description: Keep `next`, which is never null here, and pass it as `after` to continue later. Without `after`,
         it starts from the oldest event kept; `after=latest` starts from now. With `wait`, it waits for something
         to happen.
@@ -2979,6 +3048,7 @@ paths:
       - Observation
       x-panama-stage: 2
       x-panama-role: administrator
+      x-panama-planned-role: viewer of the server, without what concerns accounts
       description: Keep `next`, which is never null here, and pass it as `after` to continue later. Without `after`,
         it starts from the oldest event kept; `after=latest` starts from now. With `wait`, it waits for something
         to happen.
@@ -3427,6 +3497,79 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+  /v1/-/viewers:
+    get:
+      operationId: listViewers
+      summary: List viewers of the whole server
+      tags:
+      - Server
+      x-panama-stage: 5
+      x-panama-planned: true
+      x-panama-role: administrator
+      responses:
+        '200':
+          description: Accounts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: addViewer
+      summary: Let an account see everything on the server
+      tags:
+      - Server
+      x-panama-stage: 5
+      x-panama-planned: true
+      x-panama-role: administrator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - account
+              properties:
+                account:
+                  type: string
+      responses:
+        '204':
+          description: Done
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/-/viewers/{group}/{account}:
+    parameters:
+    - $ref: '#/components/parameters/path_group'
+    - $ref: '#/components/parameters/path_account'
+    delete:
+      operationId: removeViewer
+      summary: Remove a viewer of the server
+      tags:
+      - Server
+      x-panama-stage: 5
+      x-panama-planned: true
+      x-panama-role: administrator
+      responses:
+        '204':
+          description: Removed
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
 components:
   securitySchemes:
     basic:
@@ -3795,6 +3938,11 @@ components:
           type: string
         publisher:
           type: string
+        origin:
+          type: string
+          description: The ID of the message that this is a copy of, on whatever server that was first published. Missing if
+            it is not a copy.
+          x-panama-planned: true
         published:
           type: string
           format: date-time
@@ -3911,6 +4059,11 @@ components:
           type: string
         publisher:
           type: string
+        origin:
+          type: string
+          description: The ID of the message that this is a copy of, on whatever server that was first published. Missing if
+            it is not a copy.
+          x-panama-planned: true
         published:
           type: string
           format: date-time
@@ -4002,13 +4155,6 @@ components:
             Null means never. At least `min_days`. The same content may remain in other channels and staging areas.
           minimum: 1
           maximum: 3650
-        messages:
-          type:
-          - integer
-          - 'null'
-          description: 'Public channels only: keep this many of the newest'
-          minimum: 1
-          x-panama-planned: true
         alert_after_days:
           type:
           - number
@@ -4051,9 +4197,18 @@ components:
           - open
           - managed
           default: managed
+        readable_by:
+          type: array
+          default: []
+          items:
+            type: string
+          description: Who may read it without a subscription. Each is a group, whose accounts may, or `*` for every account
+            but those of groups for outsiders.
+          x-panama-planned: true
         public:
           type: boolean
           default: false
+          description: Whether its files are in the public directory, for anybody. Only an administrator can change it.
           x-panama-planned: true
         max_file_bytes:
           type:
@@ -4119,9 +4274,18 @@ components:
           - open
           - managed
           default: managed
+        readable_by:
+          type: array
+          default: []
+          items:
+            type: string
+          description: Who may read it without a subscription. Each is a group, whose accounts may, or `*` for every account
+            but those of groups for outsiders.
+          x-panama-planned: true
         public:
           type: boolean
           default: false
+          description: Whether its files are in the public directory, for anybody. Only an administrator can change it.
           x-panama-planned: true
         max_file_bytes:
           type:
@@ -4149,6 +4313,14 @@ components:
         readers:
           type: integer
           description: Active subscriptions that are owed its files, which leaves out courtesies
+        public_last_read:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When something outside Panama last read one of its files, to about a day. Null if never, or unknown, or
+            if it is not public.
+          x-panama-planned: true
         created:
           type: string
           format: date-time
@@ -4454,6 +4626,20 @@ components:
           - visible
           - private
           default: visible
+          description: What accounts of other groups see. Nothing of a `private` one, except what they have a part in.
+          x-panama-planned: true
+        outsiders:
+          type: boolean
+          default: false
+          description: Its accounts belong to outsiders. They see nothing in any group, this one included, except what they
+            have a part in.
+          x-panama-planned: true
+        max_accounts:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: A group administrator cannot make more than this many. Null for no limit.
           x-panama-planned: true
         team:
           type: string
@@ -4478,6 +4664,20 @@ components:
           - visible
           - private
           default: visible
+          description: What accounts of other groups see. Nothing of a `private` one, except what they have a part in.
+          x-panama-planned: true
+        outsiders:
+          type: boolean
+          default: false
+          description: Its accounts belong to outsiders. They see nothing in any group, this one included, except what they
+            have a part in.
+          x-panama-planned: true
+        max_accounts:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: A group administrator cannot make more than this many. Null for no limit.
           x-panama-planned: true
         team:
           type: string
@@ -4731,7 +4931,8 @@ components:
           enum:
           - channel_manager
           - viewer
-          description: '`viewer` will matter once groups can be private. Until then it is refused.'
+          description: '`viewer` will matter once groups can be private. Until then it is refused. Stage 5 adds
+            `group_administrator`, which makes and looks after the accounts of the group, and nothing else.'
     Role:
       type: object
       required:
@@ -4840,9 +5041,37 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Subscription'
-        public_requests_30_days:
-          type: integer
+        visitors:
+          type: array
+          items:
+            $ref: '#/components/schemas/Visitor'
           x-panama-planned: true
+    Visitor:
+      type: object
+      description: An account that reads a channel without a subscription
+      required:
+      - account
+      - team
+      - contact
+      - first_fetched
+      - last_fetched
+      - files
+      properties:
+        account:
+          type: string
+        team:
+          type: string
+        contact:
+          type: string
+        first_fetched:
+          type: string
+          format: date-time
+        last_fetched:
+          type: string
+          format: date-time
+        files:
+          type: integer
+          description: How many it has fetched
     FollowUp:
       type: object
       required:
@@ -4986,6 +5215,36 @@ components:
           properties:
             listen:
               type: string
+        outside:
+          type: object
+          description: The port for outsiders
+          x-panama-planned: true
+          properties:
+            listen:
+              type: string
+              description: Empty if there is none
+            certificate:
+              type: string
+            key:
+              type: string
+              description: Path of a file on the server
+            plain_http:
+              type: boolean
+        transfers_per_outsider:
+          type: integer
+          default: 4
+          description: How many transfers an account of a group for outsiders can have at once
+          x-panama-planned: true
+        public:
+          type: object
+          x-panama-planned: true
+          properties:
+            directory:
+              type: string
+              description: Where links to public files are. Empty if there is none
+            group:
+              type: string
+              description: The system group that may read them
         client_cas:
           type: array
           items:

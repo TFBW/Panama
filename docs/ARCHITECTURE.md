@@ -52,9 +52,11 @@ Authentication is the one module where several implementations run at once, chos
 | **Management API** | It is the contract that makes the UI replaceable |
 | **Metrics** | OpenMetrics is already the interface that lets other tools be swapped. They are worked out from the records at each request, not kept beside them, so the two cannot disagree |
 
-### 3.2 Notifications
+### 3.2 Notifications and other actions
 
-Email, chat and ticketing are not modules. The management API offers an **event feed** of everything that happens, readable from any point in the past. A separate program can follow it and send whatever an organisation wants, in any language, without being able to slow or crash the server.
+Email, chat, ticketing, scripts and calls to other systems are not modules, and the server does none of them. The management API offers an **event feed** of everything that happens, readable from any point in the past. A separate program can follow it and send whatever an organisation wants, in any language, without being able to slow or crash the server.
+
+For what should happen when a file is published, there will be **the agent** (9.8 of the specification, stage 6). It is the same binary, but a client like any other, run by whoever needs the action. So the server never runs a script, never calls an address that somebody gave it, and holds no secret that is of use anywhere else. The agent gets no operation of its own in the API. If it seems to need one, other clients do too.
 
 ## 4. Catalogue
 
@@ -97,7 +99,13 @@ The catalogue therefore never refers to content that does not exist, unless it i
 
 The filesystem store locks its directory, so that two servers cannot use it at once.
 
+**Public files are hard links** (9.7 of the specification, stage 5). Making them is an ability that a store may have or not, and not part of the interface that every store must have. The filesystem store has it. The catalogue still decides what is there: the link count is only used to find out whether deleting a file really freed it.
+
+Managing every subscription in this way was considered: a private directory of links for each, where deleting a file means that it is no longer needed. **It was not chosen for the records themselves.** A directory shows who still has a file, but not whether it was collected, expired or lost, nor when it arrived, and all links to a file share one set of times. Putting a file in many directories cannot be done all or nothing, and each needs its own write to the disk. Directories may still come as another way to *use* a subscription, on top of the catalogue.
+
 S3-compatible storage differs in ways the interface must allow for:
+
+- It has no links, so with it a public directory would have to be a copy, made by the agent.
 
 - It cannot append freely; it assembles parts with a minimum size. Resumable uploads need care.
 - "Free space" may have no meaning. Reclaiming (4.6 of the specification) would need a quota instead.

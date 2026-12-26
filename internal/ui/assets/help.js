@@ -150,7 +150,7 @@ const methods = ["get", "put", "post", "patch", "delete"];
 export async function reference(id) {
   const doc = await read("/files/openapi.json");
   const real = (x) => (x?.$ref ? real(x.$ref.slice(2).split("/").reduce((o, k) => o[k.replaceAll("~1", "/")], doc)) : x);
-  const ops = Object.entries(doc.paths).flatMap(([path, all]) => methods.filter((m) => all[m] && !planned(all[m])).map((m) => ({ ...all[m], path, method: m.toUpperCase(), parameters: [...(all.parameters ?? []), ...(all[m].parameters ?? [])].map(real) })));
+  const ops = Object.entries(doc.paths).flatMap(([path, all]) => methods.filter((m) => all[m] && !planned(all[m])).map((m) => ({ ...all[m], path, method: m.toUpperCase(), parameters: [...(all.parameters ?? []), ...(all[m].parameters ?? [])].map(real).filter((p) => !planned(p)) })));
   const text = (s) => render(blocks(s ?? ""), linkFrom("api"));
   if (!id) {
     return {

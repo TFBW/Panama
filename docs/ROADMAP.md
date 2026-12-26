@@ -7,7 +7,7 @@ The [specification](SPEC.md) says how each thing works; this says whether it is 
 |---|---|
 | **Built** | Stages 1 to 4 |
 | **Next** | Acceptance testing, by the [plan](ACCEPTANCE.md) |
-| **Then** | Whatever that shows to be wrong, and after it, notifications and stage 5: public access |
+| **Then** | Whatever that shows to be wrong, and after it, stage 5: outsiders and the public |
 | **Used for real** | Never, by anybody |
 
 | Scenario | |
@@ -46,33 +46,36 @@ that anybody has relied on it.
 
 ## Designed, but not built
 
-### Stage 5: public access
+**The design of both stages is from 2026-12-26, and has not been reviewed.** Addresses and fields are in the
+[API description](../api/openapi.yaml), marked `x-panama-planned`.
 
-**Being redesigned, 2026-12-26.** The specification still has the earlier design, in which Panama itself
-served files to strangers. That is dropped. There are two kinds of public access instead:
+### Stage 5: outsiders and the public
 
-| | What | State |
+| | What | Specification |
 |---|---|---|
-| **For anybody** | Panama fills a **public directory** with hard links, and something made for the purpose, such as nginx, serves it. Files that expire or are withdrawn are removed from it. A copy on another machine is a job for the agent, below | Direction set, not designed |
-| **For anybody with an account** | A channel that any account may read, or any account of certain groups. There is no subscription, and nothing to confirm | Direction set, not designed |
-| **Accounts made by another program** | Panama has no public sign-up. An organisation can have its own, which creates accounts through the API. That works today, but only with an administrator's secret, so it needs **a role that can do only this,** in one group | Direction set, not designed |
-| **Private groups** | To outsiders, they and all in them do not exist | Designed (9.2). Needed as soon as outsiders have accounts |
-| **The viewer role** | See everything in one group, or on the server, and add notes. Pointless until groups can be private | Designed (9.2) |
+| **5.1** | **Private groups,** which do not exist for others. **Groups for outsiders,** whose accounts see only what was opened to them. **The viewer role,** which sees everything in one group, or on the server | 9.2 |
+| **5.2** | **Group administrators,** who can only make and look after the accounts of one group. An organisation's own sign-up page can be one. There is none in Panama | 9.2 |
+| **5.3** | **Channels that can be read without a subscription,** by accounts of chosen groups. Who does so is on record | 5.3, 6.3 |
+| | **A port for outsiders,** so that the management port never faces the Internet | 9.3 |
+| **5.4** | **A public directory** of hard links, which something such as nginx gives to anybody. Files past their deadline are emptied if something else still links to them | 9.7 |
 
-Dropped with the earlier design: addresses under `/public/`, counts of anonymous requests, and limits on
-abuse by strangers. All of these become the web server's business.
+This replaces an earlier design, in which Panama itself served files to strangers.
 
-### Notifications
+**Before 5.2 is used with real people from outside,** there has to be a way to erase somebody's personal details
+([still open](SPEC.md#122-still-open)).
 
-**Wanted, 2026-12-26, and not designed.** When something is published, other things may have to happen:
+### Stage 6: the agent
 
-- **An HTTP request** to some address. This should be general enough for one Panama to notify another, and
-  to push files to it or pull them from it
-- **A script**
-- **Email,** which is probably best left to one of those two
+A separate program that acts when something is published, and then confirms the file. It is set up in a file on its
+own machine.
 
-**An agent does this,** which is a separate program on a machine of whoever wants it. It uses the API as any
-client does, and is told what to do in a file there, not in the browser.
+| | What | Specification |
+|---|---|---|
+| **6.1** | **Run a program,** such as one that sends email, or **call an address** | 9.8 |
+| **6.2** | **Forward** files to another Panama. Run on the other machine, it pulls them | 9.8 |
+| **6.3** | **Mirror** a public directory to another machine, or to nginx. Act on other events, such as a subscription that is late | 9.8 |
+
+6.1 does not depend on stage 5, and could come before it.
 
 ### Smaller gaps
 
@@ -90,6 +93,7 @@ Nothing here has been decided. The design leaves room for each. **Each needs som
 
 | Idea | What would make it worth doing |
 |---|---|
+| Channels that keep only so many of their newest files | Somebody publishes versions of one thing, and only the last few matter |
 | Streaming uploads, such as `pg_dump \| curl` | Files that nobody has room to store before sending |
 | Requests signed with a secret | Clients that cannot use HTTPS, on a network that cannot be trusted. Designed in [SIGNING.md](SIGNING.md) |
 | Signing in through OIDC or LDAP | People leave, and their accounts stay |
