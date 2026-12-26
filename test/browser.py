@@ -933,7 +933,8 @@ def guiding(server, browser, page, problems):
     expect(article).not_to_contain_text("readable_by")  # which is only planned
     reader.goto(server.url + "#/-/help/reference/publish")
     heading(reader, "Publish a staged file to one or more channels")
-    expect(article).not_to_contain_text("origin")
+    expect(article.get_by_text("channel", exact=True).first).to_be_visible()
+    expect(article.get_by_text("origin", exact=True)).to_have_count(0)
     reader.get_by_role("link", name="Sign in").click()
     heading(reader, "Sign in to Panama")
     reader.context.close()
