@@ -7,7 +7,7 @@ The [specification](SPEC.md) says how each thing works; this says whether it is 
 |---|---|
 | **Built** | Stages 1 to 4 |
 | **Next** | Acceptance testing, by the [plan](ACCEPTANCE.md) |
-| **Then** | Whatever that shows to be wrong, and after it, stage 5: public access |
+| **Then** | Whatever that shows to be wrong, and after it, notifications and stage 5: public access |
 | **Used for real** | Never, by anybody |
 
 | Scenario | |
@@ -48,20 +48,29 @@ that anybody has relied on it.
 
 ### Stage 5: public access
 
-The riskiest stage, because anybody at all can reach it. The addresses and fields are in the
-[API description](../api/openapi.yaml), marked `x-panama-planned`.
+**Being redesigned, 2026-12-26.** The specification still has the earlier design, in which Panama itself
+served files to strangers. That is dropped. There are two kinds of public access instead:
 
-| | What | Specification |
+| | What | State |
 |---|---|---|
-| **5.1** | **Private groups.** To outsiders, they and all in them do not exist | 9.2 |
-| **5.2** | **The viewer role:** see everything in one group, or on the server, and add notes. Pointless until groups can be private | 9.2 |
-| **5.3** | **Public channels:** a list, a file, and "the latest file of this name", without an account | 6.3 |
-| **5.4** | Public channels that keep only so many of their newest messages | 4.6 |
-| **5.5** | Counts of public requests, in the metrics and in a channel's impact | 5.3, 10 |
-| **5.6** | **Limits on abuse,** by address. Today only signing in with a password has a limit | 6.3 |
+| **For anybody** | Panama fills a **public directory,** and something made for the purpose, such as nginx, serves it. The directory may be on another machine. Files that expire or are withdrawn are removed from it | Direction set, not designed |
+| **For anybody with an account** | A channel that any account may read, or any account of one group. There is no subscription, and nothing to confirm | Direction set, not designed |
+| **Private groups** | To outsiders, they and all in them do not exist | Designed (9.2). Needed as soon as outsiders have accounts |
+| **The viewer role** | See everything in one group, or on the server, and add notes. Pointless until groups can be private | Designed (9.2) |
 
-5.1 and 5.2 are also useful without the rest, wherever tenants should not see each other. The design of
-5.6 is thin: the specification says only that there is a limit. It needs a proper look first.
+Dropped with the earlier design: addresses under `/public/`, counts of anonymous requests, and limits on
+abuse by strangers. All of these become the web server's business.
+
+### Notifications
+
+**Wanted, 2026-12-26, and not designed.** When something is published, other things may have to happen:
+
+- **An HTTP request** to some address. This should be general enough for one Panama to notify another, and
+  to push files to it or pull them from it
+- **A script**
+- **Email,** which is probably best left to one of those two
+
+Filling a public directory is the same kind of thing, so this may have to come before stage 5.
 
 ### Smaller gaps
 
@@ -88,7 +97,6 @@ Nothing here has been decided. The design leaves room for each. **Each needs som
 | Python and Node clients | Somebody writes the same wrapper twice |
 | The IETF's resumable uploads | It is finished, and `curl` can do it |
 | SFTP | Clients that cannot use HTTP at all |
-| Sending notifications itself | Not planned: another program can follow the event feed and send them |
 
 **Decided against:** WebDAV, encrypting files for people, giving a queue's work back by itself when a
 worker is silent, and doing anything that contacts the Internet without being asked.
