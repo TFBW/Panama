@@ -302,6 +302,22 @@ def managing(server, browser, page, problems):
     expect(box.get_by_role("alert")).to_contain_text("last administrator")
     ok("passwords, roles, and accounts that must stop")
 
+    # A system that need not prove who it is.
+    page.goto(base + "/lab/-/accounts/reader")
+    change = expand(page, "Change this account")
+    fill(change, What_it_is="person", How_it_shows_who_it_is="true")
+    change.get_by_role("button", name="Save changes").click()
+    expect(change.get_by_text("only a system can say who it is without proof")).to_be_visible()
+    fill(change, What_it_is="system")
+    change.get_by_role("button", name="Save changes").click()
+    expect(said).to_have_text("The account was changed.")
+    expect(page.get_by_text("Anybody there can pass for it.")).to_be_visible()
+    expect(page.get_by_text("The server believes it nowhere for now")).to_be_visible()
+    expect(expand(page, "Make it an administrator")).to_contain_text("make it a secret first")
+    page.get_by_role("link", name="lab", exact=True).click()
+    expect(page.locator("tr", has_text="reader")).to_contain_text("Needs no proof")
+    ok("a system that need not prove who it is")
+
     # A certificate, and the history of all this.
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "c.key", "-out", "c.pem", "-days", "10", "-subj", "/CN=scope"], cwd=server.folder, check=True, capture_output=True)
     page.goto(base + "/lab/-/accounts/scope")

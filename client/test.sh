@@ -31,6 +31,7 @@ cat >"$dir/data/panama.yaml" <<EOF
 transfer: {listen: "127.0.0.1:$port"}
 management: {listen: "127.0.0.1:$admin_port"}
 metrics: {listen: "127.0.0.1:$metrics_port"}
+stated_identity_networks: [127.0.0.0/8]
 free_space_floor_percent: 1
 EOF
 start
@@ -170,6 +171,26 @@ if client/panama.sh done "$(echo "$lost" | cut -f1)" 2>"$dir/ignored"; then fail
 worker w1
 [ "$(cat "$dir"/out/* | wc -l)" -eq 40 ] && [ -z "$(client/panama.sh work)" ] || fail "the abandoned job was not done"
 echo "ok: queue, shared by $(cat "$dir"/out/* | sort -u | wc -l) workers"
+
+# On a network that is believed, machines need no secrets.
+as admin2
+manage apply examples/render-farm.yaml >"$dir/ignored" || fail "the render farm"
+for who in farm/studio farm/worker isp-ops/site1 it/admin; do echo "header = \"Panama-Account: $who\"" >"$dir/$(basename "$who")-stated.curlrc"; done
+as studio-stated
+echo scene >"$dir/scene"
+client/panama.sh send "$dir/scene" farm/scenes >"$dir/ignored"
+as worker-stated
+line=$(client/panama.sh claim farm/scenes/nodes 0 node1)
+item=$(echo "$line" | cut -f1)
+fp=$(client/panama.sh get "$item" "$dir/scene.got")
+cmp "$dir/scene" "$dir/scene.got" || fail "the scene differs"
+client/panama.sh done "$item" "$fp"
+curl -sS -K "$PANAMA_CURL" -H "Accept-Language;" "$PANAMA_URL/v1/~" | grep -q "came from a browser" || fail "a browser was believed"
+for who in site1 admin; do
+  as $who-stated
+  if client/panama.sh work 2>"$dir/ignored"; then fail "$who was believed without proof"; fi
+done
+echo "ok: a render farm without secrets"
 
 # Somebody stops collecting, and it shows.
 cat >"$dir/impatient.yaml" <<EOF

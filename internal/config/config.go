@@ -32,6 +32,7 @@ type Config struct {
 	} `yaml:"metrics"`
 	ClientCAs       []CA     `yaml:"client_cas"`
 	TrustedNetworks []string `yaml:"trusted_networks"`
+	StatedNetworks  []string `yaml:"stated_identity_networks"`
 	MaxFileBytes    *int64   `yaml:"max_file_bytes"`
 	StagingDays     int      `yaml:"staging_days"`
 	StagingQuota    *int64   `yaml:"staging_quota_bytes"`
@@ -43,7 +44,7 @@ type Config struct {
 	ClockWait       int      `yaml:"clock_wait_hours"`
 	FreeSpaceFloor  float64  `yaml:"free_space_floor_percent"`
 
-	networks []netip.Prefix
+	trusted, believed []netip.Prefix
 }
 
 // Port is how to serve one port. With a certificate, that is by HTTPS.
@@ -122,6 +123,16 @@ client_cas: []
 # This machine always is. If a reverse proxy runs here, everything that comes
 # through it is too, so the proxy must do the checking.
 trusted_networks: []
+
+# Networks from which accounts can say who they are without proving it, such as
+# 10.1.0.0/16. This is for networks that are themselves the security: anybody
+# there can pass for any account whose own record allows it (stated_identity).
+# Administrators and people always have to prove it, and so does everybody
+# elsewhere. What connects from this machine to 127.0.0.1 is not included unless you
+# list 127.0.0.0/8, and by its other addresses it is like any other. Never list a
+# network that has a reverse proxy to this server, because everybody who uses that
+# would seem to be there.
+stated_identity_networks: []
 
 # The largest file to accept. null means no limit.
 max_file_bytes: null
@@ -255,15 +266,17 @@ func (c *Config) check() error {
 	if len(seen) > 0 && c.Transfer.Certificates() == api.NoCertificates && c.Management.Certificates() == api.NoCertificates {
 		return errors.New("client_cas has no effect, because neither port accepts certificates from clients")
 	}
-	for _, n := range c.TrustedNetworks {
-		p, err := netip.ParsePrefix(n)
-		if err != nil {
-			return fmt.Errorf("trusted_networks: %q is not a network, such as 10.0.0.0/8", n)
+	var err error
+	if c.trusted, err = networks("trusted_networks", c.TrustedNetworks); err != nil {
+		return err
+	}
+	if c.believed, err = networks("stated_identity_networks", c.StatedNetworks); err != nil {
+		return err
+	}
+	for _, p := range c.believed {
+		if p.Bits() == 0 {
+			return fmt.Errorf("stated_identity_networks: %s is every address there is, so anybody at all could pass for others", p)
 		}
-		if p != p.Masked() {
-			return fmt.Errorf("trusted_networks: %s has bits set beyond its length; did you mean %s?", p, p.Masked())
-		}
-		c.networks = append(c.networks, p)
 	}
 	switch {
 	case c.MaxFileBytes != nil && *c.MaxFileBytes < 1:
@@ -289,6 +302,20 @@ func (c *Config) check() error {
 		return fmt.Errorf("upload_shortcut: %q is not group, server or off", c.UploadShortcut)
 	}
 	return nil
+}
+
+func networks(setting string, list []string) (out []netip.Prefix, err error) {
+	for _, n := range list {
+		p, err := netip.ParsePrefix(n)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %q is not a network, such as 10.0.0.0/8", setting, n)
+		}
+		if p != p.Masked() {
+			return nil, fmt.Errorf("%s: %s has bits set beyond its length; did you mean %s?", setting, p, p.Masked())
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 // check checks a port, and fills in what depends on whether it uses HTTPS.
@@ -327,7 +354,10 @@ func local(listen string) bool {
 }
 
 // Trusted lists the networks from which secrets are accepted over plain HTTP.
-func (c Config) Trusted() []netip.Prefix { return c.networks }
+func (c Config) Trusted() []netip.Prefix { return c.trusted }
+
+// Believed lists the networks from which accounts need not prove who they are.
+func (c Config) Believed() []netip.Prefix { return c.believed }
 
 // IntegrityScan is how often to check each stored file, or zero for never.
 func (c *Config) IntegrityScan() time.Duration { return time.Duration(c.ScanDays) * 24 * time.Hour }

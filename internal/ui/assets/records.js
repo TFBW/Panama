@@ -63,8 +63,9 @@ export const groupFields = (create) => [create && name("It begins the name of ev
 
 export const accountFields = (create) => [
   create && name("Whoever or whatever this is, such as site1."),
-  pick("kind", "What it is", [["system", "A system, which identifies itself with a secret or a certificate"], ["person", "A person, who can also sign in here with a password"]]),
+  pick("kind", "What it is", [["system", "A system, such as a program or a machine"], ["person", "A person, who can also sign in here with a password"]]),
   title, team, contact,
+  pick("stated_identity", "How it shows who it is", [["false", "With a secret or a certificate"], ["true", "It need only say so, on networks where the server believes that"]], { hint: "Only for systems, on a network that is itself the security. Anybody there can pass for this account." }),
   number("staging_quota_bytes", "Most that it can have in staging, in MB", { unit: 1e6, hint: "Leave it empty for the server's usual limit." }),
 ];
 

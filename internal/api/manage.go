@@ -374,6 +374,7 @@ type accountInput struct {
 	Team         string         `json:"team"`
 	Contact      string         `json:"contact"`
 	StagingQuota *int64         `json:"staging_quota_bytes"`
+	Stated       bool           `json:"stated_identity"`
 	Disabled     bool           `json:"disabled"`
 }
 
@@ -531,7 +532,7 @@ func (s *Server) groups() kind[catalogue.Group, groupInput] {
 func (s *Server) accounts() kind[catalogue.Account, accountInput] {
 	c := s.Storage.Catalogue
 	input := func(a catalogue.Account) accountInput {
-		return accountInput{a.Account, a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.Disabled}
+		return accountInput{a.Account, a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.StatedIdentity, a.Disabled}
 	}
 	return kind[catalogue.Account, accountInput]{
 		what:  "account",
@@ -558,7 +559,7 @@ func (s *Server) accounts() kind[catalogue.Account, accountInput] {
 		},
 		set: func(r *http.Request, a *catalogue.Account, in accountInput) error {
 			a.AccountRef = model.AccountRef{Group: r.PathValue("group"), Account: in.Name}
-			a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.Disabled = in.Title, in.Kind, in.Team, in.Contact, in.StagingQuota, in.Disabled
+			a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.StatedIdentity, a.Disabled = in.Title, in.Kind, in.Team, in.Contact, in.StagingQuota, in.Stated, in.Disabled
 			return nil
 		},
 		created: func(a *catalogue.Account) *catalogue.Created { return &a.Created },
@@ -824,7 +825,17 @@ func (s *Server) credentials(add registrar, path string, limit limiter, whose fu
 		s.json(w, http.StatusOK, out)
 		return nil
 	}))
-	add("POST "+path, limit(func(w http.ResponseWriter, r *http.Request, by caller) error {
+	// Whoever only says who they are cannot change what proves it. Otherwise a
+	// moment on the right network would be enough to get in from anywhere.
+	proven := func(h accountHandler) accountHandler {
+		return limit(func(w http.ResponseWriter, r *http.Request, by caller) error {
+			if by.method == "stated" {
+				return fmt.Errorf("%w: prove who you are to do that, with a secret or a certificate; an administrator can make the first one", model.ErrForbidden)
+			}
+			return h(w, r, by)
+		})
+	}
+	add("POST "+path, proven(func(w http.ResponseWriter, r *http.Request, by caller) error {
 		body, err := readObject(w, r, "application/json")
 		if err != nil {
 			return err
@@ -869,7 +880,7 @@ func (s *Server) credentials(add registrar, path string, limit limiter, whose fu
 		s.json(w, http.StatusCreated, showCredential(k))
 		return nil
 	}))
-	add("DELETE "+path+"/{credential}", limit(func(w http.ResponseWriter, r *http.Request, by caller) error {
+	add("DELETE "+path+"/{credential}", proven(func(w http.ResponseWriter, r *http.Request, by caller) error {
 		if err := s.Storage.Catalogue.RevokeCredential(r.Context(), whose(r, by), r.PathValue("credential"), s.now(by)); err != nil {
 			return err
 		}

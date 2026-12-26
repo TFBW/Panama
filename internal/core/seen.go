@@ -27,20 +27,16 @@ func see[K comparable](m *map[K]time.Time, k K, at time.Time) {
 	}
 }
 
-// sawAccount notes that an account proved who it is.
+// sawAccount notes that somebody used an account, and with which credential. That
+// is empty for a session, and if the account only said who it was.
 func (s *Storage) sawAccount(a model.AccountRef, credential string) {
 	now := s.Now()
 	s.seen.mu.Lock()
 	defer s.seen.mu.Unlock()
 	see(&s.seen.Accounts, a, now)
-	see(&s.seen.Credentials, credential, now)
-}
-
-// sawPerson notes that somebody used a session.
-func (s *Storage) sawPerson(a model.AccountRef) {
-	s.seen.mu.Lock()
-	defer s.seen.mu.Unlock()
-	see(&s.seen.Accounts, a, s.Now())
+	if credential != "" {
+		see(&s.seen.Credentials, credential, now)
+	}
 }
 
 // saw notes that a subscriber asked for something. What came of that does not

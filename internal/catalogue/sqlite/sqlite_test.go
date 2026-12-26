@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/TFBW/Panama/internal/catalogue"
 	"github.com/TFBW/Panama/internal/catalogue/cataloguetest"
+	"github.com/TFBW/Panama/internal/model"
 )
 
 var ctx = context.Background()
@@ -92,6 +94,32 @@ func TestPrototypeDatabaseIsRefused(t *testing.T) {
 	c.Close()
 	if _, err := Open(ctx, path); err == nil || !strings.Contains(err.Error(), "early prototype") {
 		t.Errorf("Open = %v", err)
+	}
+}
+
+// A database from any version since the baseline is brought up to date, and keeps
+// what is in it.
+func TestOlderDatabaseIsUpdated(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.db")
+	db, err := sql.Open("sqlite3", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{migrations[0], fmt.Sprintf("PRAGMA user_version = %d", baseline),
+		"INSERT INTO groups VALUES (1, 'g', '', '', '', 1, 'x/y', 1)",
+		"INSERT INTO accounts (group_id, name, title, kind, team, contact, disabled, created_at, created_by) VALUES (1, 'a', 'T', 'system', '', '', 0, 1, 'x/y')"} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	for range 2 { // the second time, there is nothing left to do
+		c := open(t, path)
+		a, err := c.GetAccount(ctx, model.AccountRef{Group: "g", Account: "a"})
+		if err != nil || a.Title != "T" || a.StatedIdentity {
+			t.Errorf("%+v, %v", a, err)
+		}
+		c.Close()
 	}
 }
 

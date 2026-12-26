@@ -7,7 +7,7 @@ publishes, who collects, why, and whether it is still happening.
 on, or share them out as jobs in a queue, and it survives being killed at any
 moment. It can be managed through its API, or from a file. It supports HTTPS and
 client certificates. It notices when somebody stops publishing or collecting, and
-helps you to find out why. There is no user interface yet.
+helps you to find out why. People can do all of this with a browser.
 
 - [Specification](docs/SPEC.md): what it does
 - [Architecture](docs/ARCHITECTURE.md): how it is put together
@@ -47,6 +47,18 @@ A worker claims a file, works on it, and says when it is done:
 
 If a worker dies, its job stays claimed until something else queues it again.
 `panama.sh working` shows who has what, and `panama.sh requeue` puts it back.
+
+### Without secrets
+
+On a network that is itself the security, such as a render farm's, machines can
+simply say who they are. List the network in `panama.yaml`:
+
+    stated_identity_networks: [10.1.0.0/16]
+
+`examples/render-farm.yaml` sets up such a farm. Each node then needs only a file
+that says `header = "Panama-Account: farm/worker"`, which is no secret. Anybody on
+that network can pass for any account whose record has `stated_identity: true`, but
+never for an administrator or a person.
 
 ### Bringing things to an end
 

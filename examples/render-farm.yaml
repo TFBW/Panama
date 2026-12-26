@@ -1,0 +1,59 @@
+# A render farm on a network of its own, where the network is the security. Its
+# machines say who they are, and need no secrets. For that, the server's settings
+# (panama.yaml) must list the network:
+#
+#   stated_identity_networks: [10.1.0.0/16]
+#
+# Then:
+#
+#   panama apply --as admin.curlrc examples/render-farm.yaml
+#
+# Every machine can use the same file for curl, which holds nothing secret:
+#
+#   header = "Panama-Account: farm/worker"
+groups:
+  farm:
+    title: Render farm
+    accounts:
+      studio:
+        title: Whatever submits scenes
+        kind: system
+        stated_identity: true
+      worker:
+        title: All of the render nodes
+        kind: system
+        stated_identity: true
+    channels:
+      scenes:
+        purpose: Scenes to be rendered
+        team: Rendering
+        content: One packed scene to a file
+        retention: {min_days: 0, max_days: 14}  # gone once rendered, if space is needed
+        publishers:
+          studio:
+            purpose: Submits scenes as artists finish them
+            team: Rendering
+            accounts: [farm/studio]
+        subscriptions:
+          nodes:
+            purpose: The nodes share the scenes among them, and each takes one at a time
+            team: Rendering
+            depends: Everything that the farm produces
+            queue: true
+            accounts: [farm/worker]
+      frames:
+        purpose: Finished frames
+        team: Rendering
+        content: One archive of frames for each scene
+        retention: {min_days: 7}
+        publishers:
+          nodes:
+            purpose: Each node sends what it has rendered
+            team: Rendering
+            accounts: [farm/worker]
+        subscriptions:
+          studio:
+            purpose: Collects frames for editing
+            team: Rendering
+            depends: The editors have nothing to work with
+            accounts: [farm/studio]

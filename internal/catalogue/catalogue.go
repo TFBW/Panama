@@ -68,9 +68,14 @@ type Account struct {
 	StagingQuota  *int64 // in bytes; nil to use the server's default
 	Disabled      bool
 	Administrator bool // changed only by MakeAdministrator
-	Created       Created
-	Version       int64
-	LastSeen      time.Time // when it last proved who it was; ignored when creating or updating
+
+	// StatedIdentity lets a system say who it is without proving it, from the
+	// networks where the server believes that.
+	StatedIdentity bool
+
+	Created  Created
+	Version  int64
+	LastSeen time.Time // when it last proved who it was; ignored when creating or updating
 }
 
 // Channel is a named stream of files.
@@ -172,6 +177,9 @@ func (a Account) Check() error {
 	}
 	if a.StagingQuota != nil && *a.StagingQuota < 0 {
 		return model.InvalidField("staging_quota_bytes", "a quota cannot be negative")
+	}
+	if a.StatedIdentity && a.Kind != System {
+		return model.InvalidField("stated_identity", "only a system can say who it is without proof; a person has to sign in, or use a secret")
 	}
 	return nil
 }

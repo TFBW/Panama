@@ -1,8 +1,8 @@
-# Panama API description, draft 21. See docs/SPEC.md for behaviour.
+# Panama API description, draft 22. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.21
+  version: 1.0.0-draft.22
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -3257,7 +3257,9 @@ components:
       type: apiKey
       in: header
       name: Panama-Account
-      description: Believed only from listed networks.
+      description: The name of the account, `{group}/{account}`, without any proof. It is believed only from the networks
+        in `stated_identity_networks`, for accounts with `stated_identity`, and never for administrators, from browsers,
+        or through a proxy that says it is one. It cannot be used to make or revoke credentials.
     session:
       type: apiKey
       in: cookie
@@ -4293,6 +4295,11 @@ components:
           type:
           - integer
           - 'null'
+        stated_identity:
+          type: boolean
+          default: false
+          description: Whether it can say who it is without proof, from networks where the server believes that. Only
+            for systems, and it has no effect while the account is an administrator.
         disabled:
           type: boolean
           default: false
@@ -4324,6 +4331,11 @@ components:
           type:
           - integer
           - 'null'
+        stated_identity:
+          type: boolean
+          default: false
+          description: Whether it can say who it is without proof, from networks where the server believes that. Only
+            for systems, and it has no effect while the account is an administrator.
         disabled:
           type: boolean
           default: false
@@ -4768,7 +4780,6 @@ components:
           items:
             type: string
             description: CIDR range where stated identity is believed
-          x-panama-planned: true
         max_file_bytes:
           type:
           - integer

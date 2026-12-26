@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,6 +31,11 @@ type Server struct {
 	// Trusted lists the networks from which secrets are accepted over plain
 	// HTTP. Requests from the machine itself are always trusted.
 	Trusted []netip.Prefix
+
+	// Believed lists the networks from which accounts can say who they are
+	// without proof, if their records allow it. The machine itself is not among
+	// them unless it is listed.
+	Believed []netip.Prefix
 
 	// Authorities are the CAs whose certificates may identify clients. It may
 	// be nil.
@@ -260,6 +266,7 @@ func (s *Server) identify(r *http.Request, d door) (by caller, err error) {
 	certificates := d.certificates
 	user, secret, basic := r.BasicAuth()
 	presented := certificates != NoCertificates && r.TLS != nil && len(r.TLS.PeerCertificates) > 0
+	stated := strings.Join(r.Header.Values(statedHeader), ", ") // more than one makes no sense, and is refused as a name
 	switch {
 	case certificates == OnlyCertificates && (basic || !presented):
 		return by, errOnlyCertificates
@@ -274,6 +281,9 @@ func (s *Server) identify(r *http.Request, d door) (by caller, err error) {
 	case presented:
 		by.method = "certificate"
 		by.Account, err = s.checkCertificate(r)
+	case stated != "":
+		by.method = "stated"
+		by.Account, err = s.believe(r, stated)
 	case certificates == OptionalCertificates:
 		err = &errIdentity{"identity_missing", "say who you are, with Basic authentication or a client certificate"}
 	default:
@@ -282,7 +292,49 @@ func (s *Server) identify(r *http.Request, d door) (by caller, err error) {
 	if err != nil {
 		return caller{}, err
 	}
+	if stated != "" && stated != by.String() {
+		return caller{}, &errIdentity{"identity_conflict", fmt.Sprintf("%s says %s, but the proof that came with it belongs to %s", statedHeader, stated, by)}
+	}
 	return by, nil
+}
+
+// statedHeader is how an account says who it is without proving it.
+const statedHeader = "Panama-Account"
+
+// believe returns the account that a request says it is from. Section 7.1 of the
+// specification has the reasons for each refusal.
+func (s *Server) believe(r *http.Request, stated string) (catalogue.Account, error) {
+	refuse := func(why string) (catalogue.Account, error) {
+		return catalogue.Account{}, &errIdentity{"identity_unproven", fmt.Sprintf("%v: %s", model.ErrUnproven, why)}
+	}
+	switch {
+	case !within(s.Believed, r.RemoteAddr):
+		return refuse("this server does not take anybody's word for it from your network")
+	case has(r, "Forwarded", "X-Forwarded-For", "X-Real-Ip", "Via"):
+		return refuse("your request came through a proxy, so there is no telling which network it is from")
+	case has(r, "Accept-Language", "Origin", "Sec-Fetch-Site"):
+		// A web page from anywhere can make its own name lead here, and then
+		// use whatever this server believes of the machine that shows it. It
+		// can empty the first of these headers, but cannot remove it.
+		return refuse("your request came from a browser, where any web page could say the same")
+	}
+	ref, err := model.ParseAccountRef(stated)
+	if err != nil {
+		return catalogue.Account{}, &errIdentity{"identity_invalid", fmt.Sprintf("%s must be the full name of an account, such as isp-ops/site1", statedHeader)}
+	}
+	a, err := s.Storage.Believe(r.Context(), ref)
+	switch {
+	case errors.Is(err, model.ErrUnproven):
+		return a, &errIdentity{"identity_unproven", err.Error()}
+	case errors.Is(err, model.ErrNotFound):
+		return a, &errIdentity{"identity_invalid", fmt.Sprintf("there is no account %s that can sign in", ref)}
+	}
+	return a, err
+}
+
+// has reports whether a request has any of some headers, even with nothing in them.
+func has(r *http.Request, names ...string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { _, ok := r.Header[n]; return ok })
 }
 
 func (s *Server) checkCertificate(r *http.Request) (catalogue.Account, error) {
@@ -330,17 +382,18 @@ func (s *Server) private(r *http.Request) error {
 }
 
 func (s *Server) trusts(remote string) bool {
-	addr, err := netip.ParseAddrPort(remote)
-	if err != nil {
-		return false
-	}
-	ip := addr.Addr().Unmap().WithZone("")
-	for _, p := range s.Trusted {
-		if p.Contains(ip) {
-			return true
-		}
-	}
-	return ip.IsLoopback()
+	return address(remote).IsLoopback() || within(s.Trusted, remote)
+}
+
+// address returns the address of a client, or none if it makes no sense.
+func address(remote string) netip.Addr {
+	a, _ := netip.ParseAddrPort(remote)
+	return a.Addr().Unmap().WithZone("")
+}
+
+func within(networks []netip.Prefix, remote string) bool {
+	ip := address(remote)
+	return slices.ContainsFunc(networks, func(p netip.Prefix) bool { return p.Contains(ip) })
 }
 
 // badRequest is a request that makes no sense, whatever the state of things.

@@ -159,7 +159,7 @@ func (s *Storage) SignIn(ctx context.Context, a model.AccountRef, password, from
 func (s *Storage) Session(ctx context.Context, id string) (catalogue.Account, bool, error) {
 	a, temporary, err := s.Catalogue.UseSession(ctx, sha256.Sum256([]byte(id)), s.Now(), s.Settings.Sessions)
 	if err == nil {
-		s.sawPerson(a.AccountRef)
+		s.sawAccount(a.AccountRef, "")
 	}
 	return a, temporary, err
 }

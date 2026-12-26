@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 28, 2026-12-26. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 29, 2026-12-26. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -545,7 +545,20 @@ Automation and people need different handling. **[Agreed]** Automation works sta
 
 **Stated**
 
-`Panama-Account: {group}/{account}`. The server believes it. This is for scenario C, where the network itself is the security. No network is listed by default.
+`Panama-Account: {group}/{account}`. The server believes it. This is for scenario C, where the network itself is the security. Anybody on such a network can pass for any account that this is open to, so two things have to allow it: **[Tentative]**
+
+- **The network is listed** in the server's settings. None is by default, not even 127.0.0.1. This is a separate list from the networks that are trusted with secrets.
+- **The account's record allows it** (`stated_identity`). Otherwise, listing a network would open every account, including those that somebody took the trouble to give a secret.
+
+What it cannot do:
+
+- **Pass for an administrator or a person.** An administrator could make secrets for anybody, and a person's name in the notes should mean that person.
+- **Make or revoke secrets.** A moment on the right network would then be enough to get in from anywhere, for good.
+- **Come from a browser.** A web page from anywhere can point its own name at Panama, and then use whatever Panama believes of the machine that shows the page. The server recognises browsers by `Accept-Language`, `Origin` or `Sec-Fetch-Site`. Tested in Chrome and WebKit: a script can empty the first of these, but cannot remove it, and `curl` never sends it.
+- **Come through a proxy that says it is one,** by `Forwarded`, `X-Forwarded-For`, `X-Real-IP` or `Via`, because the address is then the proxy's. Some proxies do not say so, so never list a network that has one leading here.
+- Disagree with proof. If a request has both, they must be for the same account.
+
+An account keeps this permission when its channel moves to another server only if its credentials move too.
 
 **Session**
 
@@ -802,7 +815,7 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
    1. Signing in, what needs attention, looking at channels and their record, and the follow-up page. *Done.*
    2. Changing records: groups, accounts, channels, publishers, subscriptions, roles and credentials; and the audit log. *Done.*
    3. Files: uploading, publishing, downloading, withdrawing, and work from queues. *Done.*
-4. **Stated identity,** for networks that are themselves the security. *Scenario C.*
+4. **Stated identity,** for networks that are themselves the security. *Scenario C. Done.*
 5. **Public access:** public channels, private groups and abuse limits. *Scenario A, last because it carries the most risk.*
 
 ## 12. Tentative decisions
@@ -821,6 +834,7 @@ Adopted for now. **[Agreed]** The last column is what would show that a decision
 | 8 | Uploads to staging and publishing are separate requests | Staging fills with files that scripts never published |
 | 9 | No signed requests; the design is kept in `docs/SIGNING.md` | Clients must cross an untrusted network but cannot use HTTPS |
 | 10 | Claimed work is never queued again automatically | Those who run workers keep having to write the same recovery script |
+| 11 | Going without proof takes both a listed network and the account's permission, and is never for administrators | Whoever runs an isolated network has to keep a secret for one machine only to manage Panama, and it gets in the way |
 
 ### 12.1 Expensive to change later
 
@@ -838,7 +852,7 @@ Which licence? The 2024 introduction said open source. This needs an answer befo
 
 ## Appendix A: what has been tested
 
-Tested on 2026-12-23 and 24 against throwaway Go servers, using curl 8.5.0, OpenSSL 3.0.13, `dash` and `bash`. **Nothing has been tested on old systems yet,** which is where it matters most. Stated identity and public channels have not been tested at all. The browser UI has been tested in Chrome, and more briefly in WebKit 2.52, the engine that Safari uses, on Linux. It has not been tested in Firefox, nor in Safari itself.
+Tested on 2026-12-23 and 24 against throwaway Go servers, using curl 8.5.0, OpenSSL 3.0.13, `dash` and `bash`. **Nothing has been tested on old systems yet,** which is where it matters most. Public channels have not been tested at all. The browser UI has been tested in Chrome, and more briefly in WebKit 2.52, the engine that Safari uses, on Linux. It has not been tested in Firefox, nor in Safari itself.
 
 | Test | Result |
 |---|---|

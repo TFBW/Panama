@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"fmt"
 
 	"github.com/TFBW/Panama/internal/catalogue"
 	"github.com/TFBW/Panama/internal/model"
@@ -43,6 +44,29 @@ func (s *Storage) Authenticate(ctx context.Context, a model.AccountRef, secret s
 		s.sawAccount(account.AccountRef, id)
 	}
 	return account, err
+}
+
+// Believe returns an account that says who it is, without any proof. The caller must
+// have made sure that the request comes from where that is acceptable. It fails with
+// ErrNotFound if there is no such account or it is disabled, and ErrUnproven if
+// that account has to prove who it is.
+//
+// Administrators always have to, whatever their record says. They could make
+// secrets for anybody, which would go on working after this was turned off.
+func (s *Storage) Believe(ctx context.Context, a model.AccountRef) (catalogue.Account, error) {
+	account, err := s.Catalogue.GetAccount(ctx, a)
+	switch {
+	case err != nil:
+		return catalogue.Account{}, err
+	case account.Disabled:
+		return catalogue.Account{}, fmt.Errorf("account %s: %w", a, model.ErrNotFound)
+	case account.Administrator:
+		return catalogue.Account{}, fmt.Errorf("%w: %s is an administrator", model.ErrUnproven, a)
+	case !account.StatedIdentity:
+		return catalogue.Account{}, fmt.Errorf("%w: the record of %s does not allow anything else", model.ErrUnproven, a)
+	}
+	s.sawAccount(a, "")
+	return account, nil
 }
 
 // AuthenticateCertificate returns the account that a certificate belongs to. It

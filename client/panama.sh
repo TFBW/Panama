@@ -31,6 +31,8 @@
 #   With a certificate:  cert = "/path/client.crt"
 #                        key = "/path/client.key"
 #   With a private CA:   cacert = "/path/ca.crt"
+#   On a network where the server believes you:
+#                        header = "Panama-Account: group/account"
 #
 # If a channel is on its way out, you are told so on standard error.
 #

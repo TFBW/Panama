@@ -213,10 +213,12 @@ func updates(t *testing.T, c catalogue.Catalogue) {
 	same(t, "group", got, err, g, groupAt)
 
 	a := fullAccount
-	a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.Disabled, a.Administrator, a.Created = "T2", catalogue.System, "Tm2", "C2", nil, true, true, later
+	a.Title, a.Kind, a.Team, a.Contact, a.StagingQuota, a.Disabled, a.StatedIdentity, a.Administrator, a.Created = "T2", catalogue.System, "Tm2", "C2", nil, true, true, true, later
 	want(t, "update account", c.UpdateAccount(ctx, a, by), nil)
 	want(t, "update account again", c.UpdateAccount(ctx, a, by), model.ErrStale)
-	a.Created, a.Version, a.Administrator = by, 2, false
+	a.Version, a.Kind = 2, catalogue.Person
+	want(t, "a person who need not sign in", c.UpdateAccount(ctx, a, by), model.ErrInvalid)
+	a.Created, a.Kind, a.Administrator = by, catalogue.System, false
 	gotA, err := c.GetAccount(ctx, a.AccountRef)
 	same(t, "account", gotA, err, a, accountAt)
 

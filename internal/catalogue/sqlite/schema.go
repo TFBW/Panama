@@ -7,6 +7,9 @@ package sqlite
 // each time, so that a database made by an earlier prototype is refused instead
 // of misunderstood.
 //
+// A database made since then can be updated, so if all that changes is something
+// new, add a migration in any case. That spares people from starting again.
+//
 // Times are in milliseconds since 1970, UTC.
 const baseline = 11
 
@@ -326,4 +329,6 @@ CREATE INDEX events_audited ON events (group_name, seq) WHERE audited = 1;
 CREATE INDEX events_by_time ON events (at);
 
 CREATE INDEX notes_by_subject ON notes (channel_id, publisher_id, subscription_id, id);
+`, `
+ALTER TABLE accounts ADD COLUMN stated_identity INTEGER NOT NULL DEFAULT 0;
 `}

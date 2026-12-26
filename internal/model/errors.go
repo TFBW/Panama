@@ -57,6 +57,9 @@ var (
 	// ErrLastAdministrator means a change would leave nobody in charge.
 	ErrLastAdministrator = errors.New("this is the last administrator who can sign in")
 
+	// ErrUnproven means that saying who one is was not enough.
+	ErrUnproven = errors.New("prove who you are, with a secret or a certificate")
+
 	// ErrBadSecret means the account does not exist, or the secret is not one of
 	// its own. It does not say which.
 	ErrBadSecret = errors.New("unknown account or wrong secret")
