@@ -9,13 +9,10 @@ moment. It can be managed through its API, or from a file. It supports HTTPS and
 client certificates. It notices when somebody stops publishing or collecting, and
 helps you to find out why. People can do all of this with a browser.
 
-- [Specification](docs/SPEC.md): what it does
+- [Guide](docs/guide/index.md): how to use it, and how to run a server. The browser has this too, under "Help"
+- [Specification](docs/SPEC.md): what it does, and why
 - [Architecture](docs/ARCHITECTURE.md): how it is put together
 - [API description](api/openapi.yaml)
-- [HTTPS and certificates](docs/guide/certificates.md)
-- [Behind a proxy](docs/guide/proxies.md)
-- [Collecting metrics](docs/guide/metrics.md)
-- [Moving and copying servers and channels](docs/guide/moving.md)
 - [Roadmap](docs/ROADMAP.md): what exists, and what might
 - [Acceptance test plan](docs/ACCEPTANCE.md)
 
@@ -94,6 +91,7 @@ Metrics for Prometheus are at `http://127.0.0.1:8482/metrics`, and
 Then open http://127.0.0.1:8481/ and sign in as `it/me`. The first page says what needs attention.
 Channels, accounts and everything else that has a record can be created and changed there too.
 People can also publish files there, by dropping them on a channel's page, and collect them.
+Other people start at "Help", which needs no password.
 
 ### Who did what
 
@@ -119,5 +117,7 @@ FreeBSD, but only Linux has been tested.
     go test ./...            # add -short to skip most of the crash test
     go test -race ./...      # this one needs a C compiler
     client/test.sh           # the real program, with curl
+    python3 test/guide.py    # the commands in the guide
+    python3 test/browser.py  # the browser UI, with Playwright and Chrome
 
 Panama has no licence yet, so nobody else has permission to use it.

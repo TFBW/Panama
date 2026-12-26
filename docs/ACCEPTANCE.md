@@ -287,6 +287,12 @@ As `test/pat`, who is an ordinary person:
 4. Publish a large file to `test/reports`. Look at other pages, and unplug the network for a while.
 5. Collect it from `test/reports/pat`: download it, and give it back to say that you have it. **Is that
    extra step worth it?** Try giving back the wrong file.
+6. Open that subscription, and "Commands for a script". Paste them into a terminal that has a secret of
+   `test/pat`. Do they work as they are, from another machine too? If the address in them is wrong, set
+   `transfer: address:`.
+
+Then, signed out, open **Help.** Pick something that you did above, and see whether you could have done it from
+the page alone. **Is it a problem that strangers can read this?**
 
 ### 2.12 Copies, moving, and a clock that jumps
 
@@ -333,7 +339,10 @@ down where they stop, and what they expected instead.
 2. "We want to switch off `test/logs`. Can we?"
 3. "A new site needs to send us its logs every night. Set it up, and tell them what to do."
 
-Then give somebody else `client/panama.sh` and `curl`, and the third one's answer.
+Then give somebody else a terminal with `curl`, and the third one's answer.
+
+**They can use the help, and nobody to ask.** Write down each time that they look for something there: did they
+find it, and what did they call it?
 
 ## Stage 5: a pilot
 

@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 33, 2026-12-26. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 34, 2026-12-26. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -407,6 +407,8 @@ Every message ever published to a channel is listed, with what became of it at e
 | `/v1/-/util/...` | Utility functions, for any account (6.6) |
 | `/public/{group}/{channel}/...` | Public channels |
 | `/` on the management port | The browser UI |
+| `/help/{page}` | The guide, as Markdown (9.6). Anybody can read it |
+| `/files/{file}` | What comes with Panama and clients may need: `panama.sh`, `openapi.yaml`, and the examples. Anybody can read them |
 
 `~` means "me", as it does for a Unix home directory, and `-` means "this level itself". Names cannot begin with either, so nothing a tenant creates can collide with them.
 
@@ -529,6 +531,7 @@ Small functions that local scripts would otherwise have to reproduce, answering 
 |---|---|
 | `time` | The server's clock. Needs no identity. A client whose clock is wrong may see valid certificates as expired, and this helps to diagnose it |
 | `version` | Which version of Panama this is |
+| `address` | Where clients transfer files. It is `transfer: address:` in the settings or, without that, the name that the request used, with the port for transfers |
 | `policy` | The limits and settings that apply to the caller, one per line |
 | `policy/{key}` | One bare value, such as the preferred fingerprint algorithm or the largest file allowed |
 | `filename?text=` | An acceptable filename made from any text, so `Q3 report (final).csv` becomes `Q3_report_final.csv` |
@@ -772,6 +775,18 @@ None of these includes the files that people sent, apart from those that `fill` 
 - Deadlines are not extended by moving.
 - Only administrators can do any of this, and it is all in the audit log, except for `panama dump`, which needs access to the server's own disk.
 
+### 9.6 Help
+
+**Panama documents itself. [Agreed]** Whoever has a question has the browser open, and not the repository.
+
+- **The guide is in the browser,** under "Help": how to collect, how to publish, how to look after channels, how to run a server, and what each word means. It is about tasks. This specification is not in it.
+- **Every page explains itself.** Under each field is what to put there and what follows from it, unless that is obvious. Words such as "Late" are explained beside where they are used. Each page links to the part of the guide that is about it.
+- **The page of a subscription or publisher has commands to paste into a script,** with the address of this server and the right names in them.
+- **There is a reference of the API,** made from `api/openapi.yaml`. What is only planned is left out.
+- **There is one copy of everything.** The guide is Markdown in `docs/guide`, which can be read in the repository too, and is built into the program. The commands on a page, and the meanings of words, are taken from it.
+- **The help needs no identity,** on either port, because somebody who cannot sign in may need it the most. **[Tentative]** It is the same on every server, and says nothing about this one. The commands with names in them are only for those who are signed in.
+- **What it says is tested.** `test/guide.py` runs its commands, in order, against a real server. Other tests follow every link, check every settings file that it shows, and fail if a field has no explanation.
+
 ## 10. Metrics
 
 All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metrics`. The port defaults to localhost because the labels reveal names. A tenant can read metrics for its own group at `/v1/{group}/-/metrics`, using Basic authentication, which Prometheus supports. **Every channel, publisher, subscription and account label below is accompanied by a `group` label.**
@@ -877,6 +892,7 @@ Adopted for now. **[Agreed]** The last column is what would show that a decision
 | 10 | Claimed work is never queued again automatically | Those who run workers keep having to write the same recovery script |
 | 11 | Being believed without proof is never for administrators | Whoever runs an isolated network has to keep a secret for one machine only to manage Panama, and it gets in the way |
 | 12 | Panama can be told of one proxy on the way, and no more | Somebody has two, and cannot make the first pass on what it was told |
+| 13 | The help and the description of the API can be read without signing in | Somebody minds that strangers can tell which program this is, and roughly which version |
 
 ### 12.1 Expensive to change later
 

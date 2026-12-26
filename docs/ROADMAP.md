@@ -39,6 +39,7 @@ that anybody has relied on it.
 | | Dump, restore, and moving a channel to another server | 9.5 |
 | | Naming policies, limits on size, channels that anyone may join | 2.3, 9.2 |
 | **3. Browser** | All of the above but moving, copying and changing settings. Uploads that resume by themselves | 9.1 |
+| | Help in the browser: a guide, an explanation of every field, commands with the right names in them, and an API reference | 9.6 |
 | **4. Stated identity** | Clients believed by their address, or by their address and one proxy | 7.1 |
 
 `curl` is enough for all transfers. `client/panama.sh` makes that shorter.

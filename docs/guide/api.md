@@ -67,8 +67,8 @@ programs, which does not change, and the `field` that is wrong, if it is about o
 | `400`, `422` | Something is wrong with the request, or the file is not what you said | No, not without changing it |
 | `401`, `403` | You are not known, or cannot do this | No |
 | `404` | It is not there | No |
-| `409` | It is not possible as things are now | Look at the message |
-| `410` | It is closed, ended, or gone | No |
+| `409` | It is not possible as things are now, such as because the publisher has ended | Look at the message |
+| `410` | The channel is closed, or the file is gone | No |
 | `428` | You are changing a record, and did not send its `ETag` | Yes, with it |
 | `412` | Somebody else has changed the record | Yes, after you have read it again |
 | `413` | Too large | No |

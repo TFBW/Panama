@@ -89,6 +89,6 @@ If only one secret got out, revoke that one.
 | What you see | What it means |
 |---|---|
 | `401`, unknown account or wrong secret | The name is not in full, the secret was revoked, or the account is disabled. Panama does not say which |
-| `401`, secrets are not accepted over plain HTTP | Your network is not listed as one that can be trusted with secrets. Use HTTPS, or ask whoever runs the server |
+| `401`, secrets are not accepted over plain HTTP | Your network is not listed as one that can be trusted with secrets. Use HTTPS, or ask whoever runs the server. **Then replace the secret,** because somebody may have seen it |
 | `403`, not a subscriber, or not a publisher | You are who you say you are, but have no part in this. Ask whoever manages the channel |
 | `404` in a script that used to work | The name is wrong, or the channel has moved |
