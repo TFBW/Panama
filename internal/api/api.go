@@ -405,14 +405,19 @@ func (s *Server) checkSecret(r *http.Request, user, secret string) (catalogue.Ac
 
 // private refuses a secret or password that others on the network may have seen.
 func (s *Server) private(r *http.Request) error {
-	if r.TLS == nil && !s.trusts(r.RemoteAddr) {
+	if r.TLS == nil && !s.trusts(r) {
 		return &errIdentity{"insecure_connection", "secrets are not accepted over plain HTTP from your network; use HTTPS, and replace this secret, because it may have been seen"}
 	}
 	return nil
 }
 
-func (s *Server) trusts(remote string) bool {
-	return address(remote).IsLoopback() || within(s.Trusted, remote)
+// trusts reports whether nobody but the administrators can have seen a request on its
+// way: it is from a network that they listed, or from this machine. A connection from
+// the address that it goes to never leaves the machine, whichever address that is.
+func (s *Server) trusts(r *http.Request) bool {
+	from := address(r.RemoteAddr)
+	local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	return from.IsLoopback() || local != nil && from.IsValid() && from == address(local.String()) || within(s.Trusted, r.RemoteAddr)
 }
 
 // address returns the address of a client, or none if it makes no sense.

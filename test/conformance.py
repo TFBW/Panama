@@ -224,9 +224,6 @@ class Server:
     def basic(self, who):
         return "Basic " + base64.b64encode(":".join(self.identity[who]).encode()).decode()
 
-    def doc_of(self, method, path):
-        return self.description.doc["paths"][path][method.lower()]
-
     def call(self, method, path, who="admin", body=None, port="management", described=True, certificate=None, **headers):
         """Makes a request. A body that is neither bytes nor text goes as JSON. In the
         names of headers, _ stands for -."""
@@ -741,6 +738,8 @@ def publishing(s, w, check):
     check("4.1", "changing the channels gets 409", r.status == 409, r)
     r = again(f"channel={n}&channel={other}&name=y")
     check("4.1", "changing the name gets 409", r.status == 409, r)
+    r = s.call("POST", f"/v1/~/staging/{fingerprint(data)}/publish?channel={n}&channel={other}&name=x", w.maker, "Another description")
+    check("4.1", "changing the description gets 409", r.status == 409, r)
     s.stage(w.maker, data)
     r = again(f"channel={n}&name=x")
     check("4.1", "after staging it again, the same content is a new message", r.status == 201 and r.lines()[0][1] != first.lines()[0][1], r)
@@ -856,9 +855,8 @@ def health(s, w, check):
     check("5.1", "a subscription with nothing to collect is current", get()["health"] == "current" and get()["last_seen"] is None, get())
     s.ids(sink, w.eli)
     seen = get()["last_seen"]
-    check("5.1", "the time of the last request is shown, even if there was nothing", seen, get())
-    seen = until(lambda: get()["last_seen"], 40)
-    check("5.1", "or at least after the 30 seconds in which it is written to disk", seen and abs(when(seen).timestamp() - time.time()) < 60, get())
+    seen = seen or until(lambda: get()["last_seen"], 40)
+    check("5.1", "the time of the last request is shown within 30 seconds, even if there was nothing", seen and abs(when(seen).timestamp() - time.time()) < 60, get())
     data = fresh()
     message = s.send(w.maker, data, n)
     x = get()
@@ -996,7 +994,7 @@ def ending(s, w, check):
     check("5.5", "whoever manages the channel can end a publisher", r.status == 200, r)
     r = s.call("POST", f"/v1/~/staging/{fingerprint(new)}/publish?channel={n}", w.maker)
     check("9.2", "a file that was staged before the role was lost cannot be published", 400 <= r.status < 500, r)
-    check("6.4", "publishing through a publisher that has ended gets 403, because 410 is only for a closed channel, a subscription that ended, or content that is gone", r.status == 403, r)
+    check("6.4", "publishing through a publisher that has ended gets 410", r.status == 410, r)
     r = s.call("POST", f"/v1/{n}/publishers", body={"name": "source", "purpose": "p", "team": "t", "accounts": [w.maker]})
     check("5.5", "the name of a publisher that ended cannot be used again", r.status == 409, r)
     r = s.call("POST", f"{sink}/notes", w.nobody, {"text": "They moved to another system"})
@@ -1031,7 +1029,6 @@ def ports(s, w, check):
     n, sink = w.flow()
     fill = {"group": w.a, "channel": n.split("/")[1], "subscription": "sink", "publisher": "source", "account": "eli", "page": "index.md", "file": "panama.sh", "key": "max_wait_seconds",
             "fingerprint": fingerprint(fresh())}
-    undescribed = []
     for method, path, _ in s.description.operations():
         if method != "GET":
             continue
@@ -1039,12 +1036,9 @@ def ports(s, w, check):
         if not offered.match(path):
             r = s.call("GET", real, "admin", port="transfer", described=False)
             check("9.3", f"the transfer port does not offer {path}", r.status == 404, r)
-            if "404" not in s.doc_of("GET", path)["responses"]:
-                undescribed.append(path)
         elif "{message}" not in path and "{item}" not in path:
             r = s.call("GET", real, "admin", port="transfer")
             check("9.3", f"the transfer port offers {path}", r.status in (200, 400, 403) or path.endswith("/filename") and r.status == 422, r)
-    check("openapi", "every operation that the transfer port does not have is described with a 404", not undescribed, undescribed)
     for port in "transfer", "management":
         check("9.6", "the help needs no identity, on either port", s.call("GET", "/help/index.md", None, port=port).status == 200)
         check("6.0", "the shell client can be had from either port", s.call("GET", "/files/panama.sh", None, port=port).body.startswith(b"#!/bin/sh"))
@@ -1269,6 +1263,8 @@ def utilities(s, w, check):
     for t in "ok-1.txt", "../../etc/passwd", "-rf", ".hidden", "x" * 900, "報告", "a\tb\nc", "~", "é.txt":
         got = named(t)
         check("6.6", f"`filename` makes an acceptable name of {t[:20]!r}", NAME.fullmatch(got), got)
+    for bad in "filename", "filename?text=", "filename?text=" + "x" * 1001:
+        check("openapi", f"`{bad[:20]}` gets 422", get(bad).status == 422, get(bad))
     check("6.6", "`filename` leaves an acceptable name as it was", named("ok-1.txt") == "ok-1.txt")
     n, _ = w.flow()
     r = get(f"preview?channel={n}&name=a.txt", w.maker)
@@ -1586,8 +1582,10 @@ def moving(s, w, check):
     r = s.call("GET", f"/v1/{n}/dump", w.boss)
     check("9.5", "only an administrator can dump a channel", r.status == 403, r)
     r = s.call("GET", f"/v1/{n}/dump")
-    # As if it came from another server: the IDs of messages are unique.
     dump = r.text
+    r2 = s.call("POST", f"/v1/-/channels/restore?as={w.name('copy')}", body=dump, Content_Type="application/json")
+    check("9.5", "a channel cannot be copied with its messages on the server that it is on", r2.status == 409, r2)
+    # So make it look as if it came from another.
     for m in r.json()["messages"]:
         for old in {v for v in m.values() if isinstance(v, str) and dump.count(v) and re.fullmatch(r"[0-9a-z]{26}", v)}:
             dump = dump.replace(old, old[:-8] + secrets.token_hex(4))

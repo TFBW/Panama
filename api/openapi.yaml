@@ -1,8 +1,8 @@
-# Panama API description, draft 29. See docs/SPEC.md for behaviour.
+# Panama API description, draft 30. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.29
+  version: 1.0.0-draft.30
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -18,7 +18,7 @@ info:
 
     **Formats:** transfer and utility operations answer in plain text unless asked for JSON with `Accept`. Management operations use JSON. File content is always a download.
 
-    **Ports:** the management port offers everything. The transfer port offers only the staging, collection, work and utility operations, `/v1/~`, `/v1/~/subscriptions` and `/v1/~/credentials`.
+    **Ports:** the management port offers everything. The transfer port offers only the staging, collection, work and utility operations, `/v1/~`, `/v1/~/subscriptions` and `/v1/~/credentials`. Anything else gets `404` there, as an ordinary error, whether or not the operation lists it.
 
     **Sessions** (`POST /v1/~/session`) are for people with browsers, on the management port. A request with one must come from the pages of this server, or it gets `403`. So does everything but choosing a password, for whoever has a temporary one.
 
@@ -223,7 +223,7 @@ paths:
       x-panama-stage: 1
       x-panama-role: publisher on every channel named
       description: |
-        All or nothing. Safe to repeat. To publish the same content again deliberately, upload it to staging again first; no content need be sent.
+        All or nothing. Safe to repeat: the same request gets the original result. If the channels, the name or the description differ, it gets a `409`. To publish the same content again deliberately, upload it to staging again first; no content need be sent.
       parameters:
       - name: channel
         in: query
@@ -920,9 +920,10 @@ paths:
       - name: text
         in: query
         required: true
-        description: Any text
+        description: Any text. If it is missing, empty, or longer than 1,000 bytes, that gets a `422`.
         schema:
           type: string
+          minLength: 1
           maxLength: 1000
       responses:
         '200':
@@ -3061,7 +3062,8 @@ paths:
       parameters:
       - name: as
         in: query
-        description: What to call the channel here, as `{group}/{channel}`. By default it keeps its name.
+        description: What to call the channel here, as `{group}/{channel}`. By default it keeps its name. With messages, this
+          does not work on the server that the dump came from, because each message is there only once, and gets a `409`.
         schema:
           type: string
       - name: dry_run
@@ -3514,7 +3516,7 @@ components:
           schema:
             type: string
     Gone:
-      description: Channel closed, or content no longer kept
+      description: Channel closed, publisher or subscription ended, or content no longer kept
       content:
         application/json:
           schema:
@@ -4330,7 +4332,8 @@ components:
           - string
           - 'null'
           format: date-time
-          description: When a subscriber last asked for anything here, even if there was nothing to collect
+          description: When a subscriber last asked for anything here, even if there was nothing to collect. It can be 30 seconds
+            behind.
         last_fetched:
           type:
           - string
@@ -4480,6 +4483,7 @@ components:
           - string
           - 'null'
           format: date-time
+          description: When it last asked for anything. It can be 30 seconds behind.
         created:
           type: string
           format: date-time

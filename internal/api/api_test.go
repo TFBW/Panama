@@ -438,6 +438,21 @@ func TestSecretsNeedATrustedNetwork(t *testing.T) {
 			t.Errorf("from %q: got %d %s, want %d", remote, w.Code, w.Body, want)
 		}
 	}
+	// This machine, by addresses of its own.
+	for _, c := range []struct {
+		from, to string
+		want     int
+	}{{"192.0.2.1:5", "192.0.2.1:8480", 200}, {"[2001:db8::1]:5", "[2001:db8::1]:8480", 200}, {"[::ffff:192.0.2.1]:5", "192.0.2.1:8480", 200}, {"192.0.2.2:5", "192.0.2.1:8480", 401}, {"", "192.0.2.1:8480", 401}} {
+		to, err := net.ResolveTCPAddr("tcp", c.to)
+		f.must(err)
+		r := httptest.NewRequest("GET", "/v1/~/staging", nil).WithContext(context.WithValue(ctx, http.LocalAddrContextKey, net.Addr(to)))
+		r.RemoteAddr = c.from
+		r.SetBasicAuth(site, f.secrets[site])
+		w := httptest.NewRecorder()
+		if h.ServeHTTP(w, r); w.Code != c.want {
+			t.Errorf("from %q to %q: got %d %s, want %d", c.from, c.to, w.Code, w.Body, c.want)
+		}
+	}
 }
 
 func TestJSON(t *testing.T) {

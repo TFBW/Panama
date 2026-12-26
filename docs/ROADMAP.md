@@ -1,6 +1,6 @@
 # Roadmap
 
-**As of 2026-12-26.** What exists, what has been designed but not built, and what is only an idea.
+**As of 2026-12-27.** What exists, what has been designed but not built, and what is only an idea.
 The [specification](SPEC.md) says how each thing works; this says whether it is there.
 
 | | |
