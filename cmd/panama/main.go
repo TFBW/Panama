@@ -52,7 +52,7 @@ sign in.
 "dump" copies everything but the files that people send, while the server runs,
 and "restore" makes a new server of that. "export" and "import" do the same for
 one channel, and "fill" copies the files that somebody is still waiting for from
-one server to another. docs/MOVING.md explains how to use them.
+one server to another. docs/guide/moving.md explains how to use them.
 
 --as names a curl configuration file, such as "init" and "secret" write. The
 default is the file that PANAMA_CURL names.

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -51,6 +52,16 @@ type Server struct {
 	// Stopping is closed when the server is about to stop, so that nobody is
 	// left waiting for new files.
 	Stopping <-chan struct{}
+
+	// Transfer is where clients transfer files, and Address what to call that
+	// place. Without an Address, it is worked out from Transfer.
+	Transfer      net.Addr
+	TransferHTTPS bool
+	Address       string
+
+	// Library is what both ports serve under /help/ and /files/, to anybody. It may
+	// be nil.
+	Library http.Handler
 
 	// UI is what the management port serves outside /v1/. It may be nil.
 	UI http.Handler
@@ -132,6 +143,7 @@ func (s *Server) Handler(port Port, certificates Certificates) http.Handler {
 	server.HandleFunc("GET /v1/-/util/time", s.clock)
 	server.HandleFunc("GET /v1/-/util/source", s.source)
 	on(server)("GET /v1/-/util/version", s.version)
+	on(server)("GET /v1/-/util/address", s.address)
 	on(server)("GET /v1/-/util/policy", s.listPolicies)
 	on(server)("GET /v1/-/util/policy/{key}", s.onePolicy)
 	on(server)("GET /v1/-/util/filename", s.filename)
@@ -209,6 +221,9 @@ func (s *Server) Handler(port Port, certificates Certificates) http.Handler {
 		first, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/"), "/")
 		second, _, _ := strings.Cut(rest, "/")
 		switch {
+		case s.Library != nil && (strings.HasPrefix(r.URL.Path, "/help/") || strings.HasPrefix(r.URL.Path, "/files/")):
+			r.Pattern = "library"
+			s.Library.ServeHTTP(w, r)
 		case !strings.HasPrefix(r.URL.Path, "/v1/") && port == Management && s.UI != nil:
 			r.Pattern = "ui"
 			s.UI.ServeHTTP(w, r)

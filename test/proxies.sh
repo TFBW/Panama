@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests Panama behind real proxies, with the settings in docs/PROXIES.md. It needs
+# Tests Panama behind real proxies, with the settings in docs/guide/proxies.md. It needs
 # nginx, haproxy, apache2 and squid, and skips any that is not there.
 #
 #   test/proxies.sh          (from the top of the repository)
@@ -27,7 +27,7 @@ sed "s|believed_from: .*|believed_from: [$me via $proxy]|" examples/render-farm.
 "$dir/panama" apply --as "$dir/admin.curlrc" --server "http://127.0.0.1:$admin" "$dir/farm.yaml" >"$dir/ignored"
 
 # Settings from the guide, with the addresses changed.
-settings() { sed -n "/^\`\`\`$1\$/,/^\`\`\`\$/p" docs/PROXIES.md | sed "/^\`\`\`/d; s/10\.0\.0\.1:8480/127.0.0.1:$front/; s/10\.0\.0\.2:8480/127.0.0.1:$port/"; }
+settings() { sed -n "/^\`\`\`$1\$/,/^\`\`\`\$/p" docs/guide/proxies.md | sed "/^\`\`\`/d; s/10\.0\.0\.1:8480/127.0.0.1:$front/; s/10\.0\.0\.2:8480/127.0.0.1:$port/"; }
 nginx_with() { { echo "user root; pid $dir/nginx.pid; error_log $dir/nginx.log; events {}"; echo "http { access_log off; client_body_temp_path $dir/body;"; cat; echo "}"; } >"$dir/nginx.conf"; nginx -c "$dir/nginx.conf" 2>"$dir/ignored" || fail "nginx: $(cat "$dir/ignored")"; }
 
 # Sends a request as $me, by the proxy. $by is how to reach it.

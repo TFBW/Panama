@@ -127,6 +127,18 @@ def test(server, driver, name):
     page.sees("This subscription ended")
     ok(f"signing in, looking around and following up, in {name}")
 
+    page.go("#/isp/logs/subscriptions/capacity")
+    page.heading("capacity")
+    page.press("Commands for a script")
+    page.sees("sh panama.sh ack isp/logs/capacity")
+    page.go("#/-/help/collecting/from-a-script")
+    page.heading("Collecting files")
+    page.until("the right part of the page", lambda: abs(driver.execute_script("return document.getElementById('from-a-script').getBoundingClientRect().top")) < 100)
+    page.go("#/-/help/reference/createChannel")
+    page.heading("Create a channel")
+    page.sees("max_days integer or null")
+    ok(f"help, in {name}")
+
     # Making and changing things.
     page.go("#/isp/-")
     page.heading("isp")

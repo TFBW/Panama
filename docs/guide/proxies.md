@@ -4,7 +4,7 @@ Panama does not need a proxy. If there is one between it and its clients, three 
 can go wrong: Panama may believe the wrong machine, large uploads may fail or
 start again from nothing, and reasons for refusals may get lost.
 
-`test/proxies.sh` takes the settings below from this file, and tests them.
+The settings below are tested with each version of Panama.
 
 ## Being believed through a proxy
 
@@ -20,7 +20,9 @@ end of `X-Forwarded-For`. Panama looks at nothing else.
 Panama cannot tell a proxy that does not add it from one that does. So **check each proxy
 before you list it.** From a client, through the proxy:
 
-    curl -H 'X-Forwarded-For: 192.0.2.99' http://PROXY/v1/-/util/source
+```sh elsewhere
+curl -H 'X-Forwarded-For: 192.0.2.99' http://PROXY/v1/-/util/source
+```
 
 The reply must have the client's real address in it, as in `10.1.2.3 via 10.0.0.1`. If it
 says `192.0.2.99`, do not list that proxy: anybody who can reach it could pass for

@@ -1,6 +1,6 @@
 #!/bin/sh
 # A small private CA, for a server's certificate and for clients'. It needs only
-# openssl. See docs/CERTIFICATES.md.
+# openssl. See docs/guide/certificates.md.
 #
 #   private-ca.sh init DIR NAME             make a CA. Keep DIR private: whoever has
 #                                           ca.key can pretend to be any client

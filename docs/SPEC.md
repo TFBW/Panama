@@ -582,7 +582,7 @@ Automation and people need different handling. **[Agreed]** Automation works sta
 - The list says nothing about secrets and certificates, which are accepted from elsewhere too.
 - `GET /v1/-/util/source` says where a request came from, in the same form.
 
-**Through a proxy,** only the last address in `X-Forwarded-For` counts, because that is the one that the proxy added. Whatever is before it was written by the client. Tested: Apache and Squid add it by default, and HAProxy and nginx only if told to. If told nothing, those two pass on whatever the client wrote, and Panama cannot tell. So listing a proxy means knowing that it adds the address. `docs/PROXIES.md` has settings that work, and a way to check.
+**Through a proxy,** only the last address in `X-Forwarded-For` counts, because that is the one that the proxy added. Whatever is before it was written by the client. Tested: Apache and Squid add it by default, and HAProxy and nginx only if told to. If told nothing, those two pass on whatever the client wrote, and Panama cannot tell. So listing a proxy means knowing that it adds the address. `docs/guide/proxies.md` has settings that work, and a way to check.
 
 - An address alone does not match a request that came through a proxy. Otherwise, listing the machine that a proxy runs on would let in everybody who uses the proxy.
 - Only one proxy is possible. **[Tentative]**
@@ -652,7 +652,7 @@ A certificate only says **who** is calling. Roles always come from Panama, never
 
 ### 7.3 Private CAs
 
-Panama does not act as a CA. A private CA made with `openssl` is enough, for the server's certificate and for clients', and `examples/private-ca.sh` does it. `docs/CERTIFICATES.md` explains the rest. Clients need the CA's certificate to trust the server: `--cacert` in `curl`.
+Panama does not act as a CA. A private CA made with `openssl` is enough, for the server's certificate and for clients', and `examples/private-ca.sh` does it. `docs/guide/certificates.md` explains the rest. Clients need the CA's certificate to trust the server: `--cacert` in `curl`.
 
 ### 7.4 Enrolment
 
@@ -755,7 +755,7 @@ The file is the only place to change settings; `/v1/-/settings` shows them. If c
 
 ### 9.5 Copies, and moving to another server
 
-None of these includes the files that people sent, apart from those that `fill` copies. `docs/MOVING.md` has the procedures.
+None of these includes the files that people sent, apart from those that `fill` copies. `docs/guide/moving.md` has the procedures.
 
 | Command | What it does |
 |---|---|
@@ -822,7 +822,7 @@ All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metri
 - A timestamp with no value yet is omitted, not reported as zero.
 - A tenant's own metrics leave out accounts, and everything about the server.
 - What Panama records (messages, bytes published, acknowledged and missed) counts from the beginning. The rest (bytes fetched, failures, requests) counts from when the server started, as Prometheus expects.
-- **Recommended: an agent on the same machine collects the metrics, and pushes them to storage.** The metrics port then never leaves localhost. `docs/METRICS.md` explains, with VictoriaMetrics as the example. **[Agreed]**
+- **Recommended: an agent on the same machine collects the metrics, and pushes them to storage.** The metrics port then never leaves localhost. `docs/guide/metrics.md` explains, with VictoriaMetrics as the example. **[Agreed]**
 - `examples/prometheus-rules.yaml` has alert rules. They contain no thresholds for lateness, because each channel and publisher already says what is normal. A rule can link to the page in 3.3 with an annotation such as `https://panama.example:8481/#/{{ $labels.group }}/{{ $labels.channel }}/subscriptions/{{ $labels.subscription }}`. An example Grafana dashboard is to come.
 
 ## 11. Implementation
@@ -919,5 +919,5 @@ The first tests were on 2026-12-23 and 24 against throwaway Go servers, using cu
 | Certificate from another CA with the right subject, or one meant for servers | Refused |
 | Expired certificate, over TLS 1.2 and 1.3 | Refused, with a message naming it and the date |
 | Metrics read by the parsers of Prometheus and of its Python client | Accepted by both |
-| Metrics collected by vmagent, pushed to VictoriaMetrics, and watched by vmalert, with each part failing in turn | See `docs/METRICS.md` |
+| Metrics collected by vmagent, pushed to VictoriaMetrics and watched by vmalert, v1.159.0, on 25 December 2026 | All arrived. What was collected while storage was stopped arrived afterwards. `PanamaDown` noticed when Panama was killed, and `PanamaVanished` when vmagent was too. Prometheus's own engine agreed about each rule, on made-up data |
 | Each example alert rule evaluated by Prometheus's own engine, on made-up data | Each fires for the case it is for, and no other |

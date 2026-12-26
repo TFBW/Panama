@@ -7,8 +7,10 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -21,7 +23,10 @@ import (
 
 // Config is what the file says. Default has the values of anything left out.
 type Config struct {
-	Transfer   Port `yaml:"transfer"`
+	Transfer struct {
+		Port    `yaml:",inline"`
+		Address string `yaml:"address"`
+	} `yaml:"transfer"`
 	Management struct {
 		Port      `yaml:",inline"`
 		PlainHTTP bool   `yaml:"plain_http"`
@@ -82,8 +87,14 @@ const Example = `# Panama server configuration. Restart the server after changin
 #   off        no
 #   optional   yes, or a secret (the default)
 #   required   yes, and nothing else
+#
+# address is what clients should call this server, such as
+# https://panama.example:8480. It is only for the commands that the browser shows
+# people. If it is not set, those have the name that the browser used, which is
+# wrong if clients come through a proxy or by another name.
 transfer:
   listen: 127.0.0.1:8480
+  # address: https://panama.example:8480
   # certificate: /etc/panama/server.crt
   # key: /etc/panama/server.key
   # client_certificates: optional
@@ -237,6 +248,13 @@ func (c *Config) check() error {
 	}
 	if c.Management.Certificate != "" && c.Management.PlainHTTP {
 		return errors.New("management: plain_http cannot be true with a certificate, which means HTTPS")
+	}
+	if a := c.Transfer.Address; a != "" {
+		u, err := url.Parse(a)
+		if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || strings.Trim(u.Path, "/") != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("transfer: address: %q is not an address such as https://panama.example:8480", a)
+		}
+		c.Transfer.Address = u.Scheme + "://" + u.Host
 	}
 	if _, _, err := net.SplitHostPort(c.Metrics.Listen); err != nil && c.Metrics.Listen != "" {
 		return fmt.Errorf("metrics: listen: %q is not an address and port, such as 127.0.0.1:8482", c.Metrics.Listen)

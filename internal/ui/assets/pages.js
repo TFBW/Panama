@@ -4,6 +4,7 @@ import { h, get, all, call, form, field, time, date, shortTime, ago, span, count
 import { can, who, go, passwordForm, signOut } from "./app.js";
 import { change, create, accountsOf, groupFields, channelFields, stageFields, publisherFields, subscriptionFields } from "./records.js";
 import { credentials, parts } from "./manage.js";
+import { script, meanings } from "./help.js";
 import { publishing, publishersOf, limitOf, collecting, looking, queue, lengthOf } from "./files.js";
 
 const seg = encodeURIComponent;
@@ -101,10 +102,10 @@ export async function channels() {
 
 export function channelTable(group, items) {
   if (items.length === 0) return h("p", {}, "It has no channels yet.");
-  return tabled(["Channel", "What it is for", "Team", "#Subscriptions"], items.map((c) => h("tr", {},
+  return [tabled(["Channel", "What it is for", "Team", "#Subscriptions"], items.map((c) => h("tr", {},
     h("td", { class: "name" }, h("a", { href: `#/${group}/${c.name}` }, c.name), c.stage !== "active" && h("div", { class: "late-text" }, c.stage)),
     h("td", {}, c.purpose), h("td", {}, c.team),
-    h("td", { class: "number" }, c.readers === 0 ? h("span", { class: "late-text" }, "none") : c.readers))));
+    h("td", { class: "number" }, c.readers === 0 ? h("span", { class: "late-text" }, "none") : c.readers)))), meanings("Subscriptions (number)", "Deprecated", "Closed", "Archived")];
 }
 
 const contact = (x) => list(x.team, x.contact);
@@ -164,6 +165,7 @@ export async function channel(g, c) {
       impact.publishers.length === 0 ? h("p", {}, "Nobody can. It has no publishers.") : tabled(["Publisher", "What it sends", "Team", "Last published"], impact.publishers.map((p) => h("tr", {},
         h("td", { class: "name" }, h("a", { href: publisherPage(p) }, p.name)), h("td", {}, p.purpose), h("td", {}, contact(p)),
         h("td", {}, time(p.last_published), p.overdue && h("div", { class: "late-text" }, "Overdue"))))),
+      impact.publishers.length > 0 && meanings("Overdue"),
       manage && !over && create("Add a publisher", `${path}/publishers`, publisherFields(true, g, known), "Create publisher", publisherPage),
 
       h("h2", {}, "Who would miss it"),
@@ -173,6 +175,7 @@ export async function channel(g, c) {
         h("td", {}, s.purpose, s.depends && h("div", { class: "soft" }, `Depends on it: ${s.depends}`)), h("td", {}, contact(s)),
         h("td", {}, health(s), s.silenced_until && h("div", { class: "soft" }, "silenced")), h("td", {}, time(lastCollected(s))),
         h("td", { class: "number" }, !s.courtesy && s.pending_messages.toLocaleString("en-AU"))))),
+      impact.subscriptions.length > 0 && meanings("Current", "Nothing yet", "Late", "Missing data", "Only looks", "Silenced", "Last collected", "Waiting (number)"),
       !over && manage && create("Add a subscription", `${path}/subscriptions`, subscriptionFields(true, g, known), "Create subscription", subscriptionPage),
       !over && !manage && open && create("Subscribe to this channel", `${path}/subscriptions`, subscriptionFields(true, g, null, { self: true }), "Subscribe", subscriptionPage, { accounts: [who().account] }),
 
@@ -294,6 +297,15 @@ function news(look) {
   return box;
 }
 
+// commandsFor are the commands for a script that collects for a subscription.
+function commandsFor(x, channel) {
+  const me = who().account, account = x.accounts.includes(me) ? me : x.accounts[0], full = `${channel}/${x.name}`;
+  if (x.queue) return script("collecting", account, { "lab/jobs/workers": full }, [["Then take files, one at a time, until there have been none for a minute:", "queue"]], ["collecting", "Sharing work", "sharing-work"]);
+  if (x.courtesy) return script("collecting", account, { "lab/results/look": full }, [["Then fetch what is new since the last time:", "look"]], ["collecting", "Only looking", "only-looking"]);
+  return script("collecting", account, { "lab/results/eli": full, "lab/results/subscriptions/eli": `${channel}/subscriptions/${x.name}` },
+    [["Then collect whatever is waiting:", "collect"], ["Or do the same with curl alone:", "collect-curl"]], ["collecting", "From a script", "from-a-script"]);
+}
+
 export async function subscription(g, c, s) {
   const path = `${channelPath(g, c)}/subscriptions/${seg(s)}`, name = `${g}/${c}`;
   const manage = can.manage(g), mine = manage || can.subscribe(`${name}/${s}`);
@@ -338,6 +350,7 @@ export async function subscription(g, c, s) {
       manage && !ended && change("Change this subscription", path, record, subscriptionFields(false, g, known, { courtesy: x.courtesy }), "Save changes", "The subscription was changed. How it was before is in the notes."),
 
       collect,
+      !ended && x.accounts.length > 0 && commandsFor(x, name),
 
       !ended && [h("h2", {}, "Ask about it"),
         h("p", {}, troubled ? "This has what they need to know. Copy it, and send it however you usually reach them." : x.courtesy ? "Nothing depends on it, so there is seldom any need. This is for when you want to ask anyway." : "No files have waited for too long. This is for when you want to ask anyway."),
@@ -353,13 +366,13 @@ export async function subscription(g, c, s) {
             say("Alerts are silenced.");
           }, "Silence alerts", [
             field("until", "Ask again on", { type: "date", value: localDate(new Date(Date.now() + 7 * day)), hint: "Until then there are no alerts about it. Files are still deleted when their time is up." }),
-            field("note", "What is wrong, and who is dealing with it", { rows: 3 })])),
+            field("note", "What is wrong, and who is dealing with it", { rows: 3, hint: "It becomes a note, for whoever looks next." })])),
         x.silenced_until && manage && h("details", {}, h("summary", {}, "It works again"),
           form(async (v) => {
             await call("POST", `${path}/silence`, { until: null, note: v.note });
             await go();
             say("Alerts are on again.");
-          }, "Turn alerts on", field("note", "What happened", { rows: 2 }))),
+          }, "Turn alerts on", field("note", "What happened", { rows: 2, hint: "It becomes a note, in case it happens again." }))),
         mine && h("details", {}, h("summary", {}, "It is not needed any more"),
           form(async (v) => {
             await call("POST", `${path}/end`, { reason: v.reason });
@@ -367,19 +380,19 @@ export async function subscription(g, c, s) {
             say("The subscription has ended.");
           }, "End subscription", [
             h("p", {}, x.courtesy ? "Nobody can look at files with it after that." : waiting ? `${count(x.pending_messages, "file is", "files are")} waiting, and will not be kept for it.` : "Nothing is waiting.", " This cannot be undone, and the name cannot be used again."),
-            field("reason", "Why, and who said so", { rows: 3 })], { grave: true })),
+            field("reason", "Why, and who said so", { rows: 3, hint: "It stays on record, for whoever wonders about it later." })], { grave: true })),
         manage && h("details", {}, h("summary", {}, "We are asking the wrong people"),
           form(async (v) => {
             await call("PATCH", path, { team: v.team, contact: v.contact }, record.etag);
             await go();
             say("The contact was changed. The old one is in the notes.");
-          }, "Change contact", [field("team", "Team", { value: x.team }), field("contact", "Contact", { value: x.contact, hint: "A person, as a convenience. Teams last longer." })])),
+          }, "Change contact", [field("team", "Team", { value: x.team, hint: "Who looks after it." }), field("contact", "Contact", { value: x.contact, hint: "A person, as a convenience. Teams last longer." })])),
         mine && x.review_by && h("details", {}, h("summary", {}, "It is still needed"),
           form(async (v) => {
             await call("POST", `${path}/reconfirm`, v.note ? { note: v.note } : {});
             await go();
             say("Confirmed.");
-          }, "Confirm that it is needed", field("note", "Anything to add", { rows: 2 }))),
+          }, "Confirm that it is needed", field("note", "Anything to add", { rows: 2, hint: "Such as who confirmed it. You can leave it empty." }))),
       ],
       notesOf(path, notes),
     ],
@@ -413,8 +426,10 @@ export async function publisher(g, c, p) {
             say("The publisher has ended.");
           }, "End publisher", [
             h("p", {}, "Files that it has published stay. This cannot be undone, and the name cannot be used again."),
-            field("reason", "Why, and who said so", { rows: 3 })], { grave: true })),
+            field("reason", "Why, and who said so", { rows: 3, hint: "It stays on record, for whoever wonders about it later." })], { grave: true })),
       ],
+      !x.ended && x.accounts.length > 0 && script("publishing", x.accounts.includes(who().account) ? who().account : x.accounts[0], { "lab/results:maker": `${name}:${p}` },
+        [["Then send a file:", "publish"], ["Or do the same with curl alone:", "publish-curl"]], ["publishing", "From a script", "from-a-script"]),
       notesOf(path, notes),
     ],
   };
@@ -433,7 +448,7 @@ export async function account() {
       parts(me.roles),
       subs.length > 0 && [h("h2", {}, "Your subscriptions"), h("div", { class: "scroll" }, h("table", {},
         h("thead", {}, h("tr", {}, ["Subscription", "Collecting", "Last collected"].map((t) => h("th", { scope: "col" }, t)))),
-        h("tbody", {}, subs.map((s) => h("tr", {}, h("td", { class: "name" }, h("a", { href: `#/${s.channel}/subscriptions/${s.name}` }, `${s.name} on ${s.channel}`)), h("td", {}, health(s)), h("td", {}, time(lastCollected(s))))))))],
+        h("tbody", {}, subs.map((s) => h("tr", {}, h("td", { class: "name" }, h("a", { href: `#/${s.channel}/subscriptions/${s.name}` }, `${s.name} on ${s.channel}`)), h("td", {}, health(s)), h("td", {}, time(lastCollected(s)))))))), meanings("Current", "Nothing yet", "Late", "Missing data", "Only looks", "Last collected")],
       await credentials("/v1/~/credentials", me.account, false),
       me.method === "session" ? [
         h("h2", {}, "Your password"),

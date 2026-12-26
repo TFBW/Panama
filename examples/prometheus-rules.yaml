@@ -1,5 +1,5 @@
 # Alerts for Panama, in the form that Prometheus and vmalert both read. See
-# docs/METRICS.md for how to collect the metrics that they need.
+# docs/guide/metrics.md for how to collect the metrics that they need.
 #
 # Panama decides what counts as late, overdue or lost, from what each channel
 # and publisher says is normal, so the rules need no thresholds of their own.

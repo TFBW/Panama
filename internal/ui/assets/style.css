@@ -163,3 +163,35 @@ legend { font-weight: 600; padding: 0; }
   main { padding-top: 1.25rem; }
   #top .me { margin-left: 0; }
 }
+
+/* Help. */
+.help { display: grid; grid-template-columns: 14rem minmax(0, 1fr); gap: 0 3rem; }
+.help > nav { font-size: .95rem; position: sticky; top: 1rem; align-self: start; max-height: calc(100vh - 2rem); overflow-y: auto; }
+.help > nav details { border: 0; }
+details.opens > div { margin: 0 0 1.25rem 1.1rem; }
+details.meanings { border: 0; }
+.meanings summary { padding: .4rem 0; font-size: .95rem; font-weight: 400; }
+.help > nav h2 { font-size: 1rem; margin: 1.25rem 0 .25rem; }
+.help > nav ul { list-style: none; margin: 0; padding: 0; }
+.help > nav li { margin: .3rem 0; }
+.help > nav ul ul { border-left: 2px solid var(--line); margin: .3rem 0 .6rem; padding-left: .75rem; }
+.help > nav [aria-current] { color: var(--ink); font-weight: 600; text-decoration: none; }
+.help article { max-width: 48rem; }
+.help article h2, .help article h3 { scroll-margin-top: 1rem; }
+.help article h3 { font-size: 1.05rem; margin: 1.75rem 0 .5rem; }
+.help article li { margin: .35rem 0; }
+.help .operation, .operations code { overflow-wrap: anywhere; }
+.operations { list-style: none; padding: 0; }
+.help .operations li { margin: .75rem 0; }
+.operations code { color: var(--soft); }
+.fields { list-style: none; padding: 0; margin: .5rem 0; }
+.fields .fields { border-left: 2px solid var(--line); margin: .25rem 0 .5rem; padding-left: 1rem; }
+.finder { margin: 0 0 1.5rem; }
+pre { background: var(--panel); padding: .75rem 1rem; margin: .5rem 0; overflow-x: auto; line-height: 1.45; }
+pre code { font-size: .85rem; }
+.commands { position: relative; }
+.commands button { position: absolute; top: .4rem; right: .4rem; margin: 0; padding: .15rem .6rem; background: var(--ground); }
+.commands pre { padding-right: 5.5rem; }
+.about { margin: 3rem 0 0; padding-top: .75rem; border-top: 1px solid var(--line); color: var(--soft); }
+details .about { margin-top: 1rem; border: 0; padding: 0; }
+@media (max-width: 50rem) { .help { grid-template-columns: minmax(0, 1fr); } .help > nav { position: static; max-height: none; border-bottom: 1px solid var(--line); margin-bottom: 1.5rem; padding-bottom: 1rem; } }

@@ -12,10 +12,10 @@ helps you to find out why. People can do all of this with a browser.
 - [Specification](docs/SPEC.md): what it does
 - [Architecture](docs/ARCHITECTURE.md): how it is put together
 - [API description](api/openapi.yaml)
-- [HTTPS and certificates](docs/CERTIFICATES.md)
-- [Behind a proxy](docs/PROXIES.md)
-- [Collecting metrics](docs/METRICS.md)
-- [Moving and copying servers and channels](docs/MOVING.md)
+- [HTTPS and certificates](docs/guide/certificates.md)
+- [Behind a proxy](docs/guide/proxies.md)
+- [Collecting metrics](docs/guide/metrics.md)
+- [Moving and copying servers and channels](docs/guide/moving.md)
 - [Roadmap](docs/ROADMAP.md): what exists, and what might
 - [Acceptance test plan](docs/ACCEPTANCE.md)
 
@@ -62,7 +62,7 @@ Each node then needs only a file that says `header = "Panama-Account: farm/worke
 which is no secret. Whatever has one of those addresses can pass for the account,
 so this is never for administrators or people. `examples/render-farm.yaml` sets up
 such a farm. The last form is for what a proxy passes on: see
-[proxies](docs/PROXIES.md) first, because not every proxy can be relied on.
+[proxies](docs/guide/proxies.md) first, because not every proxy can be relied on.
 
 ### Bringing things to an end
 
@@ -85,7 +85,7 @@ sends nothing for longer than its `expected_gap_hours`. On the management port:
     curl -K admin.curlrc $m/subscriptions/billing/notes
 
 Metrics for Prometheus are at `http://127.0.0.1:8482/metrics`, and
-[docs/METRICS.md](docs/METRICS.md) says how best to collect them, and what alerts to set.
+[docs/guide/metrics.md](docs/guide/metrics.md) says how best to collect them, and what alerts to set.
 
 ### In a browser
 

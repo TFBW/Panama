@@ -266,7 +266,7 @@ api "-/audit?limit=5"
 
 - `--json` needs `curl` 7.82. Before that, it is `-H 'Content-Type: application/json' -d`.
 - Use the real address of a client, and try from another. Try a client that has IPv6.
-- If you use a proxy, do the check in [PROXIES.md](PROXIES.md), and list `ADDRESS via PROXY`.
+- If you use a proxy, do the check in [proxies.md](guide/proxies.md), and list `ADDRESS via PROXY`.
 - `disabled` and `believed_from` are in the audit log, with what was there before.
 
 ### 2.11 In a browser
@@ -290,7 +290,7 @@ As `test/pat`, who is an ordinary person:
 
 ### 2.12 Copies, moving, and a clock that jumps
 
-Follow [MOVING.md](MOVING.md) as somebody would who had never seen it, and move `test/logs` to a
+Follow [moving.md](guide/moving.md) as somebody would who had never seen it, and move `test/logs` to a
 second server while a script keeps sending to it. Nothing may be lost; something may arrive twice.
 
 Then, on a machine whose clock you can spoil: stop the server, set the clock 40 days ahead, and start
@@ -299,7 +299,7 @@ accept it. Put the clock right instead, and the alarm goes away.
 
 ### 2.13 Metrics
 
-Follow [METRICS.md](METRICS.md) with your own VictoriaMetrics. Stop the server, and separately the
+Follow [metrics.md](guide/metrics.md) with your own VictoriaMetrics. Stop the server, and separately the
 whole machine: both must raise an alarm. Look at the metrics as you would for a real service. **What
 would you put on a dashboard?** There is none yet, and your answer decides what it shows.
 

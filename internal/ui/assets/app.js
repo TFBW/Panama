@@ -4,27 +4,40 @@ import { h, get, call, Problem, form, field, say, sentence } from "./lib.js";
 import { attention, channels, channel, subscription, publisher, account } from "./pages.js";
 import { group, groupAccount, audit, server } from "./manage.js";
 import { files, message, hasFiles, belong, forget, tell } from "./files.js";
+import { help, reference, about } from "./help.js";
 
 const main = document.getElementById("main");
 let me = null;
 let turn = 0; // so that a page that took too long does not replace a later one
 let refresh;
 
-// Addresses are laid out as in the API, so that names never collide with them.
+// What the guide has about each page: which of its pages, the title of what to read
+// there, and which part of the page that is.
+const guide = {
+  attention: ["channels", "When something has stopped", "when-something-has-stopped"], channel: ["channels", "Looking after channels"], names: ["terms", "Terms"],
+  history: ["accounts", "Who can do what", "who-can-do-what"], server: ["server", "Running a server"], account: ["accounts", "Accounts and signing in"],
+  collecting: ["collecting", "Collecting files"], publishing: ["publishing", "Publishing files"], file: ["publishing", "If you made a mistake", "if-you-made-a-mistake"], group: ["channels", "Setting up a flow", "setting-up-a-flow"],
+};
+
+// Addresses are laid out as in the API, so that names never collide with them. Each
+// has its page, which part of the site that is in, and what to read about it.
 const routes = [
-  [/^$/, attention, "attention"],
-  [/^-\/channels$/, channels, "channels"],
-  [/^-\/audit$/, () => audit(), "history"],
-  [/^-\/settings$/, server, "server"],
-  [/^~$/, account, "account"],
-  [/^~\/files$/, files, "files"],
-  [/^([^/]+)\/-$/, group, "channels"],
-  [/^([^/]+)\/-\/audit$/, audit, "channels"],
-  [/^([^/]+)\/-\/accounts\/([^/]+)$/, groupAccount, "channels"],
-  [/^([^/]+)\/([^/]+)$/, channel, "channels"],
-  [/^([^/]+)\/([^/]+)\/subscriptions\/([^/]+)$/, subscription, "channels"],
-  [/^([^/]+)\/([^/]+)\/messages\/([^/]+)$/, message, "channels"],
-  [/^([^/]+)\/([^/]+)\/publishers\/([^/]+)$/, publisher, "channels"],
+  [/^-\/help$/, () => help(), "help"],
+  [/^-\/help\/reference(?:\/([^/]+))?$/, reference, "help"],
+  [/^-\/help\/([a-z]+)(?:\/([^/]+))?$/, help, "help"],
+  [/^$/, attention, "attention", guide.attention],
+  [/^-\/channels$/, channels, "channels", guide.names],
+  [/^-\/audit$/, () => audit(), "history", guide.history],
+  [/^-\/settings$/, server, "server", guide.server],
+  [/^~$/, account, "account", guide.account],
+  [/^~\/files$/, files, "files", guide.collecting],
+  [/^([^/]+)\/-$/, group, "channels", guide.group],
+  [/^([^/]+)\/-\/audit$/, audit, "channels", guide.history],
+  [/^([^/]+)\/-\/accounts\/([^/]+)$/, groupAccount, "channels", guide.account],
+  [/^([^/]+)\/([^/]+)$/, channel, "channels", guide.channel],
+  [/^([^/]+)\/([^/]+)\/subscriptions\/([^/]+)$/, subscription, "channels", guide.collecting],
+  [/^([^/]+)\/([^/]+)\/messages\/([^/]+)$/, message, "channels", guide.file],
+  [/^([^/]+)\/([^/]+)\/publishers\/([^/]+)$/, publisher, "channels", guide.publishing],
 ];
 
 function insecure() {
@@ -41,7 +54,8 @@ function top(where) {
       me && !me.password_change_required && [link("#/", "Attention", "attention"), link("#/-/channels", "Channels", "channels"),
         ...(hasFiles() ? [h("a", { href: "#/~/files", "aria-current": where === "files" ? "page" : undefined }, "Files", h("span", { id: "sending" }))] : []),
         ...(me.administrator ? [link("#/-/audit", "History", "history"), link("#/-/settings", "Server", "server")] : []),
-        h("span", { class: "me" }), link("#/~", me.account, "account")]),
+        link("#/-/help", "Help", "help"), h("span", { class: "me" }), link("#/~", me.account, "account")],
+      !me && where === "help" && [link("#/-/help", "Help", "help"), h("span", { class: "me" }), h("a", { href: "#/" }, "Sign in")]),
   ].filter(Boolean));
   tell();
 }
@@ -66,7 +80,8 @@ function signIn(why) {
       field("account", "Account", { hint: "Your group and name, such as it/alice", autocomplete: "username", autocapitalize: "none", spellcheck: "false", required: true }),
       field("password", "Password", { type: "password", autocomplete: "current-password", required: true }),
     ]),
-    h("p", { class: "soft" }, "If you have no password, or have forgotten it, an administrator can give you a temporary one.")));
+    h("p", { class: "soft" }, "If you have no password, or have forgotten it, an administrator can give you a temporary one."),
+    about(["accounts", "Signing in with a browser", "signing-in-with-a-browser"])));
   main.querySelector("input").focus();
 }
 
@@ -123,8 +138,11 @@ export function goTo(address, text) {
   location.hash = address;
 }
 
+// go shows the page that the address asks for. It returns the part of it to begin
+// with, if that is not the top.
 export async function go() {
-  const now = ++turn;
+  const now = ++turn, path = location.hash.replace(/^#\/?/, "");
+  const open = /^-\/help(\/|$)/.test(path); // for anybody, signed in or not
   clearTimeout(refresh);
   try {
     const is = await get("/v1/~"); // every time, because roles come and go
@@ -133,20 +151,21 @@ export async function go() {
     belong(me.account);
   } catch (err) {
     if (now !== turn) return;
-    if (err.status === 401) return signIn((me || err.code === "session_ended") && "You were signed out, because you were away for a while.");
-    return failed(err);
+    if (err.status === 401 && open) me = null;
+    else if (err.status === 401) return signIn((me || err.code === "session_ended") && "You were signed out, because you were away for a while.");
+    else return failed(err);
   }
-  if (me.password_change_required) return choosePassword();
-  const path = location.hash.replace(/^#\/?/, "");
-  for (const [pattern, page, where] of routes) {
+  if (me?.password_change_required && !open) return choosePassword();
+  for (const [pattern, page, where, more] of routes) {
     const found = path.match(pattern);
     if (!found) continue;
     top(where);
     try {
-      const out = await page(...found.slice(1).map(decodeURIComponent));
+      const out = await page(...found.slice(1).map((x) => x && decodeURIComponent(x)));
       if (now !== turn) return;
-      show(out.title, out.content);
+      show(out.title, out.content, more && about(more));
       if (out.again) refresh = setTimeout(() => document.hidden ? later() : go(), out.again);
+      return out.at && document.getElementById(out.at);
     } catch (err) {
       if (now !== turn) return;
       if (err.status === 401) return signIn("You were signed out, because you were away for a while.");
@@ -182,9 +201,10 @@ window.addEventListener("hashchange", async () => {
   next = "";
   say(""); // that was about another page
   forget();
-  await go();
+  const part = await go();
   if (text) say(text);
-  window.scrollTo(0, 0);
+  if (part) part.scrollIntoView();
+  else window.scrollTo(0, 0);
   main.focus({ preventScroll: true }); // so that a screen reader starts there
 });
-go();
+go().then((part) => part?.scrollIntoView());

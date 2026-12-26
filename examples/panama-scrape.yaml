@@ -4,7 +4,7 @@
 #   vmagent -promscrape.config=panama-scrape.yaml \
 #     -remoteWrite.url=https://metrics.example.com/api/v1/write
 #
-# See docs/METRICS.md.
+# See docs/guide/metrics.md.
 global:
   scrape_interval: 1m
 scrape_configs:

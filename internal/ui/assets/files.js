@@ -1,6 +1,7 @@
 // Files: sending them, publishing them, and collecting them.
 import { h, get, call, send, Problem, form, field, time, date, count, size, say, sure, busy, tabled, sentence } from "./lib.js";
 import { can, who, go } from "./app.js";
+import { meanings } from "./help.js";
 
 const seg = encodeURIComponent;
 export const lengthOf = (fingerprint) => Number(fingerprint.split("-")[2]);
@@ -80,7 +81,7 @@ class Upload {
     this.wrong = h("p", { class: "wrong", role: "alert" });
     this.again = h("button", { type: "button", class: "quiet", onclick: () => this.retry() }, "Try again");
     this.remove = h("button", { type: "button", class: "quiet", onclick: () => this.drop() }, "Remove");
-    this.name = field("name", place ? "Name in the channel" : "Name", { spellcheck: "false", autocapitalize: "none", autocomplete: "off" });
+    this.name = field("name", place ? "Name in the channel" : "Name", { hint: "Letters, digits and . _ ~ - only.", spellcheck: "false", autocapitalize: "none", autocomplete: "off" });
     this.input = this.name.querySelector("input");
     this.final = h("p", { class: "soft final" });
     this.input.addEventListener("input", () => {
@@ -628,6 +629,7 @@ export async function message(g, c, id) {
       m.deliveries.length === 0 ? h("p", {}, "Nobody. No subscription was owed it when it was published.") : tabled(["Subscription", "What became of it", "First fetched", "Last fetched", "Settled"], m.deliveries.map((d) => h("tr", {},
         h("td", { class: "name" }, h("a", { href: `#/${channel}/subscriptions/${d.subscription}` }, d.subscription)), h("td", {}, (states[d.state] ?? (() => d.state))(d)),
         h("td", {}, time(d.first_fetched)), h("td", {}, time(d.last_fetched)), h("td", {}, time(d.settled, "not yet"))))),
+      m.deliveries.length > 0 && meanings("Waiting", "Fetched, but never confirmed", "Being worked on", "Collected", "Deleted before it was collected", "No longer owed"),
 
       !m.withdrawn && (can.manage(g) || mine.includes(m.publisher)) && h("details", {}, h("summary", {}, "It should not have been published"),
         form(async (v) => {

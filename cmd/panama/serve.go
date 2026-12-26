@@ -18,6 +18,7 @@ import (
 	"github.com/TFBW/Panama/internal/config"
 	"github.com/TFBW/Panama/internal/content"
 	"github.com/TFBW/Panama/internal/core"
+	"github.com/TFBW/Panama/internal/library"
 	"github.com/TFBW/Panama/internal/metrics"
 	"github.com/TFBW/Panama/internal/model"
 	"github.com/TFBW/Panama/internal/ui"
@@ -86,14 +87,18 @@ func serve(ctx context.Context, args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	handlers := &api.Server{Version: version(), UI: pages, Configuration: shown, Storage: storage, Log: log, Trusted: conf.Trusted(), Authorities: files.Authorities(), Events: events, IdleTimeout: idleTimeout, Stopping: ctx.Done()}
+	guide, err := library.Handler()
+	if err != nil {
+		return err
+	}
+	handlers := &api.Server{Library: guide, Address: conf.Transfer.Address, Version: version(), UI: pages, Configuration: shown, Storage: storage, Log: log, Trusted: conf.Trusted(), Authorities: files.Authorities(), Events: events, IdleTimeout: idleTimeout, Stopping: ctx.Done()}
 	var servers []*http.Server
 	var listeners []net.Listener
 	for _, p := range []struct {
 		what string
 		config.Port
 		port api.Port
-	}{{"transfer", conf.Transfer, api.Transfer}, {"management", conf.Management.Port, api.Management}} {
+	}{{"transfer", conf.Transfer.Port, api.Transfer}, {"management", conf.Management.Port, api.Management}} {
 		server := &http.Server{
 			Handler:           handlers.Handler(p.port, p.Certificates()),
 			ReadHeaderTimeout: 30 * time.Second,
@@ -118,6 +123,9 @@ func serve(ctx context.Context, args []string) (err error) {
 			return err
 		}
 		defer l.Close() // in case the other cannot be opened
+		if p.port == api.Transfer {
+			handlers.Transfer, handlers.TransferHTTPS = l.Addr(), scheme == "https"
+		}
 		log.Info("listening", "for", p.what, "address", scheme+"://"+l.Addr().String())
 		servers = append(servers, server)
 		listeners = append(listeners, l)

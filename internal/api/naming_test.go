@@ -2,6 +2,8 @@ package api_test
 
 import (
 	"fmt"
+	"net"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -185,4 +187,36 @@ func TestSeeSettings(t *testing.T) {
 	f.must(err)
 	f.has("settings", f.want("settings", f.do(admin, "GET", "/v1/-/settings", nil), 200, ""), `{"staging_days":7,"record_days":400,"max_file_bytes":null,"client_cas":[]}`)
 	f.want("not for others", f.do(site, "GET", "/v1/-/settings", nil), 403, "administrator")
+}
+
+func TestAddress(t *testing.T) {
+	f := newFixture(t)
+	ask := func(what, want string) {
+		t.Helper()
+		f.want(what, f.do(site, "GET", "/v1/-/util/address", nil), 200, want+"\n")
+	}
+	at := func(s string) net.Addr {
+		a, err := net.ResolveTCPAddr("tcp", s)
+		f.must(err)
+		return a
+	}
+	host, _, _ := net.SplitHostPort(strings.TrimPrefix(f.server.URL, "http://"))
+	f.api.Transfer = at("0.0.0.0:8480")
+	ask("the name that was used, and the other port", "http://"+host+":8480")
+	f.api.Transfer = at("127.0.0.9:8480")
+	ask("only here", "http://127.0.0.9:8480")
+	f.api.Transfer, f.api.TransferHTTPS = at("[::1]:9"), true
+	ask("IPv6", "https://[::1]:9")
+	f.api.Address = "https://panama.example"
+	ask("what the settings say", "https://panama.example")
+	f.has("JSON", f.do(site, "GET", "/v1/-/util/address", nil, header("Accept", "application/json")), `{"transfer":"https://panama.example"}`)
+}
+
+func TestLibrary(t *testing.T) {
+	f := newFixture(t)
+	f.api.Library = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "library ", r.URL.Path) })
+	for _, path := range []string{"/help/index.md", "/files/panama.sh"} {
+		f.want("anybody", f.do("", "GET", path, nil), 200, "library "+path)
+	}
+	f.want("and nothing else", f.do("", "GET", "/v1/~", nil), 401, "")
 }

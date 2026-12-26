@@ -9,20 +9,26 @@ None of these copies the files that people sent, except for `fill`, which copies
 
 ## A whole server
 
-    panama dump --data /srv/panama --output panama-2026-12-25.dump
+```sh dump
+panama dump --data /srv/panama --output panama-2026-12-25.dump
+```
 
 This is safe while the server runs. The result is a compressed `tar` file of the database, as it was at one moment, and `panama.yaml`. **It holds the hashes of every secret, and records what everyone sends to whom,** so only you can read it, and it should stay that way. It does not hold the keys and certificates that `panama.yaml` mentions.
 
 To make a server of it:
 
-    panama restore --data /srv/panama2 panama-2026-12-25.dump
-    cp -a /srv/panama/files /srv/panama2/files     # if you still have them
-    $EDITOR /srv/panama2/panama.yaml               # addresses, and paths of certificates
-    panama serve --data /srv/panama2
+```sh restore
+panama restore --data /srv/panama2 panama-2026-12-25.dump
+cp -a /srv/panama/files /srv/panama2/files     # if you still have them
+$EDITOR /srv/panama2/panama.yaml               # addresses, and paths of certificates
+panama serve --data /srv/panama2
+```
 
 The first time that it starts, it finds out which files it has. The log says how many are missing. Messages whose files are missing stay owed, and subscribers get `503` for them until somebody sends the file again. That can be the publisher, by an ordinary upload, or an administrator:
 
-    curl -K admin.curlrc -T FILE http://127.0.0.1:8481/v1/GROUP/CHANNEL/messages/MESSAGE/content
+```sh elsewhere
+curl -K admin.curlrc -T FILE http://127.0.0.1:8481/v1/GROUP/CHANNEL/messages/MESSAGE/content
+```
 
 What to expect of an old dump:
 
@@ -40,10 +46,13 @@ You need an administrator's account on both servers. The examples call the serve
 
 **1. Say so in advance.** Subscribers see the notice whenever they collect.
 
-    # deprecated.yaml
-    groups: {isp-ops: {channels: {frobnicator-logs: {stage: deprecated, notice: "Moving to https://new:8480 on 1 March"}}}}
+```yaml deprecated.yaml
+groups: {isp-ops: {channels: {frobnicator-logs: {stage: deprecated, notice: "Moving to https://new:8480 on 1 March"}}}}
+```
 
-    panama apply --server http://old:8481 --as old.curlrc deprecated.yaml
+```sh deprecate
+panama apply --server http://old:8481 --as old.curlrc deprecated.yaml
+```
 
 **2. Close it** in the same way, with `stage: closed`. Publishers now get `410`, and must hold what they have. Subscribers can still collect what is there.
 
@@ -54,9 +63,11 @@ You need an administrator's account on both servers. The examples call the serve
 
 **4. Copy the records.**
 
-    panama export --server http://old:8481 --as old.curlrc isp-ops/frobnicator-logs --credentials --output logs.json
-    panama import --server http://new:8481 --as new.curlrc logs.json --dry-run
-    panama import --server http://new:8481 --as new.curlrc logs.json
+```sh move
+panama export --server http://old:8481 --as old.curlrc isp-ops/frobnicator-logs --credentials --output logs.json
+panama import --server http://new:8481 --as new.curlrc logs.json --dry-run
+panama import --server http://new:8481 --as new.curlrc logs.json
+```
 
 - **Read what `--dry-run` says about accounts that are there already.** They are assumed to be the same party, and will get the same access to this channel. If they are not, rename one of them first.
 - `--credentials` lets accounts that are new there keep their secrets and certificates. The dump then holds the hashes of those secrets, so treat it as private. Without this option, issue new secrets with `panama secret`. Accounts that are there already keep the credentials that they have there.
@@ -68,7 +79,9 @@ You need an administrator's account on both servers. The examples call the serve
 
 **5. Copy the files that are still owed.**
 
-    panama fill --server http://new:8481 --as new.curlrc isp-ops/frobnicator-logs --from http://old:8481 --from-as old.curlrc
+```sh fill
+panama fill --server http://new:8481 --as new.curlrc isp-ops/frobnicator-logs --from http://old:8481 --from-as old.curlrc
+```
 
 If this is interrupted, run it again: it copies only what is still missing. A file that was interrupted starts again from its beginning. The files keep their deadlines.
 

@@ -619,7 +619,7 @@ def transferring(server, browser, problems):
     expect(page.locator(".sure [role=alert]")).to_be_visible()  # it is not theirs any more
     other.get_by_role("button", name="Take the next file").click()
     expect(other.locator("tr", has_text="again.csv")).to_contain_text("Taken 2 times")
-    other.get_by_role("link", name="Files").click()
+    other.get_by_role("link", name="Files", exact=True).click()
     with other.expect_download() as download:
         other.get_by_role("link", name="Download").click()
     assert open(download.value.path(), "rb").read() == data
@@ -806,7 +806,7 @@ groups:
     page.get_by_role("link", name="Attention").click()
     expect(page.locator(".watch").first).to_contain_text("5 files in everything on club/results.")
     expect(page.locator(".watch").first).not_to_contain_text("look on")
-    page.get_by_role("link", name="Files").click()
+    page.get_by_role("link", name="Files", exact=True).click()
     expect(page.locator("tr", has_text="look on club/results")).to_contain_text("Curiosity")
     expect(page.get_by_role("heading", name="To look at")).to_have_count(1)
     page.goto(server.url + "#/club/results")
@@ -852,6 +852,161 @@ groups:
     heading(manager, "later")
     expect(manager.locator("dd", has_text=shared)).to_have_count(0)
     ok("subscribing with a backlog, without, and as a courtesy, and hearing of new files")
+
+
+FLOW = """
+groups:
+  guide:
+    accounts: {maker: {kind: system}, eli: {kind: system}, worker: {kind: system}}
+    channels:
+      data:
+        purpose: Trying the commands
+        team: Testers
+        publishers: {source: {purpose: Data, team: Testers, accounts: [guide/maker]}}
+        subscriptions:
+          every: {purpose: Data, team: Testers, accounts: [guide/eli]}
+          shared: {purpose: Data, team: Testers, accounts: [guide/worker], queue: true}
+          curious: {purpose: Data, team: Testers, accounts: [guide/eli], courtesy: true, backlog: true}
+"""
+# What needs no explanation, because the choices explain themselves or everybody knows it.
+OBVIOUS = {"Stage", "What it is", "Current password", "The temporary password", "New password again", "Password", "Find in the help"}
+
+
+def guiding(server, browser, page, problems):
+    # For somebody who is not signed in: every page, and every link in it.
+    reader = new_page(browser, problems)
+    asked = set()
+    reader.on("request", lambda r: asked.add(r.url.removeprefix(server.url).split("#")[0]))
+    reader.goto(server.url)
+    heading(reader, "Sign in to Panama")
+    reader.get_by_role("link", name="Signing in with a browser").click()
+    heading(reader, "Accounts and signing in")
+    expect(reader.locator("#signing-in-with-a-browser")).to_be_in_viewport()
+    reader.get_by_role("banner").get_by_role("link", name="Help").click()
+    heading(reader, "Help")
+    article = reader.locator("article")
+    todo, seen, files = ["#/-/help"], set(), set()
+    while todo:
+        to = todo.pop()
+        seen.add(to)
+        reader.goto("about:blank")  # or this could look at the page before
+        reader.goto(server.url + to)
+        part = to.split("/")[4] if to.count("/") == 4 and "/reference/" not in to else None
+        try:
+            expect(article.locator("h1")).to_be_visible()
+            expect(reader).to_have_title(article.locator("h1").inner_text() + " - Panama")
+            if part:
+                expect(article.locator(f'[id="{part}"]')).to_be_in_viewport()
+        except AssertionError as e:
+            raise AssertionError(f"{to}: {e}") from None
+        text = article.evaluate("e => { const c = e.cloneNode(true); c.querySelectorAll('code').forEach(x => x.remove()); return c.textContent; }")
+        for mark in "**", "](", "```", "|--", "undefined", "[object", "`":
+            assert mark not in text, f"{to} has {mark!r} in it: ...{text[max(0, text.find(mark) - 60):][:120]}..."
+        for link in reader.locator(".help a").evaluate_all("all => all.map(a => a.getAttribute('href'))"):
+            if link.startswith("#"):
+                assert link.startswith("#/-/help"), link
+                if link not in seen and link not in todo:
+                    todo.append(link)
+            elif link.startswith("/files/"):
+                files.add(link)
+            else:
+                assert link.startswith("https://docs.victoriametrics.com/"), link
+    assert len(seen) > 140 and len(files) > 5, (len(seen), files)
+    for file in files:
+        assert reader.request.get(server.url.rstrip("/") + file).status == 200, file
+    assert all(re.match(r"(\w+\.\w+$|help/|files/|v1/~$|$)", a) for a in asked), asked
+    for wrong in "nothing", "reference/nothing", "reference/fetchPublic":  # the last is only planned
+        reader.goto(server.url + f"#/-/help/{wrong}")
+        heading(reader, "That is not here")
+
+    reader.goto(server.url + "#/-/help")
+    find = reader.get_by_label("Find in the help")
+    find.fill("without proof")
+    reader.locator(".found a").first.click()
+    expect(article).to_contain_text("believed without proof")
+    reader.goto(server.url + "#/-/help")
+    reader.get_by_label("Find in the help").fill("zebra crossing")
+    expect(reader.get_by_text("Nothing has all of these words in it.")).to_be_visible()
+    reader.goto(server.url + "#/-/help/reference/createChannel")
+    expect(article).to_contain_text("POST /v1/{group}/-/channels")
+    expect(article).to_contain_text("max_days integer or null")
+    reader.get_by_role("link", name="Sign in").click()
+    heading(reader, "Sign in to Panama")
+    reader.context.close()
+    ok(f"{len(seen)} addresses in the help, without signing in")
+
+    # Every other page: help about it, and an explanation of every field and word.
+    (server.folder / "flow.yaml").write_text(FLOW)
+    server.manage("apply", "flow.yaml")
+    for who in "maker", "eli", "worker":
+        server.manage("secret", f"guide/{who}", "--output", f"guide-{who}.curlrc")
+    fields = words = 0
+    for path in ("", "-/channels", "-/audit", "-/settings", "~", "~/files", "isp/-", "isp/logs", "isp/logs/subscriptions/billing", "isp/logs/subscriptions/capacity", "isp/logs/publishers/sites",
+                 "lab/-/accounts/scope", "isp/-/accounts/bob", "isp/-/audit", "guide/data", "guide/data/subscriptions/curious", "lab/images/subscriptions/analysis"):
+        page.goto("about:blank")
+        page.goto(server.url + "#/" + path)
+        about = page.locator("main > .about a").last
+        expect(about).to_be_visible()
+        assert about.get_attribute("href") in seen, f"{path}: {about.get_attribute('href')} is not in the help"
+        page.evaluate("document.querySelectorAll('details').forEach(d => d.open = true)")
+        for box in page.locator(".opens").all():
+            expect(box.locator("dl, .commands").first).to_be_visible()
+            words += box.locator("dt").count()
+        assert page.locator("main .wrong:visible").count() == 0, path
+        for label, hint in page.locator("main").locator("input:not([type=file]):not([hidden]), select, textarea").evaluate_all(
+                "all => all.map(i => [i.labels[0].textContent, document.getElementById((i.getAttribute('aria-describedby') ?? '').split(' ')[0])?.textContent])"):
+            fields += 1
+            assert hint or label in OBVIOUS or label.startswith("Accounts of "), f"{path}: nothing explains {label!r}"
+    assert fields > 60 and words > 20, (fields, words)
+    ok(f"help on every page, for {fields} fields and {words} words")
+
+    # The commands on the pages do what they say.
+    def commands(path):
+        page.goto("about:blank")
+        page.goto(server.url + "#/guide/data/" + path)
+        box = expand(page, "Commands for a script")
+        expect(box.locator(".commands").first).to_be_visible()
+        return box, box.locator(".commands code").all_inner_texts()
+
+    def run(*parts):
+        env = dict(os.environ, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+        r = subprocess.run(["sh", "-e", "-c", "\n".join(parts).replace(" 60 ", " 1 ")], cwd=server.folder, env=env, capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, (parts, r)
+        assert "example" not in "".join(parts) and "lab" not in "".join(parts), parts
+
+    def got():
+        found = sorted(server.folder.glob("*.report.csv"))
+        texts = [f.read_text() for f in found]
+        for f in found:
+            f.unlink()
+        return texts
+
+    box, (setup, send, with_curl) = commands("publishers/source")
+    expect(box).to_contain_text("They need its secret, in a file called guide-maker.curlrc.")
+    expect(box).to_contain_text("only the server's own machine can transfer files")
+    box.get_by_role("button", name="Copy").nth(1).click()
+    expect(page.locator("#said")).to_contain_text(re.compile("^Copied|press Ctrl"))
+    for how, text in (send, "one"), (with_curl, "two"):
+        (server.folder / "report.csv").write_text(text)
+        run(setup, how)
+    _, (setup, collect, with_curl) = commands("subscriptions/every")
+    run(setup, collect)
+    assert got() == ["one", "two"]
+    (server.folder / "report.csv").write_text("three")
+    run(commands("publishers/source")[1][0], send)
+    run(setup, with_curl)
+    assert got() == ["three"]
+    _, parts = commands("subscriptions/curious")
+    run(*parts)
+    assert got() == ["one", "two", "three"]
+    run(*parts)
+    assert got() == []
+    _, parts = commands("subscriptions/shared")
+    run(*parts)
+    assert (server.folder / "job.dat").read_text() == "three"
+    left = [(s["name"], s["pending_messages"]) for s in server.api("v1/guide/data/impact")["subscriptions"] if s["pending_messages"]]
+    assert left == [], left
+    ok("commands from the pages, run as they are")
 
 
 def test(server, browser):
@@ -983,6 +1138,7 @@ def test(server, browser):
 
     transferring(server, browser, problems)
     joining(server, browser, page, problems)
+    guiding(server, browser, page, problems)
 
     # Changing a password, and what becomes of other sessions.
     elsewhere = new_page(browser, problems)
@@ -1026,7 +1182,7 @@ def test(server, browser):
     page.keyboard.press("Enter")
     expect(page.locator("main")).to_be_focused()
     assert page.url.endswith("#/isp/logs"), page.url
-    for path in "#/", "#/-/channels", "#/isp/logs", "#/isp/logs/subscriptions/capacity", "#/~", "#/lab/-", "#/lab/-/accounts/scope", "#/-/audit", "#/-/settings":
+    for path in "#/", "#/-/channels", "#/isp/logs", "#/isp/logs/subscriptions/capacity", "#/~", "#/lab/-", "#/lab/-/accounts/scope", "#/-/audit", "#/-/settings", "#/-/help", "#/-/help/accounts", "#/-/help/api", "#/-/help/reference", "#/-/help/reference/createChannel":
         page.set_viewport_size({"width": 360, "height": 740})
         page.goto(server.url + path)
         page.wait_for_function("document.querySelector('h1')")

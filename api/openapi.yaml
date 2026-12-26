@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.25
+  version: 1.0.0-draft.26
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -51,7 +51,7 @@ tags:
 - name: Observation
 - name: Server
 - name: Moving
-  description: Moving channels between servers. See docs/MOVING.md.
+  description: Moving channels between servers. See docs/guide/moving.md.
 paths:
   /v1/~/staging:
     get:
@@ -851,6 +851,100 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /v1/-/util/address:
+    get:
+      operationId: getAddress
+      summary: See where clients transfer files
+      tags:
+      - Utilities
+      x-panama-stage: 4
+      x-panama-role: any account
+      description: What to put in `PANAMA_URL`. It is `address` in the server's settings or, without that, the name that the
+        request used and the port for transfers. If only the server itself can reach that port, it is the server's own name
+        for itself.
+      responses:
+        '200':
+          description: The address, without a slash at its end
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: http://panama.example:8480
+            application/json:
+              schema:
+                type: object
+                required:
+                - transfer
+                properties:
+                  transfer:
+                    type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /help/{page}:
+    get:
+      operationId: getHelp
+      summary: Read the help
+      tags:
+      - Utilities
+      x-panama-stage: 4
+      x-panama-role: none
+      security: []
+      description: The pages that the browser shows as help, as they are in the repository.
+      parameters:
+      - name: page
+        in: path
+        required: true
+        description: Such as `index.md`, which says what there is
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The text
+          content:
+            text/markdown:
+              schema:
+                type: string
+        '404':
+          description: There is no such file
+          content:
+            text/plain:
+              schema:
+                type: string
+  /files/{file}:
+    get:
+      operationId: getFile
+      summary: Get the shell client, or another file that comes with Panama
+      tags:
+      - Utilities
+      x-panama-stage: 4
+      x-panama-role: none
+      security: []
+      description: Everything that a client may need. These are the same on every server of the same version.
+      parameters:
+      - name: file
+        in: path
+        required: true
+        description: One of `panama.sh`, `openapi.yaml`, `openapi.json`, `private-ca.sh`, or one of the examples
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The text
+          content:
+            text/plain:
+              schema:
+                type: string
+            application/json:
+              schema:
+                type: string
+        '404':
+          description: There is no such file
+          content:
+            text/plain:
+              schema:
+                type: string
   /v1/-/util/policy:
     get:
       operationId: getPolicy
@@ -4854,6 +4948,9 @@ components:
         transfer:
           type: object
           properties:
+            address:
+              type: string
+              description: What others are told to use, or empty for what the server finds out
             listen:
               type: string
             certificate:

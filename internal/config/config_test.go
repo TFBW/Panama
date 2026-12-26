@@ -43,6 +43,20 @@ func TestSettings(t *testing.T) {
 	}
 }
 
+func TestAddress(t *testing.T) {
+	for given, want := range map[string]string{"": "", "https://panama.example": "https://panama.example", "http://10.1.2.3:8480/": "http://10.1.2.3:8480"} {
+		c, err := Read(strings.NewReader("transfer: {address: '" + given + "'}\n"))
+		if err != nil || c.Transfer.Address != want || c.Transfer.Listen != Default().Transfer.Listen {
+			t.Errorf("%q: %+v, %v", given, c.Transfer, err)
+		}
+	}
+	for _, given := range []string{"panama.example", "panama.example:8480", "ftp://panama.example", "https://", "https://panama.example/files", "https://me:it@panama.example", "https://panama.example?a", "https://panama.example#a"} {
+		if _, err := Read(strings.NewReader("transfer: {address: '" + given + "'}\n")); err == nil || !strings.Contains(err.Error(), "is not an address such as") {
+			t.Errorf("%q: %v", given, err)
+		}
+	}
+}
+
 func TestMap(t *testing.T) {
 	c, err := Read(strings.NewReader("staging_days: 2\nmanagement: {listen: 'x:1', certificate: a, key: b, client_certificates: optional}\nclient_cas: [{name: n, certificate: c}]\n"))
 	if err != nil {

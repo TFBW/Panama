@@ -2,8 +2,10 @@ package api
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -103,6 +105,28 @@ func (s *Server) version(w http.ResponseWriter, r *http.Request, _ caller) error
 	s.reply(w, r, http.StatusOK, s.Version+"\n", struct {
 		Version string `json:"version"`
 	}{s.Version})
+	return nil
+}
+
+// address says where to transfer files, for commands that somebody is to run
+// elsewhere. Whoever asks can reach this server by the name in the request, so
+// that is the best guess unless the settings say.
+func (s *Server) address(w http.ResponseWriter, r *http.Request, _ caller) error {
+	a := s.Address
+	if at, ok := s.Transfer.(*net.TCPAddr); a == "" && ok {
+		host := at.IP.String()
+		if !at.IP.IsLoopback() { // or no other name would work
+			host = (&url.URL{Host: r.Host}).Hostname()
+		}
+		scheme := "http"
+		if s.TransferHTTPS {
+			scheme = "https"
+		}
+		a = scheme + "://" + net.JoinHostPort(host, strconv.Itoa(at.Port))
+	}
+	s.reply(w, r, http.StatusOK, a+"\n", struct {
+		Transfer string `json:"transfer"`
+	}{a})
 	return nil
 }
 

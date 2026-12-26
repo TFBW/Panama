@@ -14,6 +14,7 @@ import (
 
 	"github.com/TFBW/Panama/internal/content"
 	"github.com/TFBW/Panama/internal/content/contenttest"
+	"github.com/TFBW/Panama/internal/library"
 	"github.com/TFBW/Panama/internal/metrics"
 )
 
@@ -339,6 +340,9 @@ func TestMetrics(t *testing.T) {
 // Everything described is there, unless it says that it is only planned.
 func TestEverythingDescribedIsThere(t *testing.T) {
 	f := withAdmin(t)
+	var err error
+	f.api.Library, err = library.Handler()
+	f.must(err)
 	n := 0
 	for path, ops := range openAPI().Paths {
 		for method, node := range ops {
@@ -350,7 +354,8 @@ func TestEverythingDescribedIsThere(t *testing.T) {
 				continue
 			}
 			n++
-			real := regexp.MustCompile(`\{[a-z]+\}`).ReplaceAllString(path, "x")
+			real := strings.NewReplacer("{page}", "index.md", "{file}", "panama.sh").Replace(path)
+			real = regexp.MustCompile(`\{[a-z]+\}`).ReplaceAllString(real, "x")
 			r, err := http.NewRequest(strings.ToUpper(method), f.server.URL+real, nil)
 			f.must(err)
 			r.SetBasicAuth(admin, f.secrets[admin])

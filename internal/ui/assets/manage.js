@@ -4,6 +4,7 @@ import { h, get, all, call, Problem, form, field, choice, time, ago, span, count
 import { can, who, go } from "./app.js";
 import { change, create, accountsOf, groupFields, accountFields, channelFields } from "./records.js";
 import { channelTable } from "./pages.js";
+import { meanings, about as helpAbout } from "./help.js";
 
 const seg = encodeURIComponent;
 const accountLink = (name) => h("a", { href: `#/${name.replace("/", "/-/accounts/")}` }, name);
@@ -34,6 +35,7 @@ export async function group(g) {
           h("td", { class: "name" }, h("a", { href: `#/${g}/-/accounts/${a.name}` }, a.name), a.title && h("div", { class: "soft" }, a.title)),
           h("td", {}, a.kind === "person" ? "Person" : "System", a.administrator && ", administrator", a.believed_from.length > 0 && h("div", { class: "soft" }, "Needs no proof from some places"), a.disabled && h("div", { class: "late-text" }, "Disabled")),
           h("td", {}, [a.team, a.contact].filter(Boolean).join(", ")), h("td", {}, time(a.last_seen))))),
+        accounts.length > 0 && meanings("Last seen"),
         admin && create("Add an account", `${path}/accounts`, accountFields(true), "Create account", (a) => `#/${g}/-/accounts/${a.name}`),
 
         h("h2", {}, "Who manages its channels"),
@@ -176,7 +178,8 @@ export async function credentials(path, account, certificates, stated) {
     const config = `user = "${account}:${body.secret}"\n`;
     place.replaceChildren(once("The secret", body.secret,
       h("button", { type: "button", class: "quiet", onclick: () => save(`${account.replace("/", "-")}.curlrc`, config) }, "Save as a file for curl"),
-      h("p", {}, "The file is for ", h("code", {}, "curl -K"), " and ", h("code", {}, "panama.sh"), ". Keep it where only that program can read it.")));
+      h("p", {}, "The file is for ", h("code", {}, "curl -K"), " and ", h("code", {}, "panama.sh"), ". Keep it where only that program can read it."),
+      helpAbout(["accounts", "Secrets", "secrets"])));
     maker.remove(); // or a second one might take its place, unseen
     place.firstChild.focus();
     place.scrollIntoView({ block: "center" });
@@ -218,9 +221,9 @@ function certificateForm(path, cas) {
   }, "Register certificate", [
     field("title", "Title", { hint: "What will use it, and where." }),
     known && h("p", {}, "Either say which certificates from a CA belong to this account, which goes on working when they are renewed, or give the certificate itself."),
-    known && choice("ca", "Issued by", [["", "None of these: the certificate itself is below"], ...cas.map((c) => [c.name, c.name])]),
+    known && choice("ca", "Issued by", [["", "None of these: the certificate itself is below"], ...cas.map((c) => [c.name, c.name])], { hint: "These are the CAs that the server's settings list for clients." }),
     known && field("subject", "With this subject", { hint: "Exactly as it is in the certificate, such as CN=site1,O=isp-ops.", spellcheck: "false", autocapitalize: "none" }),
-    known && field("dns_name", "Or with this DNS name", { spellcheck: "false", autocapitalize: "none" }),
+    known && field("dns_name", "Or with this DNS name", { hint: "One of those in the certificate, such as site1.example.", spellcheck: "false", autocapitalize: "none" }),
     field("certificate", "The certificate itself", { rows: 5, class: "code", hint: "The text that begins with BEGIN CERTIFICATE. Never the private key.", spellcheck: "false" }),
   ]);
 }

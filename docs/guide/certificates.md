@@ -7,8 +7,6 @@ There are two separate things here:
 - **The server's certificate** makes HTTPS possible. Clients check it to be sure that they have the right server.
 - **Clients' certificates** are optional, and need HTTPS. They are an alternative to secrets, for proving who a client is.
 
-Section 7.2 of the [specification](SPEC.md) has the exact rules.
-
 ## HTTPS
 
 In `panama.yaml`, give a port a certificate and its key:
@@ -28,17 +26,17 @@ transfer:
 
 If clients do not already trust the CA that issued the certificate, they need the CA's own certificate. For `curl`, that is one more line in the configuration file:
 
-```
+```text
 cacert = "/path/ca.crt"
 ```
 
 ## A private CA
 
-If you have no CA, `examples/private-ca.sh` makes one with `openssl`:
+If you have no CA, [private-ca.sh](../../examples/private-ca.sh) makes one with `openssl`:
 
-```sh
-examples/private-ca.sh init ca "Example Panama CA"
-examples/private-ca.sh server ca panama.example 10.1.2.3
+```sh ca
+sh private-ca.sh init ca "Example Panama CA"
+sh private-ca.sh server ca panama.example 10.1.2.3
 ```
 
 List every name and address that clients will use to reach the server. The results are `ca/server.crt` and `ca/server.key`, and clients will need `ca/ca.crt`.
@@ -62,8 +60,8 @@ client_cas:
 
 Then make a certificate for the client:
 
-```sh
-examples/private-ca.sh client ca isp-ops/site1
+```sh certificate
+sh private-ca.sh client ca isp-ops/site1
 ```
 
 A certificate says only who its owner is. Panama has to be told which account that means. Do that in a file for `panama apply`:
@@ -82,7 +80,7 @@ That is all that 200 sites need: 200 such entries, and no secrets to hand out. O
 
 The client's `curl` configuration file then says:
 
-```
+```text
 cert = "/path/isp-ops.site1.crt"
 key = "/path/isp-ops.site1.key"
 cacert = "/path/ca.crt"
@@ -101,7 +99,7 @@ A renewed certificate with the same subject needs no change on the server. Inste
 
 Register the certificate itself, which may be self-signed:
 
-```yaml
+```text
 certificates:
   - title: Report loader
     certificate: |
@@ -116,7 +114,7 @@ When it is renewed, register the new one too, unless it has the same key.
 ### Taking access away
 
 - **Quickest:** delete the registration, or disable the account. That works from the next request.
-- **For one certificate among several with the same subject:** revoke it with the CA. `examples/private-ca.sh revoke ca FILE.crt` also updates `ca/ca.crl`. Copy that to the server, which notices within seconds.
+- **For one certificate among several with the same subject:** revoke it with the CA. `sh private-ca.sh revoke ca FILE.crt` also updates `ca/ca.crl`. Copy that to the server, which notices within seconds.
 
 If a CA has issued certificates by way of intermediate CAs, its own revocation list does not cover what those issued. List the intermediate CA in `client_cas` instead, with its own list.
 
