@@ -2553,7 +2553,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: createAccount
-      summary: Create a account
+      summary: Create an account
       tags:
       - Groups and accounts
       x-panama-stage: 1

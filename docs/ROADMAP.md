@@ -53,8 +53,9 @@ served files to strangers. That is dropped. There are two kinds of public access
 
 | | What | State |
 |---|---|---|
-| **For anybody** | Panama fills a **public directory,** and something made for the purpose, such as nginx, serves it. The directory may be on another machine. Files that expire or are withdrawn are removed from it | Direction set, not designed |
-| **For anybody with an account** | A channel that any account may read, or any account of one group. There is no subscription, and nothing to confirm | Direction set, not designed |
+| **For anybody** | Panama fills a **public directory** with hard links, and something made for the purpose, such as nginx, serves it. Files that expire or are withdrawn are removed from it. A copy on another machine is a job for the agent, below | Direction set, not designed |
+| **For anybody with an account** | A channel that any account may read, or any account of certain groups. There is no subscription, and nothing to confirm | Direction set, not designed |
+| **Accounts made by another program** | Panama has no public sign-up. An organisation can have its own, which creates accounts through the API. That works today, but only with an administrator's secret, so it needs **a role that can do only this,** in one group | Direction set, not designed |
 | **Private groups** | To outsiders, they and all in them do not exist | Designed (9.2). Needed as soon as outsiders have accounts |
 | **The viewer role** | See everything in one group, or on the server, and add notes. Pointless until groups can be private | Designed (9.2) |
 
@@ -70,7 +71,8 @@ abuse by strangers. All of these become the web server's business.
 - **A script**
 - **Email,** which is probably best left to one of those two
 
-Filling a public directory is the same kind of thing, so this may have to come before stage 5.
+**An agent does this,** which is a separate program on a machine of whoever wants it. It uses the API as any
+client does, and is told what to do in a file there, not in the browser.
 
 ### Smaller gaps
 
@@ -97,6 +99,7 @@ Nothing here has been decided. The design leaves room for each. **Each needs som
 | Python and Node clients | Somebody writes the same wrapper twice |
 | The IETF's resumable uploads | It is finished, and `curl` can do it |
 | SFTP | Clients that cannot use HTTP at all |
+| **A subscription as a directory** of hard links, where deleting a file means that it is no longer needed, and moving it means taking it from a queue | Programs on the same machine, or on one that mounts its disk, that should not have to know about Panama |
 
 **Decided against:** WebDAV, encrypting files for people, giving a queue's work back by itself when a
 worker is silent, and doing anything that contacts the Internet without being asked.
