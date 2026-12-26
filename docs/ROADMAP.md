@@ -7,12 +7,12 @@ The [specification](SPEC.md) says how each thing works; this says whether it is 
 |---|---|
 | **Built** | Stages 1 to 4 |
 | **Next** | Acceptance testing, by the [plan](ACCEPTANCE.md) |
-| **Then** | Whatever that shows to be wrong, and after it, stage 5: public access |
+| **Then** | Whatever that shows to be wrong, and after it, stage 5: the public directory |
 | **Used for real** | Never, by anybody |
 
 | Scenario | |
 |---|---|
-| **A. Public-facing** | Not yet. Needs stage 5 |
+| **A. Public-facing** | Through a gateway. Files for anybody at all need stage 5 |
 | **B. Internal, between teams** | Built |
 | **C. Isolated, system to system** | Built |
 | **D. Collection from remote sites** | Built |
@@ -49,12 +49,13 @@ that anybody has relied on it.
 **The design of both stages is from 2026-12-27, and has not been reviewed.** Addresses and fields are in the
 [API description](../api/openapi.yaml), marked `x-panama-planned`.
 
-### Stage 5: public access
+### Stage 5: the public directory
 
-| | What | Specification |
-|---|---|---|
-| **5.1** | **Gateways.** People without an account of their own share one, through a gateway that knows them, such as an organisation's web site. It is recognised by its address, and can only read. Also **the newest file of a name,** at an address that stays the same | 6.3, 7.1 |
-| **5.2** | **A public directory** of hard links, which something such as nginx gives to anybody. Files past their deadline are emptied if something else still links to them | 9.7 |
+**A directory of hard links to public files,** which something such as nginx gives to anybody. Files past their
+deadline are emptied if something else still links to them. See 9.7 of the specification.
+
+**People with an account somewhere else,** such as on an organisation's web site, need nothing new. They come through
+a gateway, which shares one account among them (6.3).
 
 Two earlier designs were dropped: one in which Panama itself served files to strangers, and one in which outsiders had
 accounts.
@@ -89,6 +90,7 @@ Nothing here has been decided. The design leaves room for each. **Each needs som
 | Idea | What would make it worth doing |
 |---|---|
 | **Private groups,** which do not exist for others, and **the viewer role,** which sees everything in one | Tenants who should not see each other share a server. Outlined in 9.2 |
+| The newest file of a name, at an address that stays the same | Somebody wants to link to it, and cannot look in the list first. The public directory will have this |
 | Channels that keep only so many of their newest files | Somebody publishes versions of one thing, and only the last few matter |
 | Streaming uploads, such as `pg_dump \| curl` | Files that nobody has room to store before sending |
 | Requests signed with a secret | Clients that cannot use HTTPS, on a network that cannot be trusted. Designed in [SIGNING.md](SIGNING.md) |

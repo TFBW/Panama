@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 36, 2026-12-27. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 37, 2026-12-27. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -369,7 +369,7 @@ This belongs to the publisher, not the channel. With 200 sites feeding one chann
 
 ### 5.3 Readers that Panama does not know
 
-*Stage 5.* Behind a gateway (6.3) or a public directory (9.7) there can be any number of people. **Panama does not know them, and keeps nothing about them. [Agreed]** It knows who provides the files to them, which is whom to ask before a channel is turned off.
+Behind a gateway (6.3) or a public directory (9.7, stage 5) there can be any number of people. **Panama does not know them, and keeps nothing about them. [Agreed]** It knows who provides the files to them, which is whom to ask before a channel is turned off.
 
 - **A gateway** has a subscription like anybody else, with a team, a contact and a purpose, such as "customers fetch these through the portal". That says when a file was last fetched. How many people that was, and who, is in the gateway's own logs.
 - **For a public directory,** there is only what 9.7 can tell.
@@ -489,7 +489,7 @@ Unfinished work counts as pending, so forgotten work makes a subscription late i
 
 ### 6.3 Reading through a gateway
 
-*Stage 5.* An organisation may want to give files to people who have no account: its customers, or everybody who signed up on its web site. Then **one account is shared by all of them, and managed by a gateway in front of Panama. [Agreed]** The gateway knows the people. Panama knows the gateway.
+An organisation may want to give files to people who have no account: its customers, or everybody who signed up on its web site. Then **one account is shared by all of them, and managed by a gateway in front of Panama. [Agreed]** The gateway knows the people. Panama knows the gateway, and nothing in it is special to one.
 
 ```
 person  ->  gateway, which decides who may in  ->  Panama, as portal/customers
@@ -502,26 +502,12 @@ This is for reading, where nothing has to be remembered about each person. Whoev
 - The gateway uses the transfer port. **Nobody from outside has to reach Panama itself.**
 - Who somebody is, blocking one person, limiting how much they fetch, and a record of who had what: all of that is the gateway's work, because only it can do it.
 
-**The gateway is recognised by its address,** with an entry of its own in the account's `believed_from` (7.1): `gateway 10.0.0.1`. **[Agreed in principle]** For it, two of the rules for stated identity do not apply:
+**The gateway makes a request of its own to Panama, from nothing. [Agreed]** It does not pass on the one that it got. So whatever goes through is there because somebody chose it, and not because nobody thought of removing it.
 
-| The rule | For a gateway |
-|---|---|
-| A request that comes from a browser is refused | It is accepted. The gateway has decided about it already |
-| What a proxy passes on is believed only for the addresses listed, which cannot be all of them | It does not matter who is behind it, and `X-Forwarded-For` is not looked at |
+- It is an ordinary client, and can be recognised by its address (7.1), with the ordinary entry in `believed_from`. That is better than a secret, because a stated identity cannot make more secrets.
+- **A gateway that passes on requests from browsers is refused,** by the rule that a browser cannot state who it is. That is a good reason to keep the rule: it catches the mistake.
 
-**In exchange, a gateway can only read. [Tentative]** It can list, fetch, and fetch the newest of a name, from courtesy subscriptions of that account. Everything else gets `403`, whatever roles the account has. So if a gateway passes on more than it should, nobody can publish with it, confirm or claim anything, or make a secret. If an address is listed both ways, the gateway's rules win.
-
-**This is safer than giving the gateway a secret,** which also works, and needs nothing new. With a secret, a gateway that passes everything on lets a stranger make another secret for the shared account. Tested: with a secret that worked, and with stated identity it was refused.
-
-**What a gateway must do:**
-
-- **Set `Panama-Account` itself,** replacing whatever a visitor sent. If several accounts list the same gateway, a visitor could otherwise choose among them.
-- Drop any `Authorization` that a visitor sent.
-- Pass on only the addresses that it means to offer.
-
-**The newest file of a name:** `GET {subscription}/latest/{filename}` gives the last one published under that name whose file is still there. Its address stays the same, so that a web page can link to it. It works for courtesy subscriptions only, since fetching the newest would skip what others are owed. The message ID is in `Panama-Message`. To resume a download, use that ID, because `latest` may be another file by then.
-
-A tested example for nginx, which asks an organisation's own sign-in page about each request, comes with this stage.
+The guide is to have a tested example, in which nginx makes the requests, and an organisation's own site says who may in.
 
 Everywhere in Panama, file content is sent as a download and never displayed as a page. Otherwise a published HTML file could run scripts in a visitor's browser as if it were part of Panama.
 
@@ -610,7 +596,6 @@ Automation and people need different handling. **[Agreed]** Automation works sta
 | `10.1.0.0/16`, `2001:db8:5::/64` | A network |
 | `10.1.2.17-10.1.2.56` | A range |
 | `10.1.2.3 via 10.0.0.1` | What a proxy passes on for that address. Either part can be any of the above |
-| `gateway 10.0.0.1` *(stage 5)* | Whatever that gateway sends, whoever is behind it, but only for reading (6.3) |
 
 - **An empty list means that proof is needed.** It is empty unless an administrator fills it in, and the history shows who did. Nothing is assumed, not even 127.0.0.1.
 - **It shows that the caller has an address, not who it is.** Anybody on that machine can pass for the account, as can anybody who shares its address through NAT, or can take over the address on its network.
@@ -627,7 +612,7 @@ What it cannot do, wherever it comes from: **[Tentative]**
 
 - **Pass for an administrator or a person.** An administrator could make secrets for anybody, and a person's name in the notes should mean that person.
 - **Make or revoke secrets.** A moment at the right address would then be enough to get in from anywhere, for good.
-- **Come from a browser,** except through a gateway. A web page from anywhere can point its own name at Panama, and so act from the address of the machine that shows it. The server recognises browsers by `Accept-Language`, `Origin` or `Sec-Fetch-Site`. Tested in Chrome and WebKit: a script can empty the first of these, but cannot remove it, and `curl` never sends it.
+- **Come from a browser.** A web page from anywhere can point its own name at Panama, and so act from the address of the machine that shows it. The server recognises browsers by `Accept-Language`, `Origin` or `Sec-Fetch-Site`. Tested in Chrome and WebKit: a script can empty the first of these, but cannot remove it, and `curl` never sends it.
 - **Disagree with proof.** If a request has both, they must be for the same account.
 
 A refusal says where the request came from, and not whether there is such an account or why it was refused, because anybody can try names. The server's log has the reason. An account keeps its list when its channel moves to another server only if its credentials move too.
@@ -1005,9 +990,7 @@ Each stage is usable, tested, and small enough to review. Scenario B leads, bein
    2. Changing records: groups, accounts, channels, publishers, subscriptions, roles and credentials; and the audit log. *Done.*
    3. Files: uploading, publishing, downloading, withdrawing, and work from queues. *Done.*
 4. **Stated identity,** believed from the addresses that an account's record lists. *Scenario C. Done.*
-5. **Public access,** in two parts. *After these, scenario A is served.*
-   1. Gateways, and the newest file of a name (6.3).
-   2. The public directory, and checking link counts (9.7).
+5. **The public directory,** and checking link counts (9.7). *After this, scenario A is served.*
 6. **The agent,** in three parts (9.8):
    1. `run` and `call`.
    2. `forward`, and `origin`.
@@ -1032,11 +1015,10 @@ Adopted for now. **[Agreed]** The last column is what would show that a decision
 | 11 | Being believed without proof is never for administrators | Whoever runs an isolated network has to keep a secret for one machine only to manage Panama, and it gets in the way |
 | 12 | Panama can be told of one proxy on the way, and no more | Somebody has two, and cannot make the first pass on what it was told |
 | 13 | The help and the description of the API can be read without signing in | Somebody minds that strangers can tell which program this is, and roughly which version |
-| 14 | A gateway can only read, and only through courtesy subscriptions | Portals need to take files from their visitors as well |
-| 15 | Panama is told nothing about the people behind a gateway | After a leak, the gateway's logs and Panama's cannot be matched |
-| 16 | Only administrators make a channel public | They approve everything without looking |
-| 17 | Files past a deadline are emptied if something else links to them | Somebody loses a copy that they had a right to |
-| 18 | Actions are set up on the agent's machine, never in the browser | People run an agent only to call one address, and want a form for it |
+| 14 | Panama is told nothing about the people behind a gateway | After a leak, the gateway's logs and Panama's cannot be matched |
+| 15 | Only administrators make a channel public | They approve everything without looking |
+| 16 | Files past a deadline are emptied if something else links to them | Somebody loses a copy that they had a right to |
+| 17 | Actions are set up on the agent's machine, never in the browser | People run an agent only to call one address, and want a form for it |
 
 ### 12.1 Expensive to change later
 
@@ -1088,5 +1070,6 @@ The first tests were on 2026-12-23 and 24 against throwaway Go servers, using cu
 | Remove one of two links; empty a file that has two | Removing one freed nothing. Emptying it freed the space, cut off a download that was under way, and nginx then sent an empty file with `200` |
 | `PUT` and `DELETE` to nginx 1.24 | Both work. A `PUT` that was cut off left nothing visible |
 | Four processes race for 2,000 linked files, by link and unlink, and by rename | Each had exactly one winner, both ways. By default, Linux refuses to let one user link to another's file that it cannot write to; renaming is allowed |
-| nginx as a gateway to one shared account, with requests as a browser sends them | With a secret, it works. With a stated identity, it is refused until nginx removes the headers that show a browser, and `X-Forwarded-For` |
+| nginx as a gateway to one shared account, passing on requests from a browser | With a secret, it works. With a stated identity, it is refused |
 | A stranger behind a gateway that passes everything on | With a secret, could make another secret for the account. With a stated identity, could not |
+| nginx, and a small program, as gateways that make their own requests | Both work, with a stated identity. Nothing that a hostile browser added got through. A 300 MB download could be resumed through either |

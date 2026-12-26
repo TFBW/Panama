@@ -915,7 +915,7 @@ def guiding(server, browser, page, problems):
     for file in files:
         assert reader.request.get(server.url.rstrip("/") + file).status == 200, file
     assert all(re.match(r"(\w+\.\w+$|help/|files/|v1/~$|$)", a) for a in asked), asked
-    for wrong in "nothing", "reference/nothing", "reference/fetchLatest":  # the last is only planned
+    for wrong in "nothing", "reference/nothing":
         reader.goto(server.url + f"#/-/help/{wrong}")
         heading(reader, "That is not here")
 

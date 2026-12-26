@@ -1,8 +1,8 @@
-# Panama API description, draft 28. See docs/SPEC.md for behaviour.
+# Panama API description, draft 29. See docs/SPEC.md for behaviour.
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.28
+  version: 1.0.0-draft.29
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -377,62 +377,6 @@ paths:
       responses:
         '200':
           description: The whole file
-          content:
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-        '206':
-          description: The requested range
-          content:
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '410':
-          $ref: '#/components/responses/Gone'
-        '416':
-          $ref: '#/components/responses/BadRange'
-        '503':
-          $ref: '#/components/responses/Damaged'
-  /v1/{group}/{channel}/subscriptions/{subscription}/latest/{filename}:
-    parameters:
-    - $ref: '#/components/parameters/path_group'
-    - $ref: '#/components/parameters/path_channel'
-    - $ref: '#/components/parameters/path_subscription'
-    - $ref: '#/components/parameters/path_filename'
-    get:
-      operationId: fetchLatest
-      summary: Fetch the newest file of a name
-      tags:
-      - Collection
-      x-panama-stage: 5
-      x-panama-planned: true
-      x-panama-role: subscriber
-      description: For courtesy subscriptions only, and otherwise a `409`. The address stays the same, so that a web page
-        can link to it. To resume a download, fetch the message that `Panama-Message` names, because this may be another
-        file by then.
-      parameters:
-      - name: Range
-        in: header
-        schema:
-          type: string
-      responses:
-        '200':
-          description: The whole file
-          headers:
-            Panama-Message:
-              description: The message ID
-              schema:
-                type: string
           content:
             application/octet-stream:
               schema:
@@ -3454,12 +3398,6 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/Fingerprint'
-    path_filename:
-      name: filename
-      in: path
-      required: true
-      schema:
-        $ref: '#/components/schemas/Name'
     path_message:
       name: message
       in: path
