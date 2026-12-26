@@ -2594,7 +2594,7 @@ paths:
     - $ref: '#/components/parameters/path_account'
     get:
       operationId: getAccount
-      summary: Get a account
+      summary: Get an account
       tags:
       - Groups and accounts
       x-panama-stage: 1
@@ -2619,7 +2619,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     patch:
       operationId: updateAccount
-      summary: Change a account
+      summary: Change an account
       tags:
       - Groups and accounts
       x-panama-stage: 1
