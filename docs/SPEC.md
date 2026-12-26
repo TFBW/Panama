@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 29, 2026-12-26. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 30, 2026-12-26. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -618,7 +618,7 @@ A certificate only says **who** is calling. Roles always come from Panama, never
 
 **Expiry is the main hazard.** Certificates run out silently, years after whoever installed them has moved on, which is exactly the forgetfulness Panama exists to catch. So:
 
-- Panama records when each account's certificate expires, as of the last hour, and shows it with the account's credentials. Flagging it 30 days ahead comes in stage 2. For its own certificates and CAs, the server's log warns daily from 30 days ahead.
+- Panama records when each account's certificate expires, as of the last hour, and shows it with the account's credentials. It is among what needs attention (9.1) from 30 days ahead. For its own certificates and CAs, the server's log warns daily from 30 days ahead.
 - An expired certificate gets a `401` naming the certificate and the date, not an obscure connection failure. To make that possible, the server completes the connection and judges the certificate afterwards.
 
 **Limits**
@@ -728,7 +728,7 @@ Panama must be fully usable without a certificate. No core UI function may depen
 
 `panama init` writes `panama.yaml`, with every setting explained, into the data directory. It covers what belongs to the machine (addresses, trusted networks, free space) and the server's limits. A misspelt setting stops the server from starting. Changes need a restart, except to the contents of certificate files.
 
-The file is the only place to change settings; `/v1/-/settings` will show them. If changing one of them through the API becomes important, the database will be able to override the file. **[Agreed]**
+The file is the only place to change settings; `/v1/-/settings` shows them. If changing one of them through the API becomes important, the database will be able to override the file. **[Agreed]**
 
 ### 9.5 Copies, and moving to another server
 
@@ -806,10 +806,12 @@ All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metri
 - One server, written in Go, delivered as a single binary. It never contacts the Internet on its own.
 - State in SQLite and content on a local filesystem, both behind replaceable modules. **[Agreed in principle]**
 - The management API is described in an OpenAPI document, written before the code.
-- A black-box conformance suite tests a running server over HTTP, without knowledge of its internals.
+- A black-box conformance suite tests a running server over HTTP, without knowledge of its internals. *Not built yet:* `client/test.sh` does so for the main paths only.
 - A reference shell client, `panama.sh`. Python and Node clients follow later if wanted.
 
 ### 11.1 Build order
+
+`docs/ROADMAP.md` says what exists now, and what else might be built.
 
 Each stage is usable, tested, and small enough to review. Scenario B leads, being closest to the original problem.
 
@@ -867,7 +869,7 @@ Which licence? The 2024 introduction said open source. This needs an answer befo
 
 ## Appendix A: what has been tested
 
-Tested on 2026-12-23 and 24 against throwaway Go servers, using curl 8.5.0, OpenSSL 3.0.13, `dash` and `bash`. **Nothing has been tested on old systems yet,** which is where it matters most. Public channels have not been tested at all. The browser UI has been tested in Chrome, and more briefly in WebKit 2.52, the engine that Safari uses, on Linux. It has not been tested in Firefox, nor in Safari itself.
+The first tests were on 2026-12-23 and 24 against throwaway Go servers, using curl 8.5.0, OpenSSL 3.0.13, `dash` and `bash`. **Nothing has been tested on old systems yet,** which is where it matters most. Public channels do not exist yet. `docs/ACCEPTANCE.md` is the plan for testing the rest. The browser UI has been tested in Chrome, and more briefly in WebKit 2.52, the engine that Safari uses, on Linux. It has not been tested in Firefox, nor in Safari itself.
 
 | Test | Result |
 |---|---|

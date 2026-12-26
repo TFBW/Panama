@@ -1,0 +1,58 @@
+# What docs/ACCEPTANCE.md tests with. The times are absurdly short, so that
+# nobody has to wait for days to see what happens.
+groups:
+  test:
+    title: Acceptance testing
+    accounts:
+      sender: {kind: system, title: Sends files}
+      reader: {kind: system, title: Collects files}
+      other: {kind: system, title: Somebody else}
+      pat: {kind: person, title: Whoever tries the browser}
+    channels:
+      logs:
+        purpose: Trying out ordinary deliveries
+        team: Testing
+        retention: {min_days: 1, alert_after_days: 0.0014}  # 2 minutes
+        publishers:
+          nightly: {purpose: Pretends to send logs, team: Testing, accounts: [test/sender], expected_gap_hours: 0.05}  # 3 minutes
+        subscriptions:
+          billing: {purpose: Pretends to make invoices, depends: The monthly invoices, team: Billing, contact: Sam, accounts: [test/reader]}
+          archive: {purpose: Keeps a copy, team: Records, accounts: [test/other]}
+      reports:
+        purpose: Somewhere that test/sender cannot publish
+        team: Testing
+        publishers:
+          other: {purpose: Pretends to send reports, team: Testing, accounts: [test/other, test/pat]}
+        subscriptions:
+          pat: {purpose: Collecting by hand, team: Testing, accounts: [test/pat]}
+      jobs:
+        purpose: Trying out a work queue
+        team: Testing
+        publishers:
+          sender: {purpose: Pretends to submit jobs, team: Testing, accounts: [test/sender]}
+        subscriptions:
+          workers: {purpose: Pretends to do them, team: Testing, queue: true, accounts: [test/reader, test/other]}
+      scratch:
+        purpose: Files that nobody promised to keep
+        team: Testing
+        retention: {min_days: 0}
+        publishers:
+          sender: {purpose: Fills the disk, team: Testing, accounts: [test/sender]}
+        subscriptions:
+          slow: {purpose: Never collects in time, team: Testing, accounts: [test/reader]}
+      kept:
+        purpose: Files that are promised for a day
+        team: Testing
+        retention: {min_days: 1}
+        publishers:
+          sender: {purpose: Fills the disk, team: Testing, accounts: [test/sender]}
+        subscriptions:
+          slow: {purpose: Never collects in time, team: Testing, accounts: [test/reader]}
+      private:
+        purpose: Files that must be gone by their deadline
+        team: Testing
+        retention: {min_days: 1, max_days: 1}  # exactly a day
+        publishers:
+          sender: {purpose: Pretends to send secrets, team: Testing, accounts: [test/sender]}
+        subscriptions:
+          slow: {purpose: Never collects in time, team: Testing, accounts: [test/reader]}

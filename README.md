@@ -16,6 +16,8 @@ helps you to find out why. People can do all of this with a browser.
 - [Behind a proxy](docs/PROXIES.md)
 - [Collecting metrics](docs/METRICS.md)
 - [Moving and copying servers and channels](docs/MOVING.md)
+- [Roadmap](docs/ROADMAP.md): what exists, and what might
+- [Acceptance test plan](docs/ACCEPTANCE.md)
 
 ## Trying it
 
