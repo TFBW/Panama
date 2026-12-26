@@ -221,9 +221,11 @@ func (s *Store) Write(ctx context.Context, owner string, fp model.Fingerprint, o
 	u, done := s.use(path)
 	defer done()
 
-	// Take over from any earlier attempt, and go back to the offset.
+	// Take over from any earlier attempt. Whatever that wrote beyond the offset
+	// stays, and this one writes over it.
 	a := &attempt{}
 	var f *os.File
+	var before int64
 	u.mu.Lock()
 	u.current = a
 	held, err := func() (int64, error) {
@@ -238,7 +240,8 @@ func (s *Store) Write(ctx context.Context, owner string, fp model.Fingerprint, o
 		if offset > info.Size() {
 			return info.Size(), &content.OffsetError{Offset: offset, Held: info.Size()}
 		}
-		return offset, f.Truncate(offset)
+		before = info.Size()
+		return offset, nil
 	}()
 	u.mu.Unlock()
 	if f != nil {
@@ -253,14 +256,14 @@ func (s *Store) Write(ctx context.Context, owner string, fp model.Fingerprint, o
 	if n, err := io.Copy(h, io.LimitReader(&contextReader{ctx, f}, offset)); err != nil {
 		return held, "", err
 	} else if n != offset {
-		return n, "", content.ErrSuperseded // another attempt has truncated the file
+		return n, "", content.ErrSuperseded // something else has truncated the file
 	}
 
 	held, err = s.receive(ctx, u, a, f, h, held, fp.Length, r)
 	if errors.Is(err, content.ErrTooLong) {
 		return 0, "", errors.Join(err, u.do(a, func() error { return os.Remove(path) }))
 	} else if err != nil {
-		return held, "", err
+		return max(held, before), "", err
 	}
 	if hex.EncodeToString(h.Sum(nil)) != fp.Hash {
 		return 0, "", errors.Join(model.ErrMismatch, u.do(a, func() error { return os.Remove(path) }))
@@ -317,8 +320,7 @@ func (s *Store) commit(u *upload, a *attempt, f *os.File, path string, fp model.
 	err = u.do(a, func() error {
 		// Keys reports files by age, so that a file which has only just been
 		// stored is not mistaken for one that was abandoned. The last write
-		// may have been long ago. Linux has already updated the time, when
-		// Write truncated the file, but not every system promises to.
+		// may have been long ago.
 		now := time.Now()
 		if err := os.Chtimes(path, now, now); err != nil {
 			return err

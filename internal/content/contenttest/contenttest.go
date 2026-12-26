@@ -50,6 +50,7 @@ func Run(t *testing.T, open func(t *testing.T) content.Store) {
 		{"ReadFailure", readFailure},
 		{"FinishWithNothingLeft", finishWithNothingLeft},
 		{"RestartFromEarlier", restartFromEarlier},
+		{"Overwrite", overwrite},
 		{"BadOffset", badOffset},
 		{"Mismatch", mismatch},
 		{"DamagedPartial", damagedPartial},
@@ -195,9 +196,28 @@ func restartFromEarlier(t *testing.T, s content.Store) {
 	data := Data(10_000)
 	fp := Fingerprint(data)
 	partly(t, s, owner, fp, 0, data[:8000])
-	partly(t, s, owner, fp, 3000, data[3000:4000])
-	partly(t, s, owner, fp, 0, data[:100])
-	wantContent(t, s, write(t, s, owner, fp, 100, data[100:]), data)
+	// None of these gets as far as the first, and that loses nothing.
+	for _, r := range [][2]int{{3000, 4000}, {0, 100}, {8000, 8000}, {0, 0}} {
+		held, key, err := s.Write(ctx, owner, fp, int64(r[0]), bytes.NewReader(data[r[0]:r[1]]))
+		if held != 8000 || key != "" || !errors.Is(err, content.ErrIncomplete) {
+			t.Errorf("from %d to %d: %d, %q, %v", r[0], r[1], held, key, err)
+		}
+		wantHeld(t, s, owner, fp, 8000)
+	}
+	wantContent(t, s, write(t, s, owner, fp, 8000, data[8000:]), data)
+
+	// From the middle to the end is also well.
+	partly(t, s, "another", fp, 0, data[:8000])
+	wantContent(t, s, write(t, s, "another", fp, 5000, data[5000:]), data)
+}
+
+// overwrite starts again from the beginning after something wrong was sent.
+func overwrite(t *testing.T, s content.Store) {
+	data := Data(200_000)
+	fp := Fingerprint(data)
+	partly(t, s, owner, fp, 0, make([]byte, 150_000))
+	wantContent(t, s, write(t, s, owner, fp, 0, data), data)
+	wantHeld(t, s, owner, fp, 0)
 }
 
 func badOffset(t *testing.T, s content.Store) {

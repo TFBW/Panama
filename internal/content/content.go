@@ -81,7 +81,10 @@ type Store interface {
 	Unfinished(ctx context.Context, owner string) ([]Unfinished, error)
 
 	// Write adds content to an upload, starting at offset. Anything already
-	// held beyond offset is discarded. It returns how many bytes are now held.
+	// held beyond offset stays until it is written over, because browsers can send
+	// a request again by themselves when a connection breaks, from its beginning,
+	// and that should not cost what had arrived. It returns how many bytes are now
+	// held.
 	//
 	// When the last byte arrives, the whole file is checked against its
 	// fingerprint. If it matches, the file is stored permanently and Write

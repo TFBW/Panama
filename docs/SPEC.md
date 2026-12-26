@@ -270,7 +270,7 @@ Storage is always deduplicated across the whole server, whatever this setting. *
 
 Only a publisher can ask, and knowing a fingerprint does not permit download. **[Agreed]** What remains is that an account able to both publish to and collect from a channel could obtain a file by quoting its fingerprint. The `group` setting confines that to files within its own group. A message whose content was declared but not uploaded by that account is marked so in the audit log.
 
-With any setting, repeating a completed but unpublished upload is recognised as a retry, and partial uploads can be resumed.
+With any setting, repeating a completed but unpublished upload is recognised as a retry, and partial uploads can be resumed. **Starting again from an earlier point keeps what had arrived beyond it,** until it is written over. Chrome needs that: when a connection breaks, it can send the whole request again by itself, and it was seen to throw away 20 MB like that.
 
 **Integrity.** Content is checked on arrival, by the subscriber's acknowledgement, and by a background scan that rereads stored files. Deduplication makes this matter more: one damaged copy affects every message that uses it. A damaged file is not served (`503`) or counted as held, so uploading it again repairs it, whoever does so. It is still owed to whoever was waiting for it. A file that is missing altogether, such as after restoring a server (9.5), is treated the same.
 

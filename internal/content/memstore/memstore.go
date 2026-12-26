@@ -94,7 +94,6 @@ func (s *Store) Write(ctx context.Context, owner string, fp model.Fingerprint, o
 	if held := int64(len(p.data)); offset > held {
 		return held, "", &content.OffsetError{Offset: offset, Held: held}
 	}
-	p.data = p.data[:offset]
 	p.active++
 	defer func() { p.active-- }()
 
@@ -109,19 +108,22 @@ func (s *Store) Write(ctx context.Context, owner string, fp model.Fingerprint, o
 		if s.partials[id] != p || p.attempt != me {
 			return held, "", content.ErrSuperseded
 		}
-		if held+int64(n) > fp.Length {
+		if held+int64(n) > fp.Length { // what was there is never longer
 			delete(s.partials, id)
 			return 0, "", content.ErrTooLong
 		}
-		p.data = append(p.data, buf[:n]...)
+		if beyond := held + int64(n) - int64(len(p.data)); beyond > 0 {
+			p.data = append(p.data, make([]byte, beyond)...)
+		}
+		copy(p.data[held:], buf[:n])
 		p.touched = time.Now()
 		held += int64(n)
 		if err == io.EOF && held == fp.Length {
 			break
 		} else if err == io.EOF {
-			return held, "", content.ErrIncomplete
+			return int64(len(p.data)), "", content.ErrIncomplete
 		} else if err != nil {
-			return held, "", fmt.Errorf("%w: %w", content.ErrIncomplete, err)
+			return int64(len(p.data)), "", fmt.Errorf("%w: %w", content.ErrIncomplete, err)
 		}
 	}
 	delete(s.partials, id)
