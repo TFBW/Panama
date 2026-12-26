@@ -449,7 +449,7 @@ def transferring(server, browser, problems):
     data = os.urandom(30_000_000)
     page.goto(base + "/isp/reports")
     sent.clear()
-    wire.cut = 20_000_000  # which is more than can be on the way, and not yet written
+    wire.cut = 20_000_000
     chooser.set_input_files(file("large.csv", data))
     page.get_by_role("button", name="Publish", exact=True).click()
     expect(uploads).to_contain_text("The connection was lost. It will carry on by itself.")
@@ -458,7 +458,7 @@ def transferring(server, browser, problems):
     wire.down = False
     expect(page.locator("#said")).to_have_text("large.csv was published.", timeout=30_000)
     ranges = [r for r in sent if r and "*" not in r]
-    assert len(ranges) == 1 and re.fullmatch(r"bytes \d+-29999999/30000000", ranges[0]) and int(ranges[0][6:].split("-")[0]) > 1_000_000, sent
+    assert len(ranges) == 1 and re.fullmatch(r"bytes \d+-29999999/30000000", ranges[0]) and int(ranges[0][6:].split("-")[0]) > 1_000_000, (sent, (server.folder / "log").read_text().splitlines()[-12:])
     newest = server.api("v1/isp/reports/messages?limit=1")["items"][0]
     assert newest["name"] == "x-large.csv" and newest["fingerprint"] == f"sha256-{hashlib.sha256(data).hexdigest()}-30000000", newest
     ok("an upload that carries on after the connection was lost")

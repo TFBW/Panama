@@ -123,6 +123,9 @@ class Wire:
                     self.cut -= len(data)
                     if self.cut < 0:
                         self.cut = None
+                        # When a connection breaks, whatever the server has not read yet is lost.
+                        # That can be all of it, if the disk is busy, so give it time.
+                        time.sleep(1)
                         self.fail()
                         break
                 b.sendall(data)
@@ -137,7 +140,8 @@ class Wire:
         self.open -= some
         for s in some:
             with contextlib.suppress(OSError):
-                s.shutdown(socket.SHUT_RDWR)
+                s.shutdown(socket.SHUT_RDWR)  # which wakes whoever is reading
+            s.close()
 
 
 def ok(what):
