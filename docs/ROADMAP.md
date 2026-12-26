@@ -78,7 +78,6 @@ own machine.
 | | Notes |
 |---|---|
 | An example Grafana dashboard | Better made after somebody has used the metrics |
-| Tests of a running server that know nothing of its insides | The specification asks for a separate suite. What exists is `client/test.sh`, which drives the real program with `curl` but covers only the main paths, and tests of the whole API inside one process |
 | Tests that run by themselves on every push | They are run by hand now. That works for as long as one of us remembers |
 | Packages, a systemd unit, and signatures | There is only `go build` |
 | Releases with numbers | A build is named after its commit. Go uses a tag such as `v0.1.0` instead, as soon as there is one |

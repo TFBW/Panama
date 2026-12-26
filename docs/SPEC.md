@@ -964,7 +964,7 @@ All major functions expose metrics in OpenMetrics format **[Agreed]** at `/metri
 - **The program knows which version it is:** the release, or else the time and commit it was built from, with `+dirty` if there were changes that nobody had committed. `panama version` says so, and so do the log when it starts, the metrics, and `/v1/-/util/version`. Strangers are not told.
 - State in SQLite and content on a local filesystem, both behind replaceable modules. **[Agreed in principle]**
 - The management API is described in an OpenAPI document, written before the code.
-- A black-box conformance suite tests a running server over HTTP, without knowledge of its internals. *Not built yet:* `client/test.sh` does so for the main paths only.
+- A black-box conformance suite, `test/conformance.py`, tests a running server over HTTP, without knowledge of its internals. It was written from this document and `api/openapi.yaml` alone, and holds every reply against the latter. Where it and the server disagree, one of the three is wrong.
 - A reference shell client, `panama.sh`. Python and Node clients follow later if wanted.
 
 ### 11.1 Build order

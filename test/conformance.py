@@ -1712,6 +1712,17 @@ def long_lists(s, w, check):
 
 
 @test
+def defaults(s, w, check):
+    if not s.restart:
+        print("  not tested, because this server has settings of its own: the defaults")
+        return
+    got = s.call("GET", "/v1/-/settings").json()
+    for section, name, want in (("4.1", "staging_days", 7), ("4.1", "staging_quota_bytes", None), ("4.5", "upload_shortcut", "group"), ("4.5", "integrity_scan_days", 30), ("4.6", "record_days", 400),
+                                ("4.7", "clock_jump_hours", 24), ("4.7", "clock_wait_hours", 72), ("3.4", "review_months", 12), ("7.1", "trusted_networks", [])):
+        check(section, f"{name} is {want} if nobody says", got.get(name, "missing") == want, got)
+
+
+@test
 def being_killed(s, w, check):
     if not s.restart:
         print("  not tested, because this server was running already: what survives being killed")

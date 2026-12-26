@@ -120,6 +120,7 @@ FreeBSD, but only Linux has been tested.
     python3 test/guide.py    # the commands in the guide
     test/proxies.sh          # behind real proxies
     test/gateway.sh          # a gateway for people without an account, with nginx
+    python3 test/conformance.py   # the server, against the specification alone
     python3 test/browser.py  # the browser UI, with Playwright and Chrome
 
 Panama has no licence yet, so nobody else has permission to use it.
