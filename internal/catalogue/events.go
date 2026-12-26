@@ -84,7 +84,9 @@ func (p Publisher) Creation() Event {
 // owed what the channel had already.
 func (s Subscription) Creation() Event {
 	d := Data{"accounts": names(s.Accounts)}
-	if s.Earlier {
+	if s.Courtesy {
+		d["courtesy"] = true
+	} else if s.Earlier {
 		d["backlog"] = s.Backlog.Messages
 	}
 	return audited("subscription.created", s.Group, s.String(), s.Created, d)

@@ -64,7 +64,7 @@ func (s *Server) listPending(w http.ResponseWriter, r *http.Request, by model.Ac
 	if err != nil {
 		return err
 	}
-	ps, err := s.Storage.Pending(r.Context(), by, sub, maxPending, wait, s.Stopping)
+	ps, err := s.Storage.Pending(r.Context(), by, sub, r.URL.Query().Get("after"), maxPending, wait, s.Stopping)
 	if err != nil {
 		return err
 	}

@@ -307,7 +307,7 @@ func managers(t *testing.T, c catalogue.Catalogue) {
 	want(t, "withdraw", c.Withdraw(ctx, boss, logs, m2, because("x")), nil)
 	want(t, "end", c.EndSubscription(ctx, boss, logsArchive, because("x")), nil)
 	// It is not a licence to collect.
-	_, err = c.Pending(ctx, boss, logsBilling, 1)
+	_, err = c.Pending(ctx, boss, logsBilling, "", 1)
 	want(t, "collect", err, model.ErrNotSubscriber)
 	want(t, "in another group", c.EndSubscription(ctx, boss, usageLoad, because("x")), model.ErrNotSubscriber)
 

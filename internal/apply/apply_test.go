@@ -169,8 +169,9 @@ groups:
           all: {purpose: P, team: T, accounts: [a/one], backlog: true}
           both: {purpose: P, team: T, accounts: [a/one, a/two], backlog: false}
           queue: {purpose: P, team: T, accounts: [a/one, a/two], queue: true}
+          look: {purpose: P, team: T, accounts: [a/one, a/two], courtesy: true}
 `
-	out, _ := run(t, c, file, false, counts{Created: 7, Unlisted: 1})
+	out, _ := run(t, c, file, false, counts{Created: 8, Unlisted: 1})
 	const shared = "created subscription a/c/both (its 2 accounts share one view: once one has acknowledged a file, it is gone for the others)\n"
 	if !strings.Contains(out, shared) || strings.Count(out, "share") != 1 {
 		t.Errorf("it says\n%s", out)
@@ -179,7 +180,7 @@ groups:
 	if s, err := cat.GetSubscription(ctx, all); err != nil || !s.Earlier {
 		t.Errorf("subscription is %+v, %v", s, err)
 	}
-	if out, _ := run(t, c, file, false, counts{Unchanged: 7, Unlisted: 1}); out != "" {
+	if out, _ := run(t, c, file, false, counts{Unchanged: 8, Unlisted: 1}); out != "" {
 		t.Errorf("the second time, it says\n%s", out)
 	}
 	_, err := Apply(ctx, c, strings.NewReader(strings.Replace(file, "backlog: true", "backlog: false", 1)), false, new(bytes.Buffer))

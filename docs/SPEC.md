@@ -1,6 +1,6 @@
 # Panama version 1 specification
 
-**Status:** draft 32, 2026-12-26. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
+**Status:** draft 33, 2026-12-26. **Adopted tentatively** as the basis for building. Supersedes earlier drafts and all 2024 documents. Structure is covered in `docs/ARCHITECTURE.md`, and the form of the API in `api/openapi.yaml`.
 
 **Reading the markers:** **[Agreed]** marks what the senior engineer decided directly. Everything else, including every number, is **tentative**: adopted for now, and expected to change if operational experience shows it does not work. Section 12 lists what would be expensive to change later.
 
@@ -65,7 +65,8 @@ An organisation needing both A and B should run two servers, with the public one
 
 1. Every subscription is owed every message published while it is active. It can also begin with a **backlog:** every message whose file the channel still has (5.1).
 2. If a subscription is a queue, its subscribers compete, and each message goes to only one of them.
-3. A public channel can also be read by anyone, and those reads are only counted.
+3. A **courtesy subscription** is owed nothing. It only shows what the channel has (5.1).
+4. A public channel can also be read by anyone, and those reads are only counted.
 
 **One subscription is one claim to every file.** For each of several readers to have every file, give each a subscription. Accounts that share a subscription share one view: as soon as one of them has acknowledged a file, it is gone for the others. That suits a person and a script that do the same job, and nobody else, so the browser and `panama apply` both point it out.
 
@@ -162,7 +163,7 @@ The outcome is recorded in one step:
 | **Not needed any more** | End the subscription, with the reason kept |
 | **Wrong contact** | Correct it; the old one stays in the notes |
 
-If the last subscription ends, the channel is flagged as having no readers. Its publisher's team is the next conversation, since they may be producing files for nobody.
+If the last subscription ends, other than courtesies (5.1), the channel is flagged as having no readers. Its publisher's team is the next conversation, since they may be producing files for nobody.
 
 ### 3.4 Reviews
 
@@ -340,7 +341,17 @@ The threshold defaults to half the channel's `min_days`, leaving time for the co
 - It works for a queue as well, such as to do all the work again. The oldest goes first.
 - **A file counts as waiting only from when the subscription was created,** so that nobody is late on the first day.
 - **A file gets no more time because of it.** Its guarantee still runs from when it was published. Otherwise anybody could fill the disk of a server by joining its open channels. So a file that is past its guarantee can go before it is collected, and then counts as missed.
-- **They are still files that somebody is owed.** Whoever takes a backlog only to look at it, and leaves most of it, is late like anybody else.
+- **They are still files that somebody is owed.** Whoever only wants to look at them needs a courtesy subscription instead.
+
+**Courtesy subscriptions.** With `courtesy`, a subscription only shows what the channel has: with `backlog`, everything, and without, everything published since it was created. **[Agreed]**
+
+- **Panama keeps no track of which files it has had,** so there is nothing to acknowledge, and trying to is refused. Listing it always shows everything. A client that wants only what is new gives the last ID it saw, as `after`.
+- **No file is kept for it,** at all. It makes no difference to when a file is deleted, or in which order.
+- **It is never late, and never misses anything,** so nobody is asked about it. It gets a review date only if somebody sets one.
+- **It does not count as a reader.** A channel that has nothing else is flagged as having no readers, because its files are still produced for nobody who needs them.
+- It is on record like any other, with when it last asked for files, and last fetched one. Before a channel is closed, it is listed after those who would miss it.
+- It cannot be a queue, and **nothing can be said to depend on it.** If something does, it needs an ordinary subscription.
+- Like a backlog, it is chosen once. Whoever starts to rely on the files needs a new subscription.
 
 Health is worked out whenever somebody asks, so it is never out of date. Only an acknowledgement ends "missing data"; fetching proves nothing. A subscription that is both late and missing data shows the second, and the metrics show both. Silencing holds back alerts, and changes neither the health nor what will be deleted.
 
@@ -409,7 +420,7 @@ Every message ever published to a channel is listed, with what became of it at e
 | Publish | `POST /v1/~/staging/{fingerprint}/publish?channel={group}/{channel}` | `201`, channel, message ID and final name for each |
 | List staging | `GET /v1/~/staging` | `200`, own uploads |
 | Discard | `DELETE /v1/~/staging/{fingerprint}` | `204` |
-| List | `GET {subscription}/messages` | `200`, pending messages, oldest first |
+| List | `GET {subscription}/messages` | `200`, pending messages, oldest first, at most 1,000. `?after={id}` leaves out everything up to that message |
 | Fetch | `GET {subscription}/messages/{id}/content` | `200`, or `206` for a range |
 | Acknowledge | `POST {subscription}/messages/{id}/ack?fingerprint={fingerprint}` | `200` |
 
@@ -856,7 +867,7 @@ Adopted for now. **[Agreed]** The last column is what would show that a decision
 |---|---|---|
 | 1 | Basic authentication over plain HTTP works only from networks listed as trusted | Administrators routinely list every network to make things work |
 | 2 | Local accounts only; OIDC or LDAP can be added as a module | People leave and their accounts linger |
-| 3 | A new subscription gets no backlog unless it asks for one | People keep ending subscriptions to make them again with a backlog |
+| 3 | A new subscription, courtesy or not, gets no backlog unless it asks for one | People keep ending subscriptions to make them again with a backlog |
 | 4 | Designed for 100 GB per file and 1 TB per day | Real volumes approach half of either |
 | 5 | One server, no failover | An outage loses data that senders could not hold and retry |
 | 6 | Administrators can read file contents, and every read is audited | A tenant objects, or the audit log shows it is never needed |

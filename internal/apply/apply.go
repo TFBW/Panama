@@ -225,7 +225,7 @@ func (a *applier) verb(did string) string {
 
 // sharing warns whoever expects each account of a subscription to have every file.
 func sharing(kind string, fields map[string]any) string {
-	if accounts, _ := fields["accounts"].([]any); kind == "subscription" && len(accounts) > 1 && fields["queue"] != true {
+	if accounts, _ := fields["accounts"].([]any); kind == "subscription" && len(accounts) > 1 && fields["queue"] != true && fields["courtesy"] != true {
 		return fmt.Sprintf(" (its %d accounts share one view: once one has acknowledged a file, it is gone for the others)", len(accounts))
 	}
 	return ""

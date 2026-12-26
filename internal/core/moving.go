@@ -124,7 +124,7 @@ func (s *Storage) dumpChannel(ctx context.Context, ref model.ChannelRef, which W
 			about = append(about, catalogue.Subject{Channel: ref, Subscription: x.Subscription})
 			a := x.Activity
 			d.Subscriptions = append(d.Subscriptions, catalogue.DumpedRelation{Name: x.Subscription, About: x.About, Accounts: names(x.Accounts), Created: x.Created, Ended: x.Ended,
-				Depends: x.Depends, Queue: x.Queue, Earlier: x.Earlier, ReviewBy: x.ReviewBy, SilencedUntil: x.SilencedUntil, Seen: a.Seen, Fetched: a.Fetched, Acknowledged: a.Acknowledged, Missed: a.Missed,
+				Depends: x.Depends, Queue: x.Queue, Earlier: x.Earlier, Courtesy: x.Courtesy, ReviewBy: x.ReviewBy, SilencedUntil: x.SilencedUntil, Seen: a.Seen, Fetched: a.Fetched, Acknowledged: a.Acknowledged, Missed: a.Missed,
 				Acknowledgements: a.Acknowledgements, Misses: a.Misses})
 		}
 		if len(xs) < p.Limit {

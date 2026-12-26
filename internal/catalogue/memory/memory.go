@@ -335,7 +335,7 @@ func (c *Catalogue) Publish(_ context.Context, r catalogue.PublishRequest) (cata
 	}
 	for _, m := range ms {
 		for ref, sub := range c.subscriptions {
-			if ref.ChannelRef == m.publisher.ChannelRef && sub.Ended.IsZero() {
+			if ref.ChannelRef == m.publisher.ChannelRef && sub.Ended.IsZero() && !sub.Courtesy {
 				sub.deliveries = append(sub.deliveries, &delivery{m: m, state: catalogue.Waiting})
 			}
 		}
@@ -457,19 +457,60 @@ func (c *Catalogue) findFor(by model.AccountRef, ref model.SubscriptionRef, mana
 	return s, nil
 }
 
-func (c *Catalogue) Pending(_ context.Context, by model.AccountRef, ref model.SubscriptionRef, limit int) ([]catalogue.Pending, error) {
+func (c *Catalogue) Pending(_ context.Context, by model.AccountRef, ref model.SubscriptionRef, after string, limit int) ([]catalogue.Pending, error) {
 	defer c.lock()()
 	s, err := c.find(by, ref)
 	if err != nil {
 		return nil, err
 	}
+	start := -1
+	if after != "" {
+		if start, err = c.findMessage(ref.ChannelRef, after); err != nil {
+			return nil, err
+		}
+	}
+	rest := map[*message]bool{}
+	for _, m := range c.messages[start+1:] {
+		rest[m] = true
+	}
 	var out []catalogue.Pending
+	if s.Courtesy {
+		for _, m := range c.messages[start+1:] {
+			if s.sees(m) && !m.done && len(out) < limit {
+				out = append(out, c.pending(&delivery{m: m}))
+			}
+		}
+		return out, nil
+	}
 	for _, d := range s.deliveries {
-		if d.waiting() && len(out) < limit {
+		if d.waiting() && rest[d.m] && len(out) < limit {
 			out = append(out, c.pending(d))
 		}
 	}
 	return out, nil
+}
+
+// sees reports whether a courtesy subscription can see a message, if it still has
+// its content.
+func (s *subscription) sees(m *message) bool {
+	return m.publisher.ChannelRef == s.ChannelRef && (s.Earlier || !m.at.Before(s.Created.At))
+}
+
+// look is Fetch for a courtesy subscription.
+func (c *Catalogue) look(s *subscription, id string, at time.Time) (catalogue.Pending, error) {
+	i := slices.IndexFunc(c.messages, func(m *message) bool { return m.id == id && s.sees(m) })
+	if i < 0 {
+		return catalogue.Pending{}, need(false, "message", id)
+	}
+	m := c.messages[i]
+	if err := m.kept(); err != nil {
+		return catalogue.Pending{}, err
+	}
+	if c.blobs[m.fp].damaged {
+		return catalogue.Pending{}, model.ErrDamaged
+	}
+	s.Activity.Fetched = later(s.Activity.Fetched, at)
+	return c.pending(&delivery{m: m}), nil
 }
 
 func (c *Catalogue) pending(d *delivery) catalogue.Pending {
@@ -486,6 +527,9 @@ func (c *Catalogue) Fetch(_ context.Context, by model.AccountRef, ref model.Subs
 	s, err := c.find(by, ref)
 	if err != nil {
 		return catalogue.Pending{}, err
+	}
+	if s.Courtesy {
+		return c.look(s, id, at)
 	}
 	i := slices.IndexFunc(s.deliveries, func(d *delivery) bool { return d.m.id == id })
 	if i < 0 {
@@ -514,6 +558,9 @@ func (c *Catalogue) Acknowledge(_ context.Context, by model.AccountRef, ref mode
 	s, err := c.find(by, ref)
 	if err != nil {
 		return err
+	}
+	if s.Courtesy {
+		return model.ErrCourtesy
 	}
 	i := slices.IndexFunc(s.deliveries, func(d *delivery) bool { return d.m.id == id })
 	if i < 0 {

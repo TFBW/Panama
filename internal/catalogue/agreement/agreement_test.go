@@ -108,7 +108,7 @@ func (w *world) step() (string, func(*side) string) {
 			if by == w.accounts[0] {
 				by = w.accounts[1]
 			}
-			if ps, _ := w.model.Pending(ctx, by, sub, 10); len(ps) > 0 {
+			if ps, _ := w.model.Pending(ctx, by, sub, "", 10); len(ps) > 0 {
 				n = slices.Index(w.model.messages, pick(w, ps).Message)
 			}
 		case x >= 125 && x < 139:
@@ -258,7 +258,7 @@ func (w *world) step() (string, func(*side) string) {
 		return "end publisher", func(s *side) string { return failure(s.EndPublisher(ctx, p, w.note())) }
 	case x < 195 && len(w.subs) < 16:
 		n := catalogue.Subscription{SubscriptionRef: model.SubscriptionRef{ChannelRef: ch, Subscription: fmt.Sprint("new-", len(w.subs))}, About: catalogue.About{Purpose: "P", Team: "T"},
-			Queue: w.IntN(2) == 0, Earlier: w.IntN(3) > 0, Accounts: w.accounts[1:], Created: catalogue.Created{At: at, By: "g/boss"}}
+			Queue: w.IntN(2) == 0, Earlier: w.IntN(3) > 0, Courtesy: w.IntN(3) == 0, Accounts: w.accounts[1:], Created: catalogue.Created{At: at, By: "g/boss"}}
 		return "subscribe", func(s *side) string {
 			err := s.CreateSubscription(ctx, n)
 			if err == nil && s == w.model {
@@ -316,7 +316,19 @@ func (w *world) describe(s *side) string {
 	fmt.Fprintln(&b, es, failure(err))
 	for _, r := range w.subs {
 		x, err := s.GetSubscription(ctx, r)
-		fmt.Fprintf(&b, "%v %v %v %+v %+v %v %v %v %v\n", r, x.Earlier, x.WaitingSince(), x.Backlog, x.Activity, x.Ended, x.Health(w.now), x.FirstLoss(), failure(err))
+		fmt.Fprintf(&b, "%v %v %v %v %+v %+v %v %v %v %v\n", r, x.Earlier, x.Courtesy, x.WaitingSince(), x.Backlog, x.Activity, x.Ended, x.Health(w.now), x.FirstLoss(), failure(err))
+		// What it can collect, by number, because IDs differ. Then what comes after one.
+		var after string
+		for range 2 {
+			ps, err := s.Pending(ctx, w.accounts[1], r, after, 25)
+			for _, p := range ps {
+				fmt.Fprint(&b, slices.Index(s.messages, p.Message), p.Name, " ")
+			}
+			fmt.Fprintln(&b, failure(err))
+			if len(ps) > 0 {
+				after = ps[len(ps)/2].Message
+			}
+		}
 		ts, err := s.Collections(ctx, r, 10)
 		fmt.Fprintln(&b, ts, failure(err))
 	}

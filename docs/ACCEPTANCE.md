@@ -154,7 +154,7 @@ as other; client/panama.sh done "$(cut -f1 lost)" || echo "it was taken away"
 - `working` shows what the dead worker left. The next claim gets that job, because it is the oldest.
 - **Is it right that Panama never gives a job back by itself?** It was left to other systems on purpose.
 
-### 2.6 Joining late, with a backlog or without
+### 2.6 Joining late, and only looking
 
 ```sh
 as admin
@@ -166,10 +166,23 @@ as other
 client/panama.sh list test/logs/backlog-true
 client/panama.sh list test/logs/backlog-false
 for b in true false; do api test/logs/subscriptions/backlog-$b/end --json '{"reason": "Only a test"}' >ended; done
+
+as admin
+printf 'groups: {test: {channels: {logs: {subscriptions: {look: {purpose: Curious, team: Testing, backlog: true, courtesy: true, accounts: [test/other]}}}}}}\n' >join.yaml
+./panama apply --server $M join.yaml | head -1
+as other
+client/panama.sh list test/logs/look | tee look.id
+ID=$(head -1 look.id | cut -f1)
+client/panama.sh fetch test/logs/look "$ID" looked.txt
+client/panama.sh ack test/logs/look "$ID" "$(cat one.fp)" || echo "nothing to acknowledge"
+client/panama.sh list test/logs/look "$ID"
 ```
 
 - One has every file that was there, even though others have collected it. The other has none.
-- **Is it right that the files are owed,** so that whoever only wanted a look is chased after a week?
+- `look` is a courtesy. It sees everything, before and after fetching it. The last list has only what came
+  after the first file, because the client said so, and not because Panama remembers.
+- In 2.7 and 2.8, nobody is asked about `look`, but it is on record as somebody who looks.
+- **Is "courtesy" a word that your users would understand?**
 
 ### 2.7 Silence is noticed
 

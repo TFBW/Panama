@@ -154,6 +154,7 @@ func Run(t *testing.T, open func(t *testing.T) catalogue.Catalogue) {
 		{"Fetch", fetch},
 		{"NoBacklog", noBacklog},
 		{"WithBacklog", withBacklog},
+		{"Courtesy", courtesy},
 		{"AllOrNothing", allOrNothing},
 		{"PublisherRoles", publisherRoles},
 		{"PublishNames", publishNames},
@@ -235,7 +236,7 @@ var collector = map[model.SubscriptionRef]model.AccountRef{logsArchive: site2, l
 
 func pending(t *testing.T, c catalogue.Catalogue, s model.SubscriptionRef) []catalogue.Pending {
 	t.Helper()
-	ps, err := c.Pending(ctx, collector[s], s, 1_000_000)
+	ps, err := c.Pending(ctx, collector[s], s, "", 1_000_000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +317,7 @@ func publishAndCollect(t *testing.T, c catalogue.Catalogue) {
 	}
 	wantPending(t, c, logsArchive, m1.Message, m2.Message)
 	wantPending(t, c, auditArchive)
-	if one, err := c.Pending(ctx, site2, logsArchive, 1); err != nil || len(one) != 1 || one[0].Message != m1.Message {
+	if one, err := c.Pending(ctx, site2, logsArchive, "", 1); err != nil || len(one) != 1 || one[0].Message != m1.Message {
 		t.Errorf("with a limit of 1: %v, %v", one, err)
 	}
 
@@ -336,7 +337,7 @@ func noBacklog(t *testing.T, c catalogue.Catalogue) {
 	late := model.SubscriptionRef{ChannelRef: logs, Subscription: "late"}
 	want(t, "subscribe", c.CreateSubscription(ctx, subscribe(late, site1)), nil)
 	m := publish(t, c, request(site1, f2, logs))[0]
-	ps, err := c.Pending(ctx, site1, late, 10)
+	ps, err := c.Pending(ctx, site1, late, "", 10)
 	if err != nil || len(ps) != 1 || ps[0].Message != m.Message {
 		t.Errorf("a new subscription is owed %v, %v; want only what came after it", ps, err)
 	}
@@ -488,9 +489,9 @@ func acknowledgeRefusals(t *testing.T, c catalogue.Catalogue) {
 	want(t, "message from another channel", c.Acknowledge(ctx, site2, logsArchive, ms[1].Message, f, now), model.ErrNotFound)
 	want(t, "someone else's subscription", c.Acknowledge(ctx, loader, logsArchive, ms[0].Message, f, now), model.ErrNotSubscriber)
 	want(t, "no such subscription", c.Acknowledge(ctx, site2, model.SubscriptionRef{ChannelRef: logs, Subscription: "x"}, ms[0].Message, f, now), model.ErrNotFound)
-	_, err := c.Pending(ctx, loader, logsArchive, 10)
+	_, err := c.Pending(ctx, loader, logsArchive, "", 10)
 	want(t, "listing someone else's subscription", err, model.ErrNotSubscriber)
-	_, err = c.Pending(ctx, site1, logsArchive, 10)
+	_, err = c.Pending(ctx, site1, logsArchive, "", 10)
 	want(t, "listing as a publisher only", err, model.ErrNotSubscriber)
 	wantPending(t, c, logsArchive, ms[0].Message)
 }

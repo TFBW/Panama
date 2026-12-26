@@ -77,6 +77,29 @@ func (f FollowUp) draft(now time.Time) string {
 	s := f.Subscription
 	var b strings.Builder
 	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
+	if s.Courtesy {
+		line("Subject: Does anyone still look at the files from %s?", f.Channel.ChannelRef)
+		line("")
+		line("Hello,")
+		line("")
+		line("Our records say that %s can look at files from %s, as %q. This is what we have:", oneLine(s.Team), f.Channel.ChannelRef, s.Subscription)
+		line("")
+		line("- What the files are: %s", oneLine(f.Channel.Purpose))
+		line("- What you use them for: %s", oneLine(s.Purpose))
+		line("- Set up: %s, by %s", s.Created.At.UTC().Format(dayFormat), s.Created.By)
+		if seen := s.Activity.LastSeen(); seen.IsZero() {
+			line("- Last looked: never")
+		} else {
+			line("- Last looked: %s", seen.UTC().Format(dayFormat))
+		}
+		line("")
+		line("This is a courtesy: we do not keep any files for you, or tell you if they go. If something has come to depend on them, please say so, and we will arrange that.")
+		line("")
+		line("Otherwise, would you still like to have it?")
+		line("")
+		line("For reference, this is about the subscription %s.", s.SubscriptionRef)
+		return b.String()
+	}
 	line("Subject: Does anyone still need the files from %s?", f.Channel.ChannelRef)
 	line("")
 	line("Hello,")

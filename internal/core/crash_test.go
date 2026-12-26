@@ -86,7 +86,7 @@ func work(dir string) error {
 	}
 	go loop(func() error { _, err := s.Tidy(ctx); return err })
 	go loop(func() error {
-		ps, err := s.Catalogue.Pending(ctx, reader, archive(logs), 1)
+		ps, err := s.Catalogue.Pending(ctx, reader, archive(logs), "", 1)
 		if err != nil || len(ps) == 0 || rand.IntN(3) > 0 {
 			return err
 		}
@@ -218,7 +218,7 @@ func inspect(t *testing.T, dir string, published map[string]string, acknowledged
 	checked := map[content.Key]bool{}
 	for _, ch := range []model.ChannelRef{logs, audit} {
 		owed[ch] = map[string]catalogue.Pending{}
-		ps, err := s.Catalogue.Pending(ctx, reader, archive(ch), 1_000_000)
+		ps, err := s.Catalogue.Pending(ctx, reader, archive(ch), "", 1_000_000)
 		if err != nil {
 			t.Fatal(err)
 		}

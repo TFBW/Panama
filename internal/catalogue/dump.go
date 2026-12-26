@@ -100,6 +100,7 @@ type DumpedRelation struct {
 	Depends          string    `json:"depends,omitempty"`
 	Queue            bool      `json:"queue,omitempty"`
 	Earlier          bool      `json:"backlog,omitempty"`
+	Courtesy         bool      `json:"courtesy,omitempty"`
 	ReviewBy         time.Time `json:"review_by,omitzero"`
 	SilencedUntil    time.Time `json:"silenced_until,omitzero"`
 	Seen             time.Time `json:"last_seen,omitzero"`
@@ -254,6 +255,7 @@ func (d ChannelDump) Records(as model.ChannelRef) (out Records, err error) {
 		return refs, nil
 	}
 	publishers, subscriptions := map[string]bool{}, map[string]bool{}
+	courtesies := map[string]bool{}
 	for _, p := range d.Publishers {
 		r := Publisher{PublisherRef: model.PublisherRef{ChannelRef: as, Publisher: p.Name}, About: p.About, ExpectedGapHours: p.ExpectedGapHours, Created: p.Created,
 			LastPublished: p.LastPublished, Messages: p.Messages, Bytes: p.Bytes, Ended: p.Ended}
@@ -270,7 +272,7 @@ func (d ChannelDump) Records(as model.ChannelRef) (out Records, err error) {
 		out.Publishers = append(out.Publishers, r)
 	}
 	for _, s := range d.Subscriptions {
-		r := Subscription{SubscriptionRef: model.SubscriptionRef{ChannelRef: as, Subscription: s.Name}, About: s.About, Depends: s.Depends, Queue: s.Queue, Earlier: s.Earlier, ReviewBy: s.ReviewBy,
+		r := Subscription{SubscriptionRef: model.SubscriptionRef{ChannelRef: as, Subscription: s.Name}, About: s.About, Depends: s.Depends, Queue: s.Queue, Earlier: s.Earlier, Courtesy: s.Courtesy, ReviewBy: s.ReviewBy,
 			Created: s.Created, SilencedUntil: s.SilencedUntil, Ended: s.Ended,
 			Activity: Activity{Seen: s.Seen, Fetched: s.Fetched, Acknowledged: s.Acknowledged, Missed: s.Missed, Acknowledgements: s.Acknowledgements, Misses: s.Misses}}
 		if r.Accounts, err = all(s.Accounts); err != nil {
@@ -282,7 +284,7 @@ func (d ChannelDump) Records(as model.ChannelRef) (out Records, err error) {
 		if subscriptions[s.Name] {
 			return out, bad("has subscription %s twice", s.Name)
 		}
-		subscriptions[s.Name] = !r.Ended.IsZero()
+		subscriptions[s.Name], courtesies[s.Name] = !r.Ended.IsZero(), s.Courtesy
 		out.Subscriptions = append(out.Subscriptions, r)
 	}
 	for _, n := range d.Notes {
@@ -310,6 +312,7 @@ func (d ChannelDump) Records(as model.ChannelRef) (out Records, err error) {
 		seen := map[string]bool{}
 		for _, x := range m.Deliveries {
 			ended, known := subscriptions[x.Subscription]
+			known = known && !courtesies[x.Subscription]
 			settled := x.State == Acknowledged || x.State == Missed || x.State == Cancelled
 			if !known || seen[x.Subscription] || settled == x.Settled.IsZero() || !settled && (x.State != Waiting || ended || !m.Withdrawn.IsZero() || !out.Channel.Stage.Collecting()) {
 				return out, bad("has a delivery of message %s to %s that makes no sense", m.ID, x.Subscription)

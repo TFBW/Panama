@@ -7,9 +7,13 @@
 #   panama.sh publish FP CHANNEL...      publish a staged file; safe to repeat
 #   panama.sh send FILE CHANNEL...       stage, then publish. Sending again publishes
 #                                        again, so if it fails, do as the error says
-#   panama.sh list SUB                   list files waiting to be collected
+#   panama.sh list SUB [AFTER]           list files waiting to be collected, or only
+#                                        those after the one with the ID AFTER
 #   panama.sh fetch SUB ID OUT           save a file; prints its fingerprint
 #   panama.sh ack SUB ID FP              confirm safe receipt
+#
+# If the subscription is a courtesy, list always shows everything, and there is
+# nothing to acknowledge. Remember the last ID, to see only what is new.
 #
 # If the subscription is a queue, claim a file, work on it, then say it is done:
 #   panama.sh claim SUB [WAIT [WORKER]]  claim the oldest, waiting up to WAIT seconds;
@@ -110,7 +114,7 @@ publish) shift; publish "$@" ;;
 send)    shift; stage "$1"; shift
          retry="the file is safely staged, so finish with: panama.sh publish $fp $*"
          publish "$fp" "$@" ;;
-list)    call GET "$(sub "$2")/messages" "$tmp"; cat "$tmp" ;;
+list)    call GET "$(sub "$2")/messages${3:+?after=$3}" "$tmp"; cat "$tmp" ;;
 fetch)   call GET "$(sub "$2")/messages/$3/content" "$4.part"; mv "$4.part" "$4"; fingerprint "$4" ;;
 ack)     call POST "$(sub "$2")/messages/$3/ack?fingerprint=$4" "$tmp"; cat "$tmp" ;;
 claim)   retry="see what you have with: panama.sh work"

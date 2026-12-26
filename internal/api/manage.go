@@ -49,8 +49,8 @@ type kind[R, I any] struct {
 	create func(context.Context, R) error
 	update func(context.Context, R, catalogue.Created) error
 
-	defaults I        // for fields that a client leaves out or sets to null
-	initial  func() I // if a new record starts with anything else
+	defaults I               // for fields that a client leaves out or sets to null
+	initial  func(asked I) I // if a new record starts with anything else, depending on what is asked for
 
 	name  func(R) string
 	input func(R) I
@@ -159,11 +159,10 @@ func register[R, I any](s *Server, k kind[R, I], lists registrar, list string, i
 		if err != nil {
 			return err
 		}
-		from := k.defaults
-		if k.initial != nil {
-			from = k.initial()
+		in, err := decode(k.what, k.defaults, body, k.defaults)
+		if err == nil && k.initial != nil {
+			in, err = decode(k.what, k.initial(in), body, k.defaults)
 		}
-		in, err := decode(k.what, from, body, k.defaults)
 		if err != nil {
 			return err
 		}
@@ -457,6 +456,7 @@ type subscriptionInput struct {
 	Depends  string   `json:"depends"`
 	Queue    bool     `json:"queue"`
 	Backlog  bool     `json:"backlog"`
+	Courtesy bool     `json:"courtesy"`
 	ReviewBy *string  `json:"review_by"`
 	Accounts []string `json:"accounts"`
 }
@@ -629,7 +629,7 @@ func (s *Server) showPublisher(p catalogue.Publisher) any {
 }
 
 func subscriptionFields(p catalogue.Subscription) subscriptionInput {
-	return subscriptionInput{aboutInput: aboutOf(p.Subscription, p.About), Depends: p.Depends, Queue: p.Queue, Backlog: p.Earlier, ReviewBy: dateOrNull(p.ReviewBy), Accounts: names(p.Accounts)}
+	return subscriptionInput{aboutInput: aboutOf(p.Subscription, p.About), Depends: p.Depends, Queue: p.Queue, Backlog: p.Earlier, Courtesy: p.Courtesy, ReviewBy: dateOrNull(p.ReviewBy), Accounts: names(p.Accounts)}
 }
 
 func (s *Server) showSubscription(p catalogue.Subscription) any {
@@ -729,7 +729,10 @@ func (s *Server) subscriptions() kind[catalogue.Subscription, subscriptionInput]
 			}
 			return c.CreateSubscription(ctx, p)
 		},
-		initial: func() subscriptionInput {
+		initial: func(asked subscriptionInput) subscriptionInput {
+			if asked.Courtesy {
+				return subscriptionInput{} // nobody needs to be asked about it every year
+			}
 			return subscriptionInput{ReviewBy: dateOrNull(s.Storage.NextReview())}
 		},
 		update: c.UpdateSubscription,
@@ -738,7 +741,7 @@ func (s *Server) subscriptions() kind[catalogue.Subscription, subscriptionInput]
 		show:   s.showSubscription,
 		set: func(r *http.Request, p *catalogue.Subscription, in subscriptionInput) (err error) {
 			p.SubscriptionRef = model.SubscriptionRef{ChannelRef: pathChannel(r), Subscription: in.Name}
-			p.About, p.Depends, p.Queue, p.Earlier = in.about(), in.Depends, in.Queue, in.Backlog
+			p.About, p.Depends, p.Queue, p.Earlier, p.Courtesy = in.about(), in.Depends, in.Queue, in.Backlog, in.Courtesy
 			if p.ReviewBy, err = parseDate(in.ReviewBy); err != nil {
 				return err
 			}

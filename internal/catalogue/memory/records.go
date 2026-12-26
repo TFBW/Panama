@@ -224,7 +224,7 @@ func (c *Catalogue) CreateChannel(_ context.Context, ch catalogue.Channel) error
 func (c *Catalogue) withReaders(ch catalogue.Channel) catalogue.Channel {
 	ch.Readers = 0
 	for ref, s := range c.subscriptions {
-		if ref.ChannelRef == ch.ChannelRef && s.Ended.IsZero() {
+		if ref.ChannelRef == ch.ChannelRef && s.Ended.IsZero() && !s.Courtesy {
 			ch.Readers++
 		}
 	}
@@ -367,7 +367,7 @@ func (c *Catalogue) CreateSubscription(_ context.Context, s catalogue.Subscripti
 	s.Created, s.Version, s.Accounts = clip(s.Created), 1, sorted(s.Accounts)
 	s.Activity, s.SilencedUntil = catalogue.Activity{}, time.Time{}
 	var owed []*delivery
-	if s.Earlier {
+	if s.Earlier && !s.Courtesy {
 		for _, m := range c.messages {
 			if m.publisher.ChannelRef == s.ChannelRef && !m.done {
 				owed = append(owed, &delivery{m: m, state: catalogue.Waiting})

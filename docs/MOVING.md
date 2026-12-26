@@ -50,7 +50,7 @@ You need an administrator's account on both servers. The examples call the serve
 **3. Choose whether to wait.**
 
 - **Let it drain** if you can. When `/v1/GROUP/CHANNEL/impact` shows that nobody has a backlog, there are no files to move, and nobody will get anything twice. Step 5 then has nothing to do.
-- **Otherwise carry on at once.** What is still owed moves too. If somebody collects a file from the old server after step 4, the new one will offer it again.
+- **Otherwise carry on at once.** What is still owed moves too. If somebody collects a file from the old server after step 4, the new one will offer it again. A courtesy subscription moves as well, but at first it has only those files to show, because the others stay behind.
 
 **4. Copy the records.**
 

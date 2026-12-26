@@ -103,6 +103,25 @@ func TestDraft(t *testing.T) {
 		}
 	}
 
+	courtesy := f
+	courtesy.Subscription.Courtesy, courtesy.Subscription.Depends, courtesy.Subscription.Backlog = true, "", catalogue.Backlog{}
+	courtesy.Subscription.Activity = catalogue.Activity{Fetched: ago(10)}
+	draft = courtesy.draft(now)
+	for _, want := range []string{"still look at the files from isp/logs?\n\n", "- What you use them for: To bill people\n", "- Last looked: Tuesday 10 March 2026\n", "we do not keep any files for you", "subscription isp/logs/billing.\n"} {
+		if !strings.Contains(draft, want) {
+			t.Errorf("no %q in:\n%s", want, draft)
+		}
+	}
+	for _, no := range []string{"collect", "waiting", "stop keeping"} {
+		if strings.Contains(draft, no) {
+			t.Errorf("there is %q in:\n%s", no, draft)
+		}
+	}
+	courtesy.Subscription.Activity = catalogue.Activity{}
+	if draft := courtesy.draft(now); !strings.Contains(draft, "- Last looked: never\n") {
+		t.Errorf("before anybody looked:\n%s", draft)
+	}
+
 	f.Subscription.Activity, f.Subscription.Backlog, f.Subscription.Depends = catalogue.Activity{}, catalogue.Backlog{}, ""
 	draft = f.draft(now)
 	for _, want := range []string{"- Last collected: never\n", "Nothing is waiting"} {

@@ -249,6 +249,20 @@ there=$(api "$channel/messages?limit=1000" | grep -o '"content_available":true' 
 got=$(client/panama.sh list $channel/backlog-true 2>"$dir/ignored" | wc -l)
 [ "$there" -gt 1 ] && [ "$got" -eq "$there" ] || fail "a backlog has $got files, and the channel has $there"
 [ -z "$(client/panama.sh list $channel/backlog-false 2>"$dir/ignored")" ] || fail "there is a backlog that nobody asked for"
+# Whoever only looks sees the same, and it makes no difference to anything.
+as admin2
+printf 'groups: {isp-ops: {channels: {frobnicator-logs: {subscriptions: {look: {purpose: P, team: T, backlog: true, courtesy: true, accounts: [billing/loader]}}}}}}\n' >"$dir/look.yaml"
+manage apply "$dir/look.yaml" >"$dir/ignored"
+as loader
+client/panama.sh list $channel/look >"$dir/looked" 2>"$dir/ignored"
+[ "$(wc -l <"$dir/looked")" -eq "$there" ] || fail "whoever only looks sees $(wc -l <"$dir/looked") files, and the channel has $there"
+first=$(head -1 "$dir/looked" | cut -f1)
+fp=$(client/panama.sh fetch $channel/look "$first" "$dir/look" 2>"$dir/ignored")
+[ "$fp" = "$(head -1 "$dir/looked" | cut -f2)" ] || fail "looking at a file gave $fp"
+client/panama.sh ack $channel/look "$first" "$fp" 2>"$dir/said" && fail "a courtesy was acknowledged"
+grep -q "courtesy" "$dir/said" || fail "acknowledging a courtesy says $(cat "$dir/said")"
+[ "$(client/panama.sh list $channel/look "$first" 2>"$dir/ignored" | wc -l)" -eq $((there - 1)) ] || fail "listing what comes after a file"
+api $channel/subscriptions/look/end --json '{"reason":"Testing is over"}' >"$dir/ignored"
 for b in true false; do api $channel/subscriptions/backlog-$b/end --json '{"reason":"Testing is over"}' >"$dir/ignored"; done
 as admin2
 manage apply "$dir/queue.yaml" 2>&1 | grep -q "it ended at" || fail "apply did not notice that a subscription has ended"

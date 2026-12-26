@@ -483,6 +483,7 @@ func explain(err error) (int, problem) {
 		{model.ErrAmbiguousPublisher, http.StatusBadRequest, "ambiguous_publisher"},
 		{model.ErrPublishedDifferently, http.StatusConflict, "published_differently"},
 		{model.ErrNotQueue, http.StatusConflict, "not_a_queue"},
+		{model.ErrCourtesy, http.StatusConflict, "courtesy"},
 		{model.ErrClaimFirst, http.StatusConflict, "claim_first"},
 		{model.ErrClosed, http.StatusGone, "closed"},
 		{model.ErrEnded, http.StatusConflict, "ended"},

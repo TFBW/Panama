@@ -382,6 +382,7 @@ export const hasFiles = () => who().roles.some((r) => r.role === "publisher" || 
 export async function files() {
   const me = who(), channels = me.roles.filter((r) => r.role === "publisher").map((r) => r.on), publishes = channels.length > 0;
   const [staged, subs, work] = await Promise.all([publishes ? get("/v1/~/staging") : { items: [] }, everySubscription(), get("/v1/~/work")]);
+  const owed = subs.filter((s) => !s.courtesy), shown = subs.filter((s) => s.courtesy);
   uploads = uploads.filter((u) => u.place || u.state !== "staged"); // those are listed as what is there
   const list = h("ul", { class: "uploads" }, uploads.filter((u) => !u.place).map((u) => u.element));
   const elsewhere = new Map();
@@ -400,11 +401,14 @@ export async function files() {
       h("h1", {}, "Your files"),
       !publishes && subs.length === 0 && h("p", {}, "You neither publish files nor collect them. A channel manager can arrange that."),
 
-      subs.length > 0 && [h("h2", {}, "To collect"), tabled(["Subscription", "What it is for", "Oldest", "#Waiting"], subs.map((s) => {
+      owed.length > 0 && [h("h2", {}, "To collect"), tabled(["Subscription", "What it is for", "Oldest", "#Waiting"], owed.map((s) => {
         const waiting = s.pending_messages - (s.claimed_messages ?? 0); // what somebody has taken is not there to collect
         return h("tr", {}, h("td", { class: "name" }, h("a", { href: `#/${s.channel}/subscriptions/${s.name}` }, `${s.name} on ${s.channel}`)), h("td", {}, s.purpose),
           h("td", {}, waiting > 0 && time(s.oldest_pending)), h("td", { class: "number" }, waiting.toLocaleString("en-AU")));
       }))],
+
+      shown.length > 0 && [h("h2", {}, "To look at"), tabled(["Subscription", "What it is for", "Last looked"], shown.map((s) =>
+        h("tr", {}, h("td", { class: "name" }, h("a", { href: `#/${s.channel}/subscriptions/${s.name}` }, `${s.name} on ${s.channel}`)), h("td", {}, s.purpose), h("td", {}, time(s.last_seen)))))],
 
       work.length > 0 && [h("h2", {}, "Taken from queues"), h("p", {}, "You have taken these, and nobody else gets them."), workTable(work)],
 
@@ -472,6 +476,29 @@ export async function publishersOf(channel) {
 // Collecting
 
 const download = (path, text = "Download") => h("a", { href: path, download: true }, text);
+
+// looking is for a courtesy subscription, which shows what there is.
+export async function looking(path) {
+  const most = 1000; // in one reply
+  const rows = (files) => files.map((m) => h("tr", {}, h("td", { class: "name" }, m.name, m.description && h("div", { class: "soft" }, m.description)),
+    h("td", {}, time(m.published), h("div", { class: "soft" }, `by ${m.publisher}`)), h("td", { class: "number" }, size(lengthOf(m.fingerprint))),
+    h("td", {}, download(`${path}/messages/${seg(m.message)}/content`))));
+  let files = await get(`${path}/messages`);
+  const table = tabled(["File", "Published", "#Size", ""], rows(files));
+  const more = h("button", { type: "button", class: "quiet", onclick: async () => {
+    if (busy(more, true)) return;
+    try {
+      files = await get(`${path}/messages?after=${seg(files.at(-1).message)}`);
+      table.querySelector("tbody").append(...rows(files));
+      more.hidden = files.length < most;
+    } catch (err) {
+      say(sentence(err.message));
+    }
+    busy(more, false);
+  } }, "Show more");
+  more.hidden = files.length < most;
+  return [h("h2", {}, "What there is"), files.length === 0 ? h("p", {}, "Nothing at the moment.") : [table, more]];
+}
 
 // collecting is for those who collect files by hand. What a browser downloads, a
 // page cannot see, so they give back what they saved. That is how Panama knows that
@@ -580,6 +607,8 @@ export async function message(g, c, id) {
   const [m, mine] = await Promise.all([get(path), publishersOf(channel)]);
   const subscriptions = m.deliveries.filter((d) => ["pending", "acknowledged"].includes(d.state) && can.subscribe(`${channel}/${d.subscription}`));
   // What is in a queue has to be taken before it can be fetched.
+  const shown = m.content_available && me.roles.some((r) => r.role === "subscriber" && r.on.startsWith(`${channel}/`))
+    ? (await everySubscription()).filter((s) => s.courtesy && s.channel === channel && (s.backlog || m.published >= s.created)) : [];
   const lists = m.content_available ? (await Promise.all(subscriptions.map((d) => get(`/v1/${channel}/subscriptions/${d.subscription}`)))).filter((s) => !s.queue) : [];
   return {
     title: m.name,
@@ -592,11 +621,11 @@ export async function message(g, c, id) {
       h("dl", { class: "facts" }, [["Description", m.description], ["Published", [time(m.published), " by ", h("a", { href: `#/${channel}/publishers/${m.publisher}` }, m.publisher)]],
         ["Size", m.fingerprint && size(lengthOf(m.fingerprint))], ["Fingerprint", m.fingerprint && h("code", {}, m.fingerprint)],
         ["Note", m.declared_only && "Its publisher did not send the file, because the server had it already."]].filter(([, v]) => v).map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
-      lists.map((s) => h("p", {}, download(`/v1/${channel}/subscriptions/${s.name}/messages/${seg(id)}/content`, `Download it for ${s.name}`))),
+      [...lists, ...shown].map((s) => h("p", {}, download(`/v1/${channel}/subscriptions/${s.name}/messages/${seg(id)}/content`, `Download it for ${s.name}`))),
       m.content_available && me.administrator && h("p", {}, download(`${path}/content`, "Download it as an administrator"), h("span", { class: "soft" }, " The history will show that you did.")),
 
       h("h2", {}, "Who was to have it"),
-      m.deliveries.length === 0 ? h("p", {}, "Nobody. The channel had no subscriptions when it was published.") : tabled(["Subscription", "What became of it", "First fetched", "Last fetched", "Settled"], m.deliveries.map((d) => h("tr", {},
+      m.deliveries.length === 0 ? h("p", {}, "Nobody. No subscription was owed it when it was published.") : tabled(["Subscription", "What became of it", "First fetched", "Last fetched", "Settled"], m.deliveries.map((d) => h("tr", {},
         h("td", { class: "name" }, h("a", { href: `#/${channel}/subscriptions/${d.subscription}` }, d.subscription)), h("td", {}, (states[d.state] ?? (() => d.state))(d)),
         h("td", {}, time(d.first_fetched)), h("td", {}, time(d.last_fetched)), h("td", {}, time(d.settled, "not yet"))))),
 

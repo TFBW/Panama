@@ -103,15 +103,23 @@ export const publisherFields = (create, group, known) => [
   accounts("Accounts that can publish", group, known),
 ];
 
-export const subscriptionFields = (create, group, known, self) => [
+// kinds is how files are collected. A new subscription can be a courtesy as well,
+// and that is another field of the record.
+const kinds = [["false", "As a list: every file is there until it is acknowledged"], ["true", "As a queue: several workers share the files, and each file goes to one of them"]];
+const kindOfNew = {
+  ...pick("how", "How files are collected", [...kinds, ["courtesy", "As a courtesy: only to look. No file is kept for it, and nobody is told if it stops"]]),
+  put: (out, how) => Object.assign(out, { true: { queue: true }, courtesy: { courtesy: true } }[how]),
+};
+
+export const subscriptionFields = (create, group, known, { self, courtesy } = {}) => [
   create && name("Whoever wants the files, such as billing."),
   words("purpose", "What it is for", { rows: 2, hint: "What they do with the files." }),
-  words("depends", "What depends on it", { rows: 2, hint: "What would go wrong without the files." }),
+  !courtesy && words("depends", "What depends on it", { rows: 2, hint: "What would go wrong without the files." }),
   team, contact, title,
-  pick("queue", "How files are collected", [["false", "As a list: every file is there until it is acknowledged"], ["true", "As a queue: several workers share the files, and each file goes to one of them"]]),
+  create ? kindOfNew : !courtesy && pick("queue", "How files are collected", kinds),
   create && pick("backlog", "Which files it begins with", [["false", "None: only what is published from now on"], ["true", "Every file that the channel still has"]], { hint: "This can never be changed. Old files are not kept for any longer because of it." }),
-  day("review_by", "Ask whether it is still needed on", { hint: create ? "Leave it empty for the usual time." : "Leave it empty never to ask." }),
-  !self && accounts("Accounts that can collect", group, known, " They share one view: as soon as one of them has confirmed a file, it is gone for the others. For each to have every file, make a subscription for each."),
+  day("review_by", "Ask whether it is still needed on", { hint: create ? "Leave it empty for the usual time. For a courtesy, that is never." : "Leave it empty never to ask." }),
+  !self && accounts("Accounts that can collect", group, known, courtesy ? "" : " They share one view: as soon as one of them has confirmed a file, it is gone for the others. For each to have every file, make a subscription for each."),
 ];
 
 const flat = (fields) => fields.filter(Boolean).flatMap((f) => (f.fields ? f.fields : [f]));
@@ -123,7 +131,9 @@ function editor(fields, record, button, send, options) {
   const e = form(async (v) => {
     const out = {};
     for (const f of flat(fields)) {
-      if (v[f.name] !== (record ? before[f.name] : "")) put(out, f.name, f.read(v[f.name]));
+      if (v[f.name] === (record ? before[f.name] : "")) continue;
+      if (f.put) f.put(out, v[f.name]);
+      else put(out, f.name, f.read(v[f.name]));
     }
     await send(out);
   }, button, fields.filter(Boolean).map(make), options);

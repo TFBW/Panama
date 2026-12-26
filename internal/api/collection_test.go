@@ -186,7 +186,7 @@ func TestHeadIsNotCollection(t *testing.T) {
 	if r := f.do(reader, "HEAD", archive+"/"+id+"/content", nil); r.StatusCode != 405 {
 		t.Errorf("HEAD: %d", r.StatusCode)
 	}
-	ps, err := f.storage.Catalogue.Pending(ctx, account(reader), model.SubscriptionRef{ChannelRef: model.ChannelRef{Group: "isp", Channel: "logs"}, Subscription: "archive"}, 1)
+	ps, err := f.storage.Catalogue.Pending(ctx, account(reader), model.SubscriptionRef{ChannelRef: model.ChannelRef{Group: "isp", Channel: "logs"}, Subscription: "archive"}, "", 1)
 	if err != nil || len(ps) != 1 || !ps[0].Fetched.IsZero() {
 		t.Errorf("pending is %+v, %v", ps, err)
 	}

@@ -37,6 +37,9 @@ var (
 	// ErrNotQueue means the subscription is not a queue.
 	ErrNotQueue = errors.New("the subscription is not a queue")
 
+	// ErrCourtesy means that a subscription keeps no track of files.
+	ErrCourtesy = errors.New("this is a courtesy subscription, which keeps no track of files, so there is nothing to acknowledge")
+
 	// ErrClaimFirst means a message in a queue was treated as if it were not.
 	ErrClaimFirst = errors.New("this is work in a queue, which must be claimed first")
 

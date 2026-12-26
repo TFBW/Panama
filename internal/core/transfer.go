@@ -190,10 +190,11 @@ func (s *Storage) await(ctx context.Context, wait time.Duration, stop <-chan str
 }
 
 // Pending lists what a subscription is owed. If there is nothing, it waits
-// until something arrives, the time is up, or stop is closed.
-func (s *Storage) Pending(ctx context.Context, by model.AccountRef, sub model.SubscriptionRef, limit int, wait time.Duration, stop <-chan struct{}) (ps []catalogue.Pending, err error) {
+// until something arrives, the time is up, or stop is closed. If after is not
+// empty, it leaves out everything up to that message.
+func (s *Storage) Pending(ctx context.Context, by model.AccountRef, sub model.SubscriptionRef, after string, limit int, wait time.Duration, stop <-chan struct{}) (ps []catalogue.Pending, err error) {
 	err = s.await(ctx, wait, stop, func() (bool, error) {
-		ps, err = s.Catalogue.Pending(ctx, by, sub, limit)
+		ps, err = s.Catalogue.Pending(ctx, by, sub, after, limit)
 		s.saw(sub, err)
 		return len(ps) > 0, err
 	})

@@ -442,7 +442,7 @@ def transferring(server, browser, problems):
     expect(page.get_by_label("Description")).to_be_hidden()
     row.get_by_role("link").click()
     heading(page, "x-final.csv")
-    expect(page.get_by_text("Nobody. The channel had no subscriptions")).to_be_visible()
+    expect(page.get_by_text("Nobody. No subscription was owed it")).to_be_visible()
     ok("publishing with a browser")
 
     # A connection that breaks halfway, while somebody looks at another page.
@@ -763,6 +763,81 @@ groups:
     expect(waiting).to_have_text(["4 files in everything on club/results."])
     page.context.close()
 
+    # Somebody who only wants to look.
+    page = new_page(browser, problems)
+    page.clock.install()
+    page.goto(server.url)
+    sign_in(page, "club/dana", "several unrelated words")
+    page.goto(server.url + "#/club/results")
+    box = expand(page, "Subscribe to this channel")
+    fill(box, Name="look", What_it_is_for="Curiosity", Team="Club", What_depends_on_it="Everything")
+    box.get_by_label("How files are collected").select_option("courtesy")
+    box.get_by_label("Which files it begins with").select_option(label="Every file that the channel still has")
+    box.get_by_role("button", name="Subscribe").click()
+    expect(box.get_by_text("Nothing can depend on a courtesy subscription")).to_be_visible()
+    fill(box, What_depends_on_it="")
+    box.get_by_role("button", name="Subscribe").click()
+    heading(page, "look")
+    main = page.locator("main")
+    expect(main).to_contain_text("It is a courtesy: it only shows what the channel has.")
+    expect(page.locator("dd", has_text="Every file that the channel has")).to_have_count(1)
+    expect(page.get_by_role("heading", name="What there is")).to_have_count(1)
+    expect(page.locator("tbody tr")).to_have_count(4)
+    for no in "Say that you have them", "It is broken, and will be fixed", "It is still needed", "Safe until", "Show more":
+        expect(page.get_by_text(no, exact=True).locator("visible=true")).to_have_count(0)
+    with page.expect_download() as download:
+        page.locator("tr", has_text="old.csv").get_by_role("link", name="Download").click()
+    assert open(download.value.path()).read() == "old.csv"
+    page.reload()
+    expect(page.locator("tbody tr")).to_have_count(4)  # just as before
+    asked = []
+    page.on("request", lambda r: asked.append(r.url) if r.url.endswith("/look/messages") else None)
+    page.clock.fast_forward(61_000)
+    page.wait_for_timeout(300)
+    expect(page.locator(".news")).to_have_count(0)
+    publish("newest.csv")
+    page.clock.fast_forward(61_000)
+    expect(page.locator(".news")).to_contain_text("Something was published since you opened this.")
+    assert asked == [], f"it asked for the files by itself: {asked}"
+    page.get_by_role("button", name="Show it as it is").click()
+    expect(page.locator("tbody tr")).to_have_count(5)
+
+    # It is no reason to go and collect anything.
+    page.get_by_role("link", name="Attention").click()
+    expect(page.locator(".watch").first).to_contain_text("5 files in everything on club/results.")
+    expect(page.locator(".watch").first).not_to_contain_text("look on")
+    page.get_by_role("link", name="Files").click()
+    expect(page.locator("tr", has_text="look on club/results")).to_contain_text("Curiosity")
+    expect(page.get_by_role("heading", name="To look at")).to_have_count(1)
+    page.goto(server.url + "#/club/results")
+    expect(page.locator("tr", has_text="Curiosity")).to_contain_text("Only looks")
+    page.locator("tr", has_text="newest.csv").get_by_role("link").first.click()
+    expect(page.get_by_role("link", name="Download it for look")).to_have_count(1)
+    expect(page.locator("tr", has_text="look")).to_have_count(0)  # nobody was owed it there
+
+    # A long list comes in parts.
+    page.route(re.compile("/look/messages$"), lambda route: route.fulfill(json=route.fetch().json() * 200))
+    page.goto(server.url + "#/club/results/subscriptions/look")
+    expect(page.locator("tbody tr")).to_have_count(1000)
+    page.route(re.compile("/look/messages.after="), lambda route: route.fulfill(json=[{"message": "x", "fingerprint": "sha256-0-1", "name": "last.csv", "publisher": "maker", "published": "2026-12-26T00:00:00Z"}]))
+    page.get_by_role("button", name="Show more").click()
+    expect(page.locator("tbody tr")).to_have_count(1001)
+    expect(page.locator("tbody tr").last).to_contain_text("last.csv")
+    expect(page.get_by_role("button", name="Show more")).to_be_hidden()
+    page.context.close()
+
+    # Whoever manages it can change what is about it, but not what it is.
+    manager.goto(server.url + "#/club/results/subscriptions/look")
+    box = expand(manager, "Change this subscription")
+    for no in "How files are collected", "What depends on it", "Which files it begins with":
+        expect(box.get_by_label(no)).to_have_count(0)
+    expect(manager.get_by_text("It is broken, and will be fixed")).to_have_count(0)
+    expect(manager.get_by_text("It is not needed any more")).to_have_count(1)
+    fill(box, Title="Only curious")
+    box.get_by_role("button", name="Save changes").click()
+    expect(manager.locator("main")).to_contain_text("Only curious")
+    assert server.api("v1/club/results/subscriptions/look")["courtesy"]
+
     # Accounts that share a view are told what that means.
     manager.goto(server.url + "#/club/results")
     box = expand(manager, "Add a subscription")
@@ -776,7 +851,7 @@ groups:
     manager.goto(server.url + "#/club/results/subscriptions/later")
     heading(manager, "later")
     expect(manager.locator("dd", has_text=shared)).to_have_count(0)
-    ok("subscribing with a backlog and without, and hearing of new files")
+    ok("subscribing with a backlog, without, and as a courtesy, and hearing of new files")
 
 
 def test(server, browser):

@@ -110,7 +110,7 @@ func endSubscription(t *testing.T, c catalogue.Catalogue) {
 	want(t, "change it", c.UpdateSubscription(ctx, s, by), model.ErrEnded)
 	want(t, "silence it", c.Silence(ctx, logsBilling, now.Add(day), because("x")), model.ErrEnded)
 	want(t, "reconfirm it", c.Reconfirm(ctx, loader, logsBilling, now, because("x")), model.ErrEnded)
-	_, err := c.Pending(ctx, loader, logsBilling, 1)
+	_, err := c.Pending(ctx, loader, logsBilling, "", 1)
 	want(t, "list", err, model.ErrClosed)
 	_, err = c.Fetch(ctx, loader, logsBilling, m1, now)
 	want(t, "fetch", err, model.ErrClosed)
@@ -183,7 +183,7 @@ func stages(t *testing.T, c catalogue.Catalogue) {
 	want(t, "get channel", err, nil)
 	ch.Notice = "Now at https://new"
 	want(t, "say where it went", c.UpdateChannel(ctx, ch, by), nil)
-	_, listing := c.Pending(ctx, loader, logsBilling, 1)
+	_, listing := c.Pending(ctx, loader, logsBilling, "", 1)
 	f := file()
 	stage(t, c, site1, f, "")
 	_, publishing := c.Publish(ctx, request(site1, f, logs))
@@ -196,9 +196,9 @@ func stages(t *testing.T, c catalogue.Catalogue) {
 		if b := get(t, c, s).Backlog; b.Messages != 0 {
 			t.Errorf("%s is still owed %+v", s, b)
 		}
-		_, err := c.Pending(ctx, loader, s, 1)
+		_, err := c.Pending(ctx, loader, s, "", 1)
 		if s == logsArchive {
-			_, err = c.Pending(ctx, site2, s, 1)
+			_, err = c.Pending(ctx, site2, s, "", 1)
 		}
 		want(t, "list "+s.String(), err, model.ErrClosed)
 	}

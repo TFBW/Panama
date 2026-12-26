@@ -145,7 +145,7 @@ func TestTidy(t *testing.T) {
 		wantTidied(t, s, core.Tidied{Unfinished: 1, Unpublished: map[model.AccountRef]int{site: 1}, Unneeded: 1})
 		wantTidied(t, s, core.Tidied{})
 
-		ps, err := s.Catalogue.Pending(ctx, reader, archive(logs), 10)
+		ps, err := s.Catalogue.Pending(ctx, reader, archive(logs), "", 10)
 		if err != nil || len(ps) != 1 || ps[0].Fingerprint != kept {
 			t.Fatalf("Pending = %v, %v", ps, err)
 		}

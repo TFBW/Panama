@@ -94,7 +94,7 @@ type Channel struct {
 	Version int64
 
 	// These are ignored when creating or updating.
-	Readers     int   // subscriptions that have not ended
+	Readers     int   // subscriptions that have not ended, leaving out courtesies
 	Withdrawals int64 // messages that were ever withdrawn
 	Published   int64 // messages that ever were
 }
@@ -130,6 +130,12 @@ type Subscription struct {
 	// Earlier is whether it was owed, from the beginning, what the channel had
 	// already. Clients know this as its backlog. It can never be changed.
 	Earlier bool
+
+	// Courtesy is whether it only shows what the channel has: everything, or if
+	// not Earlier, everything since it was created. It is never owed anything,
+	// so it cannot be late or miss anything, no file stays for its sake, and
+	// nobody records which files it has had. It can never be changed.
+	Courtesy bool
 
 	Accounts []model.AccountRef // at least one, in order of name
 	ReviewBy time.Time          // midnight UTC, when to ask if it is still needed; zero for never
@@ -225,7 +231,17 @@ func (p Publisher) Check() error {
 }
 
 func (s Subscription) Check() error {
-	return firstError(model.AtField("name", s.SubscriptionRef.Check()), s.About.check(), checkAccounts(s.Accounts))
+	return firstError(model.AtField("name", s.SubscriptionRef.Check()), s.About.check(), checkAccounts(s.Accounts), s.checkCourtesy())
+}
+
+func (s Subscription) checkCourtesy() error {
+	switch {
+	case s.Courtesy && s.Queue:
+		return model.InvalidField("queue", "a courtesy subscription cannot be a queue")
+	case s.Courtesy && s.Depends != "":
+		return model.InvalidField("depends", "nothing can depend on a courtesy subscription, because files do not wait for it; make it an ordinary one")
+	}
+	return nil
 }
 
 func checkAccounts(refs []model.AccountRef) error {
@@ -813,10 +829,13 @@ type Catalogue interface {
 	Preview(ctx context.Context, by model.AccountRef, to Target, name string, at time.Time) (string, error)
 
 	// Pending lists what a subscription has yet to acknowledge, oldest first.
-	// In a queue, that is what nobody has claimed.
+	// In a queue, that is what nobody has claimed. For a courtesy subscription, it
+	// is all that it can see. If after is not empty, it starts after the message
+	// with that ID.
 	// It fails with model.ErrNotSubscriber if the account may not collect, and
-	// model.ErrClosed if the subscription has ended or the channel is archived.
-	Pending(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, limit int) ([]Pending, error)
+	// model.ErrClosed if the subscription has ended or the channel is archived;
+	// and with model.ErrNotFound if there is no record of the message after.
+	Pending(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, after string, limit int) ([]Pending, error)
 
 	// Fetch returns a message so that its content can be collected, and records
 	// the time. Messages already acknowledged can be fetched again until their
@@ -830,7 +849,8 @@ type Catalogue interface {
 	// Acknowledge records that a message was received. Repeating it is
 	// harmless. It fails with model.ErrMismatch if the fingerprint is not that
 	// of the message, model.ErrSettled if the delivery was missed or
-	// cancelled, and otherwise as Pending does.
+	// cancelled, model.ErrCourtesy if the subscription is one, and otherwise as
+	// Pending does.
 	Acknowledge(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, message string, fp model.Fingerprint, at time.Time) error
 
 	// Claim moves the oldest message in a queue to an account's work area. If

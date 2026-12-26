@@ -2,11 +2,13 @@ package api_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/TFBW/Panama/internal/config"
+	"github.com/TFBW/Panama/internal/content/contenttest"
 	"github.com/TFBW/Panama/internal/metrics"
 )
 
@@ -119,6 +121,61 @@ func TestBacklog(t *testing.T) {
 	late(false)
 	f.storage.Now = func() time.Time { return at.Add(8 * 24 * time.Hour) }
 	late(true)
+}
+
+func TestCourtesy(t *testing.T) {
+	f, _ := withManager(t)
+	const list = "/v1/isp/logs/subscriptions"
+	first, second := f.send([]byte("the first"), "1"), f.send([]byte("the second"), "2")
+	made := f.want("create", f.post(manager, list, `{"name":"look","purpose":"P","team":"T","courtesy":true,"backlog":true,"accounts":["`+reader+`"]}`), 201, "")
+	f.has("create", made, `{"courtesy":true,"backlog":true,"review_by":null,"pending_messages":0,"health":"current","last_fetched":null}`)
+	f.has("a review if asked", f.want("review", f.post(manager, list, `{"name":"dated","purpose":"P","team":"T","courtesy":true,"review_by":"2031-01-02","accounts":["`+reader+`"]}`), 201, ""), `{"review_by":"2031-01-02"}`)
+	f.want("depends", f.post(manager, list, `{"name":"x","purpose":"P","team":"T","courtesy":true,"depends":"D","accounts":["`+reader+`"]}`), 422, "nothing can depend on a courtesy")
+	f.want("queue", f.post(manager, list, `{"name":"x","purpose":"P","team":"T","courtesy":true,"queue":true,"accounts":["`+reader+`"]}`), 422, "cannot be a queue")
+	f.want("become ordinary", f.patch(manager, list+"/look", made.Header.Get("ETag"), `{"courtesy":false}`), 422, "only be chosen when it is created")
+
+	const messages = list + "/look/messages"
+	names := func(what string, r response, want ...string) {
+		f.Helper()
+		var got []string
+		for l := range strings.Lines(f.want(what, r, 200, "").text) {
+			got = append(got, strings.SplitN(l, "\t", 2)[0])
+		}
+		if !slices.Equal(got, want) {
+			f.Errorf("%s: got %v, want %v", what, got, want)
+		}
+	}
+	names("list", f.do(reader, "GET", messages, nil), first, second)
+	f.want("fetch", f.do(reader, "GET", messages+"/"+first+"/content", nil), 200, "the first")
+	names("list again", f.do(reader, "GET", messages, nil), first, second)
+	f.want("acknowledge", f.do(reader, "POST", messages+"/"+first+"/ack?fingerprint="+contenttest.Fingerprint([]byte("the first")).String(), nil), 409, "nothing to acknowledge")
+	names("after", f.do(reader, "GET", messages+"?after="+first, nil), second)
+	f.want("after nothing", f.do(reader, "GET", messages+"?after=nothing", nil), 404, "")
+
+	// This is how to hear of what is new.
+	got := make(chan response, 1)
+	go func() { got <- f.do(reader, "GET", messages+"?wait=30&after="+second, nil) }()
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case r := <-got:
+		t.Fatalf("it did not wait: %s", r.text)
+	default:
+	}
+	third := f.send([]byte("the third"), "3")
+	names("what is new", <-got, third)
+
+	// Nobody is chased about it, but it is on record, and so is a channel that has no
+	// other readers.
+	f.want("follow up", f.do(admin, "GET", list+"/look/follow-up", nil), 200, "This is a courtesy")
+	f.want("end the other", f.post(manager, list+"/archive/end", `{"reason":"Testing"}`), 200, "")
+	f.has("channel", f.do(admin, "GET", "/v1/isp/logs", nil), `{"readers":0}`)
+	f.want("impact", f.do(admin, "GET", "/v1/isp/logs/impact", nil), 200, `"name":"look"`)
+	now := f.storage.Now
+	f.storage.Now = func() time.Time { return now().Add(1000 * 24 * time.Hour) }
+	attention := f.want("attention", f.do(admin, "GET", "/v1/-/attention", nil), 200, `"kind":"no_readers","group":"isp","channel":"logs"`)
+	if strings.Contains(attention.text, `"subscription":"look"`) {
+		t.Errorf("somebody would be asked about it: %s", attention.text)
+	}
 }
 
 func TestSeeSettings(t *testing.T) {

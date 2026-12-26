@@ -262,9 +262,9 @@ func updates(t *testing.T, c catalogue.Catalogue) {
 	same(t, "subscription", gotS, err, s, subscriptionAt)
 
 	// Taking an account off a record takes the role away.
-	_, err = c.Pending(ctx, loader, s.SubscriptionRef, 1)
+	_, err = c.Pending(ctx, loader, s.SubscriptionRef, "", 1)
 	want(t, "former subscriber", err, model.ErrNotSubscriber)
-	_, err = c.Pending(ctx, site2, s.SubscriptionRef, 1)
+	_, err = c.Pending(ctx, site2, s.SubscriptionRef, "", 1)
 	want(t, "new subscriber", err, nil)
 
 	// A refused update changes nothing.

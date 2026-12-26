@@ -182,7 +182,7 @@ func TestUploadAndPublish(t *testing.T) {
 	}
 	f.want("publish differently", f.do(site, "POST", p+"/publish?channel=isp/logs", nil), 409, "already published")
 
-	ps, err := f.storage.Catalogue.Pending(ctx, account("billing/reader"), model.SubscriptionRef{ChannelRef: model.ChannelRef{Group: "isp", Channel: "logs"}, Subscription: "archive"}, 10)
+	ps, err := f.storage.Catalogue.Pending(ctx, account("billing/reader"), model.SubscriptionRef{ChannelRef: model.ChannelRef{Group: "isp", Channel: "logs"}, Subscription: "archive"}, "", 10)
 	if err != nil || len(ps) != 1 || ps[0].Description != "Très bien" || ps[0].Name != "frob.log" {
 		t.Errorf("subscription is owed %+v, %v", ps, err)
 	}

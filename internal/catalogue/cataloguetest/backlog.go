@@ -27,7 +27,7 @@ func withBacklog(t *testing.T, c catalogue.Catalogue) {
 	s.Earlier = true
 	owes := func(want ...string) {
 		t.Helper()
-		ps, err := c.Pending(ctx, site1, s.SubscriptionRef, 10)
+		ps, err := c.Pending(ctx, site1, s.SubscriptionRef, "", 10)
 		var got []string
 		for _, p := range ps {
 			got = append(got, p.Message)

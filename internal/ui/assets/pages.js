@@ -4,7 +4,7 @@ import { h, get, all, call, form, field, time, date, shortTime, ago, span, count
 import { can, who, go, passwordForm, signOut } from "./app.js";
 import { change, create, accountsOf, groupFields, channelFields, stageFields, publisherFields, subscriptionFields } from "./records.js";
 import { credentials, parts } from "./manage.js";
-import { publishing, publishersOf, limitOf, collecting, queue, lengthOf } from "./files.js";
+import { publishing, publishersOf, limitOf, collecting, looking, queue, lengthOf } from "./files.js";
 
 const seg = encodeURIComponent;
 const channelPath = (g, c) => `/v1/${seg(g)}/${seg(c)}`;
@@ -33,7 +33,7 @@ const concern = {
     x.deadline && (new Date(x.deadline) > new Date() ? [" They are safe until ", time(x.deadline), "."] : " They can now be deleted when space is needed.")]],
   overdue: (x) => ["late", [subject(x, "publishers"), x.since ? [" has published nothing since ", time(x.since), ", which is longer than expected."] : " has never published anything, and was expected to."]],
   certificate_expiring: (x) => ["late", ["The certificate of ", h("span", { class: "subject" }, x.account), new Date(x.deadline) > new Date() ? " expires on " : " expired on ", time(x.deadline), ". After that it cannot sign in."]],
-  no_readers: (x) => ["", [channelLink(`${x.group}/${x.channel}`), " has no subscriptions, so its files are published for nobody."]],
+  no_readers: (x) => ["", [channelLink(`${x.group}/${x.channel}`), " has no subscription that is owed its files, so they are published for nobody."]],
   review_due: (x) => ["", ["It is time to ask whether ", subject(x), " is still needed."]],
 };
 
@@ -124,6 +124,7 @@ function naming(n) {
 }
 
 export function health(x) {
+  if (x.courtesy) return "Only looks";
   return {
     current: x.last_acknowledged ? h("span", { class: "well-text" }, "Current") : "Nothing yet",
     late: h("span", { class: "late-text" }, "Late"),
@@ -131,11 +132,15 @@ export function health(x) {
   }[x.health] ?? x.health;
 }
 
+// lastCollected is when somebody was last known to have a file. For a courtesy
+// subscription, nobody says that they received it.
+const lastCollected = (s) => (s.courtesy ? s.last_fetched : s.last_acknowledged);
+
 export async function channel(g, c) {
   const path = channelPath(g, c), manage = can.manage(g);
   const [impact, record, notes, messages, known] = await Promise.all([get(`${path}/impact`), call("GET", path), get(`${path}/notes?limit=20`), get(`${path}/messages?limit=10`), manage && accountsOf(g)]);
   const ch = record.body, name = `${g}/${c}`, open = ch.access === "open", over = ch.stage === "closed" || ch.stage === "archived";
-  const readers = impact.subscriptions.length;
+  const readers = impact.subscriptions.filter((s) => !s.courtesy), courtesies = impact.subscriptions.filter((s) => s.courtesy);
   const mine = !over && can.publish(name) ? await publishersOf(name) : [];
   const latest = latestFiles(name, path, messages);
   const subscriptionPage = (s) => `#/${name}/subscriptions/${s.name}`, publisherPage = (p) => `#/${name}/publishers/${p.name}`;
@@ -151,7 +156,8 @@ export async function channel(g, c) {
       manage && [
         change("Change this channel", path, record, channelFields(), "Save changes", "The channel was changed. How it was before is in the notes."),
         change("Close it down, or open it again", path, record, stageFields, "Change stage", "The stage was changed.",
-          { warning: readers === 0 ? "Nobody subscribes to it." : `${count(readers, "subscription depends", "subscriptions depend")} on it. Below is whom to ask first.` }),
+          { warning: [readers.length === 0 ? "Nobody is owed its files." : `${count(readers.length, "subscription depends", "subscriptions depend")} on it. Below is whom to ask first.`,
+            courtesies.length > 0 && ` ${count(courtesies.length, "other only looks", "others only look")} at it.`] }),
       ],
 
       h("h2", {}, "Who publishes to it"),
@@ -161,13 +167,14 @@ export async function channel(g, c) {
       manage && !over && create("Add a publisher", `${path}/publishers`, publisherFields(true, g, known), "Create publisher", publisherPage),
 
       h("h2", {}, "Who would miss it"),
-      readers === 0 ? h("p", {}, "Nobody. It has no subscriptions.") : tabled(["Subscription", "What it is for", "Team", "Collecting", "Last collected", "#Waiting"], impact.subscriptions.map((s) => h("tr", {},
+      readers.length === 0 && h("p", {}, courtesies.length === 0 ? "Nobody. It has no subscriptions." : "Nobody is owed its files. These only look at them."),
+      impact.subscriptions.length > 0 && tabled(["Subscription", "What it is for", "Team", "Collecting", "Last collected", "#Waiting"], [...readers, ...courtesies].map((s) => h("tr", {},
         h("td", { class: "name" }, h("a", { href: subscriptionPage(s) }, s.name)),
         h("td", {}, s.purpose, s.depends && h("div", { class: "soft" }, `Depends on it: ${s.depends}`)), h("td", {}, contact(s)),
-        h("td", {}, health(s), s.silenced_until && h("div", { class: "soft" }, "silenced")), h("td", {}, time(s.last_acknowledged)),
-        h("td", { class: "number" }, s.pending_messages.toLocaleString("en-AU"))))),
+        h("td", {}, health(s), s.silenced_until && h("div", { class: "soft" }, "silenced")), h("td", {}, time(lastCollected(s))),
+        h("td", { class: "number" }, !s.courtesy && s.pending_messages.toLocaleString("en-AU"))))),
       !over && manage && create("Add a subscription", `${path}/subscriptions`, subscriptionFields(true, g, known), "Create subscription", subscriptionPage),
-      !over && !manage && open && create("Subscribe to this channel", `${path}/subscriptions`, subscriptionFields(true, g, null, true), "Subscribe", subscriptionPage, { accounts: [who().account] }),
+      !over && !manage && open && create("Subscribe to this channel", `${path}/subscriptions`, subscriptionFields(true, g, null, { self: true }), "Subscribe", subscriptionPage, { accounts: [who().account] }),
 
       mine.length > 0 && [h("h2", {}, "Publish something"), publishing(name, mine, await limitOf(ch), () => latest.reload())],
       latest,
@@ -264,25 +271,26 @@ function course(stops) {
     h("span", { class: "soft" }, s.label), h("span", {}, s.how === "now" ? shortTime(s.at) : [time(new Date(s.at).toISOString()), h("span", { class: "soft" }, ago(s.at))])))));
 }
 
-// news says so when a subscription is no longer as it is shown. It does not show
-// the page again by itself, because somebody may be writing in it. Nor does it ask
-// for the files: that goes on record as a sign that somebody is there.
-function news(path, was) {
+// changed says what is different about a subscription, if anything is.
+function changed(was, is) {
+  if (["pending_messages", "claimed_messages", "oldest_pending", "last_acknowledged", "ended"].every((k) => is[k] === was[k])) return null;
+  const n = is.pending_messages - is.claimed_messages;
+  return `This has changed since you opened it. ${n === 0 ? "Nothing is waiting now." : `${count(n, "file is", "files are")} waiting now.`}`;
+}
+
+// news says so when a subscription is no longer as it is shown. look finds out, and
+// returns what to say. It does not show the page again by itself, because somebody
+// may be writing in it. Nor may look ask for the files: that goes on record as a
+// sign that somebody is there.
+function news(look) {
   const box = h("div", { role: "status" });
-  const look = async () => {
+  const again = async () => {
     if (!box.isConnected) return;
-    if (!document.hidden) {
-      const is = await get(path).catch(() => was); // and try again next time
-      if (["pending_messages", "claimed_messages", "oldest_pending", "last_acknowledged", "ended"].some((k) => is[k] !== was[k])) {
-        const n = is.pending_messages - is.claimed_messages;
-        box.replaceChildren(h("div", { class: "news" }, h("p", {}, `This has changed since you opened it. ${n === 0 ? "Nothing is waiting now." : `${count(n, "file is", "files are")} waiting now.`}`),
-          h("button", { type: "button", onclick: go }, "Show it as it is")));
-        return;
-      }
-    }
-    setTimeout(look, minute);
+    const text = !document.hidden && await look().catch(() => null); // and try again next time
+    if (text) box.replaceChildren(h("div", { class: "news" }, h("p", {}, text), h("button", { type: "button", onclick: go }, "Show it as it is")));
+    else setTimeout(again, minute);
   };
-  setTimeout(look, minute);
+  setTimeout(again, minute);
   return box;
 }
 
@@ -292,13 +300,16 @@ export async function subscription(g, c, s) {
   const [notes, record, known] = await Promise.all([get(`${path}/notes?limit=20`), call("GET", path), manage && accountsOf(g)]);
   const x = record.body, ended = Boolean(x.ended);
   const f = ended ? {} : await get(`${path}/follow-up`); // nothing follows once it has ended
-  const collect = !ended && (x.queue ? mine && await queue(path, `${name}/${s}`, can.subscribe(`${name}/${s}`)) : can.subscribe(`${name}/${s}`) && await collecting(path));
+  const newest = () => get(`${channelPath(g, c)}/messages?limit=1`).then(({ items }) => items[0]?.message);
+  const latest = !ended && x.courtesy && (await newest());
+  const collect = !ended && (x.courtesy ? can.subscribe(`${name}/${s}`) && await looking(path) : x.queue ? mine && await queue(path, `${name}/${s}`, can.subscribe(`${name}/${s}`)) : can.subscribe(`${name}/${s}`) && await collecting(path));
   const waiting = x.pending_messages > 0;
   const troubled = x.health !== "current";
   const how = f.usual_interval_hours;
 
   let state;
   if (ended) state = [`This subscription ended `, time(x.ended), "."];
+  else if (x.courtesy) state = "It is a courtesy: it only shows what the channel has. Nothing is kept for it, and nobody is told if it stops.";
   else if (x.health === "current") state = [x.last_acknowledged ? h("span", { class: "well-text" }, "It is being collected.") : "Nothing has been collected yet.", waiting ? ` ${count(x.pending_messages, "file is", "files are")} waiting, ${size(x.pending_bytes)} in all.` : " Nothing is waiting."];
   else {
     state = [x.health === "late" ? h("span", { class: "late-text" }, "Files have waited too long.") : h("span", { class: "lost-text" }, `It has lost ${count(x.missed_messages, "file")} that nobody collected.`),
@@ -311,30 +322,31 @@ export async function subscription(g, c, s) {
     content: [
       h("p", { class: "trail" }, "Subscription to ", channelLink(name)),
       h("h1", {}, s), x.title && h("p", {}, x.title),
-      !ended && news(path, x),
+      !ended && (x.courtesy ? news(async () => (await newest()) !== latest && "Something was published since you opened this.") : news(async () => changed(x, await get(path)))),
       h("p", {}, state, x.silenced_until && [" Alerts are silenced until ", time(x.silenced_until), "."]),
-      !ended && course([
+      !ended && !x.courtesy && course([
         [x.last_acknowledged, "well", "Last collected"], [x.last_missed, "lost", "Last lost files"],
         [x.oldest_pending, "late", "Oldest waiting since"], [new Date().toISOString(), "now", "Now"],
         [f.first_loss, "lost", new Date(f.first_loss) > new Date() ? "Safe until" : "No longer safe since"]]),
       facts([["What it is for", x.purpose], ["What depends on it", x.depends], ["Team", contact(x)], ["The channel is for", f.channel_purpose],
         ["Last asked for files", [time(x.last_seen), x.last_seen ? ` (${ago(x.last_seen)})` : ""]],
+        x.courtesy && ["Last fetched a file", time(x.last_fetched)],
         ["Usually collects", how && `every ${span(how * 3600000)}`],
         x.queue && ["Queue", `Its subscribers share the work. ${count(x.claimed_messages, "file is", "files are")} being worked on.`],
-        ["Accounts", [x.accounts.join(", "), !x.queue && x.accounts.length > 1 && h("div", { class: "soft" }, "They share one view: as soon as one of them has confirmed a file, it is gone for the others.")]],
-        ["Began with", x.backlog && "Every file that the channel still had"], ["Next review", x.review_by && date(x.review_by)], ["Created", [time(x.created), ` by ${x.created_by}`]]]),
-      manage && !ended && change("Change this subscription", path, record, subscriptionFields(false, g, known), "Save changes", "The subscription was changed. How it was before is in the notes."),
+        ["Accounts", [x.accounts.join(", "), !x.queue && !x.courtesy && x.accounts.length > 1 && h("div", { class: "soft" }, "They share one view: as soon as one of them has confirmed a file, it is gone for the others.")]],
+        x.courtesy ? ["Shows", x.backlog ? "Every file that the channel has" : "Every file that the channel has, and that was published since this was created"] : ["Began with", x.backlog && "Every file that the channel still had"], ["Next review", x.review_by && date(x.review_by)], ["Created", [time(x.created), ` by ${x.created_by}`]]]),
+      manage && !ended && change("Change this subscription", path, record, subscriptionFields(false, g, known, { courtesy: x.courtesy }), "Save changes", "The subscription was changed. How it was before is in the notes."),
 
       collect,
 
       !ended && [h("h2", {}, "Ask about it"),
-        h("p", {}, troubled ? "This has what they need to know. Copy it, and send it however you usually reach them." : "No files have waited for too long. This is for when you want to ask anyway."),
+        h("p", {}, troubled ? "This has what they need to know. Copy it, and send it however you usually reach them." : x.courtesy ? "Nothing depends on it, so there is seldom any need. This is for when you want to ask anyway." : "No files have waited for too long. This is for when you want to ask anyway."),
         draft,
         h("button", { type: "button", onclick: () => copy(f.draft, draft) }, "Copy message"),
 
         h("h2", {}, "Record the answer"),
         !mine && h("p", {}, `Only a channel manager of ${g}, or an administrator, can do most of this. You can add a note.`),
-        manage && h("details", {}, h("summary", {}, "It is broken, and will be fixed"),
+        manage && !x.courtesy && h("details", {}, h("summary", {}, "It is broken, and will be fixed"),
           form(async (v) => {
             await call("POST", `${path}/silence`, { until: v.until ? new Date(`${v.until}T09:00:00`).toISOString() : "", note: v.note });
             await go();
@@ -354,7 +366,7 @@ export async function subscription(g, c, s) {
             await go();
             say("The subscription has ended.");
           }, "End subscription", [
-            h("p", {}, waiting ? `${count(x.pending_messages, "file is", "files are")} waiting, and will not be kept for it.` : "Nothing is waiting.", " This cannot be undone, and the name cannot be used again."),
+            h("p", {}, x.courtesy ? "Nobody can look at files with it after that." : waiting ? `${count(x.pending_messages, "file is", "files are")} waiting, and will not be kept for it.` : "Nothing is waiting.", " This cannot be undone, and the name cannot be used again."),
             field("reason", "Why, and who said so", { rows: 3 })], { grave: true })),
         manage && h("details", {}, h("summary", {}, "We are asking the wrong people"),
           form(async (v) => {
@@ -421,7 +433,7 @@ export async function account() {
       parts(me.roles),
       subs.length > 0 && [h("h2", {}, "Your subscriptions"), h("div", { class: "scroll" }, h("table", {},
         h("thead", {}, h("tr", {}, ["Subscription", "Collecting", "Last collected"].map((t) => h("th", { scope: "col" }, t)))),
-        h("tbody", {}, subs.map((s) => h("tr", {}, h("td", { class: "name" }, h("a", { href: `#/${s.channel}/subscriptions/${s.name}` }, `${s.name} on ${s.channel}`)), h("td", {}, health(s)), h("td", {}, time(s.last_acknowledged)))))))],
+        h("tbody", {}, subs.map((s) => h("tr", {}, h("td", { class: "name" }, h("a", { href: `#/${s.channel}/subscriptions/${s.name}` }, `${s.name} on ${s.channel}`)), h("td", {}, health(s)), h("td", {}, time(lastCollected(s))))))))],
       await credentials("/v1/~/credentials", me.account, false),
       me.method === "session" ? [
         h("h2", {}, "Your password"),

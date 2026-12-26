@@ -46,6 +46,8 @@ func busy(t *testing.T, s *core.Storage) (queued, waiting []byte) {
 	must(c.UpdateChannel(ctx, ch, by()))
 	jobs := model.SubscriptionRef{ChannelRef: logs, Subscription: "jobs"}
 	must(c.CreateSubscription(ctx, catalogue.Subscription{SubscriptionRef: jobs, About: ch.About, Depends: "D", Queue: true, Earlier: true, Accounts: []model.AccountRef{reader, other}, ReviewBy: mover.At, Created: by()}))
+	look := catalogue.Subscription{SubscriptionRef: model.SubscriptionRef{ChannelRef: logs, Subscription: "look"}, About: ch.About, Earlier: true, Courtesy: true, Accounts: []model.AccountRef{other}, Created: by()}
+	must(c.CreateSubscription(ctx, look))
 	gone := model.SubscriptionRef{ChannelRef: logs, Subscription: "gone"}
 	must(c.CreateSubscription(ctx, catalogue.Subscription{SubscriptionRef: gone, About: ch.About, Accounts: []model.AccountRef{other}, Created: by()}))
 	extra := model.PublisherRef{ChannelRef: logs, Publisher: "extra"}
@@ -154,11 +156,14 @@ func TestMoveChannel(t *testing.T) {
 	each(t, func(t *testing.T, from *core.Storage) {
 		queued, waiting := busy(t, from)
 		d := dump(t, from, logs, core.AllMessages, true)
-		if len(d.Messages) != 4 || len(d.Credentials) != 3 || len(d.Accounts) != 3 || len(d.Publishers) != 2 || len(d.Subscriptions) != 3 {
+		if len(d.Messages) != 4 || len(d.Credentials) != 3 || len(d.Accounts) != 3 || len(d.Publishers) != 2 || len(d.Subscriptions) != 4 {
 			t.Errorf("the dump has %d messages, %d credentials, %d accounts, %d publishers and %d subscriptions", len(d.Messages), len(d.Credentials), len(d.Accounts), len(d.Publishers), len(d.Subscriptions))
 		}
 		if i := slices.IndexFunc(d.Subscriptions, func(s catalogue.DumpedRelation) bool { return s.Name == "jobs" }); !d.Subscriptions[i].Earlier {
 			t.Error("the dump does not say that a subscription began with a backlog")
+		}
+		if i := slices.IndexFunc(d.Subscriptions, func(s catalogue.DumpedRelation) bool { return s.Name == "look" }); !d.Subscriptions[i].Courtesy {
+			t.Error("the dump does not say that a subscription is a courtesy")
 		}
 		to := empty(t, from)
 
@@ -220,9 +225,17 @@ func TestMoveChannel(t *testing.T) {
 		}
 
 		// What is owed is still owed, but not here yet.
-		ps, err := to.Pending(ctx, reader, archive(logs), 9, 0, nil)
+		ps, err := to.Pending(ctx, reader, archive(logs), "", 9, 0, nil)
 		if err != nil || len(ps) != 1 {
 			t.Fatalf("Pending = %v, %v", ps, err)
+		}
+		// Whoever only looks sees no more than that, because nothing else comes along.
+		look := model.SubscriptionRef{ChannelRef: logs, Subscription: "look"}
+		if before, err := from.Pending(ctx, other, look, "", 9, 0, nil); err != nil || len(before) != 3 {
+			t.Errorf("before it moved, one could look at %v, %v", before, err)
+		}
+		if after, err := to.Pending(ctx, other, look, "", 9, 0, nil); err != nil || len(after) != 2 {
+			t.Errorf("after it moved, one can look at %v, %v", after, err)
 		}
 		if _, _, err := to.Fetch(ctx, reader, archive(logs), ps[0].Message); !errors.Is(err, model.ErrDamaged) {
 			t.Errorf("fetching what is not here: %v", err)
@@ -294,7 +307,7 @@ func TestMoveIntoCompany(t *testing.T) {
 				t.Errorf("%s now has %d credentials, %v", a, len(ks), err)
 			}
 		}
-		if ps, err := to.Pending(ctx, reader, archive(as), 9, 0, nil); len(ps) != 1 || err != nil {
+		if ps, err := to.Pending(ctx, reader, archive(as), "", 9, 0, nil); len(ps) != 1 || err != nil {
 			t.Errorf("Pending = %v, %v", ps, err)
 		}
 
@@ -337,17 +350,21 @@ func TestBadDumps(t *testing.T) {
 				d.Credentials[0].Hash, d.Credentials[0].KeyHash = nil, nil
 				d.Credentials[0].CA = ""
 			},
-			"a publisher twice":      func(d *catalogue.ChannelDump) { d.Publishers[1].Name = d.Publishers[0].Name },
-			"a subscription twice":   func(d *catalogue.ChannelDump) { d.Subscriptions[1].Name = d.Subscriptions[0].Name },
-			"a subscription's name":  func(d *catalogue.ChannelDump) { d.Subscriptions[0].Name = "a/b" },
-			"a note on nothing":      func(d *catalogue.ChannelDump) { d.Notes[0].Subscription = "x" },
-			"a bad fingerprint":      func(d *catalogue.ChannelDump) { d.Messages[0].Fingerprint = "md5-x-1" },
-			"a message's bad ID":     func(d *catalogue.ChannelDump) { d.Messages[0].ID = "a/b" },
-			"a message twice":        func(d *catalogue.ChannelDump) { d.Messages[1].ID = d.Messages[0].ID },
-			"a file's bad name":      func(d *catalogue.ChannelDump) { d.Messages[0].Name = "../../etc/passwd" },
-			"an unknown publisher":   func(d *catalogue.ChannelDump) { d.Messages[0].Publisher = "x" },
-			"an unknown uploader":    func(d *catalogue.ChannelDump) { d.Messages[0].Account = "isp/x" },
-			"a delivery to nothing":  func(d *catalogue.ChannelDump) { d.Messages[0].Deliveries[0].Subscription = "x" },
+			"a publisher twice":        func(d *catalogue.ChannelDump) { d.Publishers[1].Name = d.Publishers[0].Name },
+			"a subscription twice":     func(d *catalogue.ChannelDump) { d.Subscriptions[1].Name = d.Subscriptions[0].Name },
+			"a subscription's name":    func(d *catalogue.ChannelDump) { d.Subscriptions[0].Name = "a/b" },
+			"a note on nothing":        func(d *catalogue.ChannelDump) { d.Notes[0].Subscription = "x" },
+			"a bad fingerprint":        func(d *catalogue.ChannelDump) { d.Messages[0].Fingerprint = "md5-x-1" },
+			"a message's bad ID":       func(d *catalogue.ChannelDump) { d.Messages[0].ID = "a/b" },
+			"a message twice":          func(d *catalogue.ChannelDump) { d.Messages[1].ID = d.Messages[0].ID },
+			"a file's bad name":        func(d *catalogue.ChannelDump) { d.Messages[0].Name = "../../etc/passwd" },
+			"an unknown publisher":     func(d *catalogue.ChannelDump) { d.Messages[0].Publisher = "x" },
+			"an unknown uploader":      func(d *catalogue.ChannelDump) { d.Messages[0].Account = "isp/x" },
+			"a delivery to nothing":    func(d *catalogue.ChannelDump) { d.Messages[0].Deliveries[0].Subscription = "x" },
+			"a delivery to a courtesy": func(d *catalogue.ChannelDump) { d.Messages[0].Deliveries[0].Subscription = "look" },
+			"a courtesy and a queue": func(d *catalogue.ChannelDump) {
+				d.Subscriptions[slices.IndexFunc(d.Subscriptions, func(s catalogue.DumpedRelation) bool { return s.Courtesy })].Queue = true
+			},
 			"a delivery's bad state": func(d *catalogue.ChannelDump) { d.Messages[3].Deliveries[0].State = "claimed" },
 			"settled at no time":     func(d *catalogue.ChannelDump) { d.Messages[0].Deliveries[0].Settled = time.Time{} },
 			"owed to what has ended": func(d *catalogue.ChannelDump) {

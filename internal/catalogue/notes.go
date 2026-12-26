@@ -209,6 +209,9 @@ func (s Subscription) CanFollow(old Subscription) error {
 	if s.Earlier != old.Earlier {
 		return model.InvalidField("backlog", "whether a subscription has a backlog can only be chosen when it is created")
 	}
+	if s.Courtesy != old.Courtesy {
+		return model.InvalidField("courtesy", "whether a subscription is a courtesy can only be chosen when it is created")
+	}
 	return nil
 }
 

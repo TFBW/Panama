@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: Panama
-  version: 1.0.0-draft.24
+  version: 1.0.0-draft.25
   summary: Bulk file delivery with a memory
   description: |
     The transfer and management API. `docs/SPEC.md` defines the behaviour; this defines the form.
@@ -313,9 +313,15 @@ paths:
       x-panama-role: subscriber
       parameters:
       - $ref: '#/components/parameters/wait'
+      - name: after
+        in: query
+        description: Leave out everything up to the message with this ID. With `wait`, this is how a courtesy subscription hears
+          of what is new. It is a 404 if there is no longer a record of that message; begin again without it.
+        schema:
+          type: string
       responses:
         '200':
-          description: Pending messages, oldest first, at most 1,000
+          description: Pending messages, oldest first, at most 1,000. For more, use `after`
           headers:
             Panama-Notice:
               $ref: '#/components/headers/Notice'
@@ -339,7 +345,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '410':
           $ref: '#/components/responses/Gone'
-      description: On a queue, these are the messages that nobody has claimed.
+      description: On a queue, these are the messages that nobody has claimed. For a courtesy subscription, these are all that
+        it can see, whether or not anybody fetched them.
   /v1/{group}/{channel}/subscriptions/{subscription}/messages/{message}/content:
     parameters:
     - $ref: '#/components/parameters/path_group'
@@ -4047,7 +4054,7 @@ components:
           type: string
         readers:
           type: integer
-          description: Active subscriptions
+          description: Active subscriptions that are owed its files, which leaves out courtesies
         created:
           type: string
           format: date-time
@@ -4184,6 +4191,13 @@ components:
             later. This can only be chosen when it is created. Files get no extra time because of it, but none counts
             as late until it has waited for this subscription.
           default: false
+        courtesy:
+          type: boolean
+          description: Whether it only shows what the channel has. That is everything, or without `backlog`, everything published
+            since it was created. Panama keeps no track of which files it has had, so there is nothing to acknowledge, it is never
+            late, and no file is kept for it. It cannot be a queue, and nothing can depend on it. This can only be chosen
+            when it is created.
+          default: false
         review_by:
           type:
           - string
@@ -4205,6 +4219,7 @@ components:
       - created_by
       - queue
       - backlog
+      - courtesy
       - claimed_messages
       - review_by
       - health
@@ -4250,6 +4265,13 @@ components:
           description: Whether it began with every file that the channel still had, and not only with what was published
             later. This can only be chosen when it is created. Files get no extra time because of it, but none counts
             as late until it has waited for this subscription.
+          default: false
+        courtesy:
+          type: boolean
+          description: Whether it only shows what the channel has. That is everything, or without `backlog`, everything published
+            since it was created. Panama keeps no track of which files it has had, so there is nothing to acknowledge, it is never
+            late, and no file is kept for it. It cannot be a queue, and nothing can depend on it. This can only be chosen
+            when it is created.
           default: false
         review_by:
           type:
@@ -5066,7 +5088,8 @@ components:
           - no_readers
           - review_due
           description: '`missing_data` and `late`: a subscription has lost files, or is about to be in trouble.
-            `overdue`: a publisher is silent. `no_readers`: a channel that is published to has no subscriptions.'
+            `overdue`: a publisher is silent. `no_readers`: a channel that is published to has no
+            subscription that is owed its files.'
         group:
           type: string
         channel:

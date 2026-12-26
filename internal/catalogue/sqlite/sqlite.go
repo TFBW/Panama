@@ -354,7 +354,7 @@ func (c *Catalogue) Publish(ctx context.Context, r catalogue.PublishRequest) (p 
 			if err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO deliveries (subscription_id, message_seq) SELECT id, ? FROM subscriptions WHERE channel_id = ? AND ended_at IS NULL", seq, to.channel); err != nil {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO deliveries (subscription_id, message_seq) SELECT id, ? FROM subscriptions WHERE channel_id = ? AND ended_at IS NULL AND courtesy = 0", seq, to.channel); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, "UPDATE publishers SET last_published_at = max(?, coalesce(last_published_at, 0)), messages = messages + 1, bytes = bytes + ? WHERE id = ?",
@@ -540,13 +540,37 @@ func findSubscriptionFor(ctx context.Context, q querier, by model.AccountRef, s 
 	return id, err
 }
 
-func (c *Catalogue) Pending(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, limit int) ([]catalogue.Pending, error) {
+func (c *Catalogue) Pending(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, after string, limit int) ([]catalogue.Pending, error) {
 	id, err := findSubscription(ctx, c.read, by, s)
 	if err != nil {
 		return nil, err
 	}
-	return collect(ctx, c.read, scanPending, selectPending+"WHERE d.subscription_id = ? AND d.state = 'pending' ORDER BY d.message_seq LIMIT ?", id, limit)
+	var start int64
+	if after != "" {
+		if start, err = find(ctx, c.read, label("message "+after), "SELECT m.seq FROM messages m JOIN subscriptions s ON s.channel_id = m.channel_id WHERE m.id = ? AND s.id = ?", after, id); err != nil {
+			return nil, err
+		}
+	}
+	if courtesy, err := isCourtesy(ctx, c.read, id); err != nil {
+		return nil, err
+	} else if courtesy {
+		return collect(ctx, c.read, scanPending, selectVisible+"AND m.needs_content = 1 AND m.seq > ? ORDER BY m.seq LIMIT ?", id, start, limit)
+	}
+	return collect(ctx, c.read, scanPending, selectPending+"WHERE d.subscription_id = ? AND d.state = 'pending' AND d.message_seq > ? ORDER BY d.message_seq LIMIT ?", id, start, limit)
 }
+
+func isCourtesy(ctx context.Context, q querier, subscription int64) (courtesy bool, err error) {
+	err = q.QueryRowContext(ctx, "SELECT courtesy FROM subscriptions WHERE id = ?", subscription).Scan(&courtesy)
+	return courtesy, err
+}
+
+// selectVisible is for the messages that a courtesy subscription can see, or could
+// if they still had content.
+const selectVisible = `
+	SELECT m.id, m.fingerprint, m.name, m.description, p.name, m.published_at, 0, coalesce(b.key, '')
+	FROM subscriptions s JOIN messages m ON m.channel_id = s.channel_id
+	JOIN publishers p ON p.id = m.publisher_id LEFT JOIN blobs b ON b.fingerprint = m.fingerprint
+	WHERE s.id = ? AND (s.backlog = 1 OR m.published_at >= s.created_at) `
 
 const pendingColumns = "m.id, m.fingerprint, m.name, m.description, p.name, m.published_at, coalesce(d.last_fetched, 0), b.key"
 
@@ -619,6 +643,12 @@ func (c *Catalogue) Fetch(ctx context.Context, by model.AccountRef, s model.Subs
 		if err != nil {
 			return err
 		}
+		if courtesy, err := isCourtesy(ctx, tx, id); err != nil {
+			return err
+		} else if courtesy {
+			p, err = look(ctx, tx, id, message, at)
+			return err
+		}
 		seq, state, fp, err := findCollectable(ctx, tx, id, message)
 		if err != nil {
 			return err
@@ -646,11 +676,34 @@ func (c *Catalogue) Fetch(ctx context.Context, by model.AccountRef, s model.Subs
 	return p, nil
 }
 
+// look is Fetch for a courtesy subscription.
+func look(ctx context.Context, tx *sql.Tx, subscription int64, message string, at time.Time) (p catalogue.Pending, err error) {
+	if p, err = one(ctx, tx, "message "+message, scanPending, selectVisible+"AND m.id = ?", subscription, message); err != nil {
+		return p, err
+	}
+	seq, err := find(ctx, tx, label("message "+message), "SELECT seq FROM messages WHERE id = ?", message)
+	if err != nil {
+		return p, err
+	}
+	if err := kept(ctx, tx, seq); err != nil {
+		return p, err
+	}
+	if err := sound(ctx, tx, p.Fingerprint.String()); err != nil {
+		return p, err
+	}
+	return p, fetched(ctx, tx, subscription, at)
+}
+
 func (c *Catalogue) Acknowledge(ctx context.Context, by model.AccountRef, s model.SubscriptionRef, message string, fp model.Fingerprint, at time.Time) error {
 	return c.change(ctx, func(tx *sql.Tx) error {
 		id, err := findSubscription(ctx, tx, by, s)
 		if err != nil {
 			return err
+		}
+		if courtesy, err := isCourtesy(ctx, tx, id); err != nil {
+			return err
+		} else if courtesy {
+			return model.ErrCourtesy
 		}
 		seq, state, actual, err := findCollectable(ctx, tx, id, message)
 		switch {

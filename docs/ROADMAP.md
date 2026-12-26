@@ -30,7 +30,7 @@ that anybody has relied on it.
 | | Management API, `panama apply`, settings in a file, staging quotas | 6.6, 9.1 |
 | | Secrets, HTTPS, and client certificates with revocation | 7 |
 | **2. Visibility** | A record of who, why and whom to ask, for every publisher and subscription. Notes and reviews | 3 |
-| | Subscriptions with or without a backlog of what was there already | 5.1 |
+| | Subscriptions with or without a backlog of what was there already, and courtesy subscriptions that only look | 5.1 |
 | | Late, missing and overdue are noticed. Following up, and impact before turning something off | 5 |
 | | Guaranteed and maximum retention. Making room when the disk fills | 4.6 |
 | | Withdrawing messages, ending relations, and closing channels in steps | 4.4, 5.4, 5.5 |
@@ -70,7 +70,6 @@ The riskiest stage, because anybody at all can reach it. The addresses and field
 | Tests of a running server that know nothing of its insides | The specification asks for a separate suite. What exists is `client/test.sh`, which drives the real program with `curl` but covers only the main paths, and tests of the whole API inside one process |
 | Tests that run by themselves on every push | They are run by hand now. That works for as long as one of us remembers |
 | Packages, a systemd unit, and signatures | There is only `go build` |
-| Looking without being owed | Whoever subscribes only to look at what is there is late when they do not collect it all. See [5.1](SPEC.md#51-subscriptions) |
 | Releases with numbers | A build is named after its commit. Go uses a tag such as `v0.1.0` instead, as soon as there is one |
 
 ## Possible, and not promised

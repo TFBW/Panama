@@ -51,7 +51,7 @@ func TestRecordSeen(t *testing.T) {
 		}
 		never := time.Time{}
 		collect := func(by model.AccountRef) error {
-			_, err := s.Pending(ctx, by, archive(logs), 10, 0, nil)
+			_, err := s.Pending(ctx, by, archive(logs), "", 10, 0, nil)
 			return err
 		}
 
