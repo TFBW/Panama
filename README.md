@@ -118,6 +118,8 @@ FreeBSD, but only Linux has been tested.
     go test -race ./...      # this one needs a C compiler
     client/test.sh           # the real program, with curl
     python3 test/guide.py    # the commands in the guide
+    test/proxies.sh          # behind real proxies
+    test/gateway.sh          # a gateway for people without an account, with nginx
     python3 test/browser.py  # the browser UI, with Playwright and Chrome
 
 Panama has no licence yet, so nobody else has permission to use it.

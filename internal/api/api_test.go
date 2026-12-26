@@ -412,7 +412,7 @@ func TestIdentity(t *testing.T) {
 			t.Errorf("%s: got %d %q; it should look the same as a wrong secret", what, r.StatusCode, r.text)
 		}
 	}
-	if s := f.log.String(); strings.Contains(s, "panama_") || strings.Contains(s, "Basic") {
+	if s := f.log.String(); strings.Contains(s, "panama_") || strings.Contains(s, "aXNwL") { // which is "isp/" as Basic sends it
 		t.Error("the log contains a secret")
 	}
 	if !strings.HasPrefix(f.secrets[site], "panama_") || len(f.secrets[site]) < 30 {

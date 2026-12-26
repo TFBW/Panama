@@ -534,6 +534,9 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if status == http.StatusUnauthorized {
 		s.events().AuthFailures.Add(1, p.Code)
 	}
+	if l, ok := w.(*loggedWriter); ok {
+		l.why = p.Message // for whoever looks into it, when a gateway or a script hides it
+	}
 	var many *errTooMany
 	if errors.As(err, &many) {
 		w.Header().Set("Retry-After", retryAfter(many.wait))

@@ -69,7 +69,7 @@ class Reader:
     def real(self, text):
         p = self.ports
         for a, b in (("panama.example:8480", f"127.0.0.1:{p['8480']}"), ("panama.example:8481", f"127.0.0.1:{p['8481']}"), ("old:8481", f"127.0.0.1:{p['8481']}"),
-                     ("new:8481", f"127.0.0.1:{p['new 2']}"), ("old.curlrc", "admin.curlrc"), ("/srv/", f"{self.dir}/srv/"), ("isp-ops", "lab"), ("frobnicator-logs", "results")):
+                     ("new:8481", f"127.0.0.1:{p['new 2']}"), ("10.0.0.3", "127.0.0.1"), ("old.curlrc", "admin.curlrc"), ("/srv/", f"{self.dir}/srv/"), ("isp-ops", "lab"), ("frobnicator-logs", "results")):
             text = text.replace(a, b)
         return text
 
@@ -208,6 +208,12 @@ def follow(r):
     identity = r.shell(f"curl -fsS -K lab-eli.curlrc {there}").split()[0]
     assert r.shell(f"curl -fsS -K lab-eli.curlrc {there}/{identity}/content") == "five"
     ok("moving a channel")
+
+    r.save("gateways", "portal.yaml")
+    r.run("gateways", "portal")
+    said = r.run("gateways", "portal-list")
+    assert '"name":"report.csv"' in said, said
+    ok("an account for a gateway")
 
     left = set(r.commands) - r.used
     assert not left, f"nobody ran {left}"

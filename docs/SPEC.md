@@ -507,7 +507,7 @@ This is for reading, where nothing has to be remembered about each person. Whoev
 - It is an ordinary client, and can be recognised by its address (7.1), with the ordinary entry in `believed_from`. That is better than a secret, because a stated identity cannot make more secrets.
 - **A gateway that passes on requests from browsers is refused,** by the rule that a browser cannot state who it is. That is a good reason to keep the rule: it catches the mistake.
 
-The guide is to have a tested example, in which nginx makes the requests, and an organisation's own site says who may in.
+`docs/guide/gateways.md` has a tested example, in which nginx makes the requests, and an organisation's own site says who may in.
 
 Everywhere in Panama, file content is sent as a download and never displayed as a page. Otherwise a published HTML file could run scripts in a visitor's browser as if it were part of Panama.
 
@@ -615,7 +615,7 @@ What it cannot do, wherever it comes from: **[Tentative]**
 - **Come from a browser.** A web page from anywhere can point its own name at Panama, and so act from the address of the machine that shows it. The server recognises browsers by `Accept-Language`, `Origin` or `Sec-Fetch-Site`. Tested in Chrome and WebKit: a script can empty the first of these, but cannot remove it, and `curl` never sends it.
 - **Disagree with proof.** If a request has both, they must be for the same account.
 
-A refusal says where the request came from, and not whether there is such an account or why it was refused, because anybody can try names. The server's log has the reason. An account keeps its list when its channel moves to another server only if its credentials move too.
+A refusal says where the request came from, and not whether there is such an account or why it was refused, because anybody can try names. The server's log has the reason. For any other refusal too, the log has what the client was told, because a script or a gateway may have thrown it away. An account keeps its list when its channel moves to another server only if its credentials move too.
 
 **Session**
 

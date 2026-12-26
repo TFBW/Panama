@@ -7,7 +7,7 @@ import { blocks, inline, render, commands } from "./markdown.js";
 const topics = [
   ["Using Panama", [["collecting", "Collecting files"], ["publishing", "Publishing files"], ["channels", "Looking after channels"], ["accounts", "Accounts and signing in"], ["terms", "Terms"]]],
   ["Writing programs", [["api", "Using the API"], ["reference", "API reference"]]],
-  ["Running a server", [["server", "Running a server"], ["certificates", "HTTPS and certificates"], ["proxies", "Behind a proxy"], ["metrics", "Collecting metrics"], ["moving", "Moving and copying"]]],
+  ["Running a server", [["server", "Running a server"], ["certificates", "HTTPS and certificates"], ["proxies", "Behind a proxy"], ["gateways", "Files for people without an account"], ["metrics", "Collecting metrics"], ["moving", "Moving and copying"]]],
 ];
 const pages = topics.flatMap(([, ps]) => ps).filter(([t]) => t !== "reference");
 

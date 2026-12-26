@@ -55,7 +55,7 @@ that anybody has relied on it.
 deadline are emptied if something else still links to them. See 9.7 of the specification.
 
 **People with an account somewhere else,** such as on an organisation's web site, need nothing new. They come through
-a gateway, which shares one account among them (6.3).
+a [gateway](guide/gateways.md), which shares one account among them.
 
 Two earlier designs were dropped: one in which Panama itself served files to strangers, and one in which outsiders had
 accounts.

@@ -201,7 +201,7 @@ func TestGuide(t *testing.T) {
 			t.Errorf("%s: these settings are refused: %v\n%s", page, err, all)
 		}
 	}
-	if len(pages) != 12 || settings < 3 {
+	if len(pages) != 13 || settings < 3 {
 		t.Errorf("%d pages, %d settings", len(pages), settings)
 	}
 }

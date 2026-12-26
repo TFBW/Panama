@@ -19,8 +19,12 @@ func (s *Server) logged(next http.Handler) http.Handler {
 			operation = "none"
 		}
 		s.events().Requests.Observe(time.Since(start), operation, strconv.Itoa(l.status))
-		s.Log.Info("request", "method", r.Method, "path", r.URL.Path, "status", l.status, "account", l.account, "identity", l.method,
-			"remote", r.RemoteAddr, "sent", l.sent, "ms", time.Since(start).Milliseconds())
+		line := []any{"method", r.Method, "path", r.URL.Path, "status", l.status, "account", l.account, "identity", l.method,
+			"remote", r.RemoteAddr, "sent", l.sent, "ms", time.Since(start).Milliseconds()}
+		if l.why != "" {
+			line = append(line, "why", l.why)
+		}
+		s.Log.Info("request", line...)
 	})
 }
 
@@ -33,6 +37,7 @@ type loggedWriter struct {
 	sent    int64
 	account string
 	method  string // of proving it
+	why     string // it was refused, as the client was told
 }
 
 func (l *loggedWriter) WriteHeader(status int) {

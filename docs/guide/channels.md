@@ -23,6 +23,7 @@ On the page of the group, in this order:
 | Need every file | An ordinary one. Two parties that both need every file need one each |
 | Share the work, each file going to one of them | One that is a queue, with all of their accounts on it |
 | Only want to look, now and then | One that is a courtesy. No file is kept for it, and nobody asks when it stops |
+| Have no account, such as customers | One for a [gateway](gateways.md), which they share |
 
 It can also begin with a **backlog:** every file that the channel still has, and not only what comes from
 now on. Neither that nor whether it is a courtesy can be changed later.

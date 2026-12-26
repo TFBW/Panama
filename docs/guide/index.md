@@ -10,6 +10,7 @@ noticed.
 | Send files | [Publishing files](publishing.md) |
 | Set up a flow, find out why one has stopped, or close one down | [Looking after channels](channels.md) |
 | Let somebody in, or keep them out | [Accounts and signing in](accounts.md) |
+| Give files to people who have no account here | [Files for people without an account](gateways.md) |
 | Run a server | [Running a server](server.md) |
 | Write a program that uses Panama | [Using the API](api.md) |
 | Know what a word means | [Terms](terms.md) |

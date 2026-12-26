@@ -220,3 +220,19 @@ func TestLibrary(t *testing.T) {
 	}
 	f.want("and nothing else", f.do("", "GET", "/v1/~", nil), 401, "")
 }
+
+func TestReasonInLog(t *testing.T) {
+	f := newFixture(t)
+	f.want("a wrong address", f.do(site, "GET", "/v1/-/util/policy/nothing", nil), 404, "")
+	f.want("a browser", f.do("", "GET", "/v1/~", nil, header("Panama-Account", "isp/site1"), header("Accept-Language", "en")), 401, "")
+	f.want("a success", f.do(site, "GET", "/v1/~", nil), 200, "")
+	lines := strings.Split(strings.TrimSpace(f.log.String()), "\n")
+	for i, want := range []string{"status=404", "status=401", "status=200"} {
+		if line := lines[len(lines)-3+i]; !strings.Contains(line, want) || strings.Contains(line, "why=") != (i < 2) {
+			t.Errorf("line %d: %s", i, line)
+		}
+	}
+	if !strings.Contains(f.log.String(), "came from a browser") {
+		t.Errorf("no reason in %s", f.log.String())
+	}
+}
